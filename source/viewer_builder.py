@@ -1,0 +1,1979 @@
+#!/usr/bin/env python3
+# Engineered by Viktar Hryhoryeu (with Google Gemini) | v1.7.0
+# © 2026 Viktar Hryhoryeu · Licensed under Apache-2.0 · contact@jackdojade.top
+"""Standalone xprobe PWA & All-in-One OS Installer Builder.
+
+Generates:
+  1. Static offline-capable PWA in ../viewer/ (ready for local preview or any HTTPS static host)
+  2. Self-contained single-file installers & web deployment package in ../release/<version>/:
+     - Install_xprobe.dmg          (macOS disk image with native WKWebView app installer)
+     - Install_xprobe.vbs          (Windows silent installer)
+     - Install_xprobe.sh           (Linux desktop installer)
+     - Install_xprobe.mobileconfig (iOS / iPadOS WebClip installer)
+     - Install_xprobe.apk          (Android native WebView APK, requires local Android SDK)
+     - xprobe_Web_v<version>.zip   (Static PWA web deployment archive)
+
+All paths are resolved relative to this script's directory (source/).
+"""
+
+from __future__ import annotations
+
+import base64
+import gzip
+import hashlib
+import io
+import json
+import os
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import uuid
+import zipfile
+from html import escape as html_escape
+from pathlib import Path
+from typing import Any
+
+SOURCE_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SOURCE_DIR.parent
+VENDOR_DIR = SOURCE_DIR / "vendor"
+MACOS_TEMPLATE_DIR = SOURCE_DIR / "macos_template"
+
+if str(SOURCE_DIR) not in sys.path:
+    sys.path.insert(0, str(SOURCE_DIR))
+
+from viewer_ui import (  # noqa: E402
+    CROSSPROBE_CSS,
+    CROSSPROBE_JS,
+    CROSSPROBE_PANEL_HTML,
+    GEMINI_SHELL_JS,
+    STANDALONE_VIEWER_TEMPLATE,
+)
+
+APP_VERSION = "1.10.14"
+STANDALONE_VIEWER_TITLE = "xprobe"
+STANDALONE_PWA_DIRNAME = "viewer"
+DEFAULT_VIEWER_DIR = REPO_ROOT / STANDALONE_PWA_DIRNAME
+
+
+def _version_code(version: str) -> int:
+    """Convert semantic version like '1.0.2' into Android integer versionCode (e.g. 102)."""
+    parts = [int(p) for p in re.findall(r"\d+", version)[:3]]
+    while len(parts) < 3:
+        parts.append(0)
+    return parts[0] * 100 + parts[1] * 10 + parts[2]
+
+
+def _attribution_lines(version: str = APP_VERSION) -> tuple[str, str]:
+    return (
+        f"Engineered by Viktar Hryhoryeu (with Google Gemini) | v{version}",
+        "© 2026 Viktar Hryhoryeu · Licensed under Apache-2.0 · contact@jackdojade.top",
+    )
+
+
+def _html_header_comment(version: str = APP_VERSION) -> str:
+    return "<!--\n" + "\n".join(f"  {line}" for line in _attribution_lines(version)) + "\n-->\n"
+
+
+def _js_header_comment(version: str = APP_VERSION) -> str:
+    return "/*\n" + "\n".join(f" * {line}" for line in _attribution_lines(version)) + "\n */\n\n"
+
+
+def _md_header_comment(version: str = APP_VERSION) -> str:
+    return "<!--\n" + "\n".join(_attribution_lines(version)) + "\n-->\n\n"
+
+
+def _load_local_env() -> dict[str, str]:
+    """Load optional untracked key=value overrides from source/.env (or repo root .env)."""
+    env_vals: dict[str, str] = {}
+    for env_file in (REPO_ROOT / ".env", SOURCE_DIR / ".env"):
+        if not env_file.is_file():
+            continue
+        for raw_line in env_file.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            env_vals[k.strip()] = v.strip().strip('"').strip("'")
+    return env_vals
+
+
+_EXTERNAL_FONT_TAGS = """  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;600&family=Roboto+Mono:wght@400;600&display=swap" rel="stylesheet" />"""
+
+_PWA_HEAD_TAGS = """  <meta name="referrer" content="no-referrer" />
+  <meta name="theme-color" content="#131314" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="xprobe" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />"""
+
+_PWA_HEADERS_FILE = """/*
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; worker-src 'self' blob:; connect-src 'self' data: blob:; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; upgrade-insecure-requests
+  X-Frame-Options: DENY
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  Permissions-Policy: camera=(self), microphone=(), geolocation=(), payment=(), usb=(), bluetooth=()
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Resource-Policy: same-origin
+
+/sw.js
+  Cache-Control: no-cache, no-store, must-revalidate
+
+/version.json
+  Cache-Control: no-cache, no-store, must-revalidate
+"""
+
+_PWA_MANIFEST_JSON = """{
+  "id": "./",
+  "name": "xprobe",
+  "short_name": "xprobe",
+  "description": "Standalone offline Schematic <-> PCB Cross-Probe Viewer (SCH PDF, ODB++, BOM, Netlist).",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "any",
+  "background_color": "#131314",
+  "theme_color": "#131314",
+  "prefer_related_applications": false,
+  "related_applications": [
+    {
+      "platform": "webapp",
+      "url": "./manifest.webmanifest"
+    }
+  ],
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
+"""
+
+_PWA_SERVICE_WORKER_BODY = """const APP_VERSION = '__APP_VERSION__';
+const CACHE_NAME = 'xprobe-v__APP_VERSION__-__CACHE_VERSION__';
+const APP_SHELL_ASSETS = [
+  './',
+  './index.html',
+  './app.js',
+  './manifest.webmanifest',
+  './processor.js',
+  './vendor/pdf.min.mjs',
+  './vendor/pdf.worker.min.mjs',
+  './vendor/ar_engine.js',
+  './vendor/opencv.js',
+  './icons/icon.svg',
+  './icons/apple-touch-icon.png',
+  './icons/icon-192.png',
+  './icons/icon-512.png',
+  './icons/buycoffee-primary--en.png',
+  './icons/buycoffee-white--en.png',
+  './fonts/space-grotesk-500.woff2',
+  './fonts/space-grotesk-700.woff2',
+  './howto/mode-cross-probe.webp',
+  './howto/mode-schematic.webp',
+  './howto/mode-pcb.webp',
+  './howto/mode-3d.webp',
+  './howto/mode-ar.webp',
+];
+
+async function toNonRedirectedResponse(resp) {
+  if (!resp || !resp.redirected) return resp;
+  const headers = new Headers(resp.headers);
+  headers.delete('content-encoding');
+  headers.delete('content-length');
+  const body = await resp.arrayBuffer();
+  return new Response(body, {
+    status: resp.status,
+    statusText: resp.statusText,
+    headers,
+  });
+}
+
+async function fetchPrecacheResponse(asset) {
+  const resp = await fetch(new Request(asset, { cache: 'no-cache' }));
+  if (!resp || !resp.ok) {
+    throw new Error(`Precache failed for ${asset}: ${resp ? resp.status : 'network error'}`);
+  }
+  return toNonRedirectedResponse(resp);
+}
+
+self.addEventListener('install', (event) => {
+  event.waitUntil((async () => {
+    // Inspect existing caches before opening CACHE_NAME so we can detect
+    // legacy v1.0.x installs (which lacked SKIP_WAITING messaging) or broken v1.1.0-e2a1c94e10 caches.
+    const keysBefore = await caches.keys();
+    const hasVersionedCache = keysBefore.some((k) => k.startsWith('xprobe-v') || k.startsWith('sch-pcb-viewer-v'));
+    const hasLegacyCache = keysBefore.some((k) => /^sch-pcb-viewer-[0-9a-f]+$/i.test(k));
+    const hasBrokenRedirectCache = keysBefore.includes('sch-pcb-viewer-v1.1.0-e2a1c94e10');
+
+    const cache = await caches.open(CACHE_NAME);
+    await Promise.all(
+      APP_SHELL_ASSETS.map(async (asset) => {
+        const resp = await fetchPrecacheResponse(asset);
+        await cache.put(asset, resp);
+      })
+    );
+    if (!self.registration.active || (hasLegacyCache && !hasVersionedCache) || hasBrokenRedirectCache) {
+      await self.skipWaiting();
+    }
+  })());
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)));
+    await self.clients.claim();
+  })());
+});
+
+self.addEventListener('fetch', (event) => {
+  const req = event.request;
+  if (req.method !== 'GET') return;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith('/cdn-cgi/')) return;
+  if (url.pathname.endsWith('/version.json')) return;
+
+  // Atomic cache-first for precached app shell: consistent offline version until user installs update
+  const isShellDoc =
+    req.mode === 'navigate' ||
+    url.pathname.endsWith('/') ||
+    url.pathname.endsWith('.html') ||
+    url.pathname.endsWith('/app.js') ||
+    url.pathname.endsWith('/processor.js');
+  if (isShellDoc) {
+    event.respondWith(
+      caches.open(CACHE_NAME).then(async (cache) => {
+        const cached =
+          (await cache.match(req, { ignoreSearch: true })) ||
+          (req.mode === 'navigate'
+            ? (await cache.match('./')) || (await cache.match('./index.html'))
+            : null);
+        if (cached) {
+          return cached.redirected ? toNonRedirectedResponse(cached) : cached;
+        }
+        try {
+          const resp = await fetch(req);
+          if (resp && resp.ok && resp.type === 'basic' && !resp.redirected) {
+            cache.put(req, resp.clone());
+          }
+          return resp;
+        } catch (_) {
+          const fallback = (await cache.match('./')) || (await cache.match('./index.html'));
+          return fallback ? toNonRedirectedResponse(fallback) : Response.error();
+        }
+      })
+    );
+    return;
+  }
+
+  // Cache-first for allowlisted static vendor assets, icons, and self-hosted fonts
+  const isStaticAsset = /\.(?:js|mjs|css|svg|png|jpe?g|ico|webmanifest|woff2)$/i.test(url.pathname);
+  if (!isStaticAsset) return;
+  event.respondWith(
+    caches.open(CACHE_NAME).then(async (cache) => {
+      const cached = await cache.match(req, { ignoreSearch: true });
+      if (cached) {
+        return cached.redirected ? toNonRedirectedResponse(cached) : cached;
+      }
+      try {
+        const resp = await fetch(req);
+        if (resp && resp.ok && resp.type === 'basic' && !resp.redirected) {
+          cache.put(req, resp.clone());
+        }
+        return resp;
+      } catch (_) {
+        return Response.error();
+      }
+    })
+  );
+});
+"""
+
+
+_JS_REGEX_KEYWORDS = frozenset({
+    "return", "throw", "case", "delete", "void", "typeof", "in",
+    "instanceof", "new", "else", "do", "yield", "await", "of",
+})
+
+
+def _minify_css(css: str) -> str:
+    """Strip CSS comments and collapse unnecessary whitespace while preserving strings and calc()."""
+    out: list[str] = []
+    n = len(css)
+    i = 0
+    in_str: str | None = None
+    while i < n:
+        ch = css[i]
+        if in_str:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(css[i + 1])
+                i += 2
+                continue
+            if ch == in_str:
+                in_str = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            in_str = ch
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and css[i + 1] == "*":
+            end = css.find("*/", i + 2)
+            i = n if end < 0 else end + 2
+            continue
+        if ch.isspace():
+            while i + 1 < n and css[i + 1].isspace():
+                i += 1
+            if out and out[-1] not in (" ", "{", "}", ";", ",", ":"):
+                out.append(" ")
+            i += 1
+            continue
+        if ch in ("{", "}", ";", ","):
+            while out and out[-1] == " ":
+                out.pop()
+            out.append(ch)
+            i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out).strip()
+
+
+def _minify_js(js: str) -> str:
+    """Safely strip JS comments and indentation using a lexical state machine (preserves newlines for ASI)."""
+    out: list[str] = []
+    n = len(js)
+    i = 0
+    can_regex = True
+    # Stack of brace depths for template literal ${...} interpolation
+    tmpl_brace_stack: list[int] = []
+    brace_depth = 0
+    prev_word = ""
+    prev_two = ""
+
+    def _is_ident_start(c: str) -> bool:
+        return c.isalpha() or c in ("_", "$")
+
+    def _is_ident_part(c: str) -> bool:
+        return c.isalnum() or c in ("_", "$")
+
+    def _scan_template_body(idx: int) -> tuple[int, bool]:
+        """Scan template literal characters starting after ` or }. Returns (next_idx, entered_expr)."""
+        while idx < n:
+            c = js[idx]
+            out.append(c)
+            if c == "\\" and idx + 1 < n:
+                out.append(js[idx + 1])
+                idx += 2
+                continue
+            if c == "$" and idx + 1 < n and js[idx + 1] == "{":
+                out.append("{")
+                return idx + 2, True
+            if c == "`":
+                return idx + 1, False
+            idx += 1
+        return idx, False
+
+    while i < n:
+        ch = js[i]
+
+        # Line / block comments
+        if ch == "/" and i + 1 < n:
+            nxt = js[i + 1]
+            if nxt == "/":
+                nl = js.find("\n", i + 2)
+                if nl < 0:
+                    break
+                i = nl
+                continue
+            if nxt == "*":
+                end = js.find("*/", i + 2)
+                if end < 0:
+                    break
+                comment_body = js[i + 2:end]
+                i = end + 2
+                if "\n" in comment_body:
+                    out.append("\n")
+                    can_regex = True
+                elif out and not out[-1].isspace() and i < n and _is_ident_part(js[i]):
+                    out.append(" ")
+                continue
+            if can_regex:
+                out.append(ch)
+                i += 1
+                in_class = False
+                while i < n:
+                    rc = js[i]
+                    out.append(rc)
+                    if rc == "\\" and i + 1 < n:
+                        out.append(js[i + 1])
+                        i += 2
+                        continue
+                    if rc == "[":
+                        in_class = True
+                    elif rc == "]" and in_class:
+                        in_class = False
+                    elif rc == "/" and not in_class:
+                        i += 1
+                        while i < n and js[i].isalpha():
+                            out.append(js[i])
+                            i += 1
+                        break
+                    elif rc == "\n":
+                        i += 1
+                        break
+                    i += 1
+                can_regex = False
+                prev_word = ""
+                prev_two = ""
+                continue
+
+        # Strings
+        if ch in ("'", '"'):
+            q = ch
+            out.append(ch)
+            i += 1
+            while i < n:
+                sc = js[i]
+                out.append(sc)
+                if sc == "\\" and i + 1 < n:
+                    out.append(js[i + 1])
+                    i += 2
+                    continue
+                i += 1
+                if sc == q:
+                    break
+            can_regex = False
+            prev_word = ""
+            prev_two = ""
+            continue
+
+        # Template literal start
+        if ch == "`":
+            out.append("`")
+            i, entered = _scan_template_body(i + 1)
+            if entered:
+                brace_depth += 1
+                tmpl_brace_stack.append(brace_depth)
+                can_regex = True
+            else:
+                can_regex = False
+            prev_word = ""
+            prev_two = ""
+            continue
+
+        # Horizontal whitespace
+        if ch in (" ", "\t", "\r"):
+            while i + 1 < n and js[i + 1] in (" ", "\t", "\r"):
+                i += 1
+            if out and out[-1] not in ("\n", " "):
+                out.append(" ")
+            i += 1
+            continue
+
+        # Newline (preserve for ASI, collapse blank lines & trailing spaces)
+        if ch == "\n":
+            while out and out[-1] == " ":
+                out.pop()
+            if out and out[-1] != "\n":
+                out.append("\n")
+            i += 1
+            can_regex = True
+            prev_two = ""
+            continue
+
+        # Identifiers / keywords
+        if _is_ident_start(ch):
+            start = i
+            i += 1
+            while i < n and _is_ident_part(js[i]):
+                i += 1
+            word = js[start:i]
+            out.append(word)
+            can_regex = word in _JS_REGEX_KEYWORDS
+            prev_word = word
+            prev_two = ""
+            continue
+
+        # Numbers
+        if ch.isdigit() or (ch == "." and i + 1 < n and js[i + 1].isdigit()):
+            start = i
+            i += 1
+            while i < n and (js[i].isalnum() or js[i] in (".", "_")):
+                if js[i] in ("e", "E") and i + 1 < n and js[i + 1] in ("+", "-"):
+                    i += 2
+                    continue
+                i += 1
+            out.append(js[start:i])
+            can_regex = False
+            prev_word = ""
+            prev_two = ""
+            continue
+
+        # Braces (including template interpolation exit)
+        if ch == "{":
+            brace_depth += 1
+            out.append(ch)
+            i += 1
+            can_regex = True
+            prev_word = ""
+            prev_two = ""
+            continue
+
+        if ch == "}":
+            if tmpl_brace_stack and brace_depth == tmpl_brace_stack[-1]:
+                tmpl_brace_stack.pop()
+                brace_depth -= 1
+                out.append("}")
+                i, entered = _scan_template_body(i + 1)
+                if entered:
+                    brace_depth += 1
+                    tmpl_brace_stack.append(brace_depth)
+                    can_regex = True
+                else:
+                    can_regex = False
+                prev_word = ""
+                prev_two = ""
+                continue
+            brace_depth = max(0, brace_depth - 1)
+            out.append(ch)
+            i += 1
+            can_regex = True
+            prev_word = ""
+            prev_two = ""
+            continue
+
+        # Multi-char operators (++ / -- / =>)
+        two = js[i:i + 2]
+        if two in ("++", "--"):
+            out.append(two)
+            i += 2
+            can_regex = False
+            prev_word = ""
+            prev_two = two
+            continue
+        if two == "=>":
+            out.append(two)
+            i += 2
+            can_regex = True
+            prev_word = ""
+            prev_two = two
+            continue
+
+        out.append(ch)
+        i += 1
+        prev_word = ""
+        prev_two = ""
+        can_regex = ch not in (")", "]")
+
+    return "".join(out).strip()
+
+
+def _minify_html(html: str) -> str:
+    """Minify HTML by compressing <style> CSS, stripping non-header comments, and trimming line indentation."""
+    header_comment = ""
+    stripped = html.lstrip()
+    if stripped.startswith("<!--"):
+        end = stripped.find("-->")
+        if end >= 0:
+            header_comment = stripped[:end + 3] + "\n"
+            html = stripped[end + 3:]
+
+    # Extract <style>...</style> and <pre>/<textarea>/<script> blocks safely
+    placeholders: list[str] = []
+
+    def _stash(val: str) -> str:
+        idx = len(placeholders)
+        placeholders.append(val)
+        return f"__XPROBE_HTML_BLK_{idx}__"
+
+    def _repl_style(m: re.Match[str]) -> str:
+        return _stash(f"{m.group(1)}{_minify_css(m.group(2))}{m.group(3)}")
+
+    def _repl_keep(m: re.Match[str]) -> str:
+        return _stash(m.group(0))
+
+    html = re.sub(r"(<style\b[^>]*>)([\s\S]*?)(</style>)", _repl_style, html, flags=re.IGNORECASE)
+    html = re.sub(r"<(pre|textarea|script)\b[^>]*>[\s\S]*?</\1>", _repl_keep, html, flags=re.IGNORECASE)
+    html = re.sub(r"<!--[\s\S]*?-->", "", html)
+    lines = [ln.strip() for ln in html.splitlines()]
+    compact = "\n".join(ln for ln in lines if ln)
+    for idx, val in enumerate(placeholders):
+        compact = compact.replace(f"__XPROBE_HTML_BLK_{idx}__", val)
+    return header_comment + compact + "\n"
+
+
+def _build_pdf_filemode_bytes(version: str = APP_VERSION) -> bytes:
+    """Build the classic-script PDF.js bundle in memory for file:// installers only."""
+    pdf_lib_src = (VENDOR_DIR / "pdf.min.mjs").read_text(encoding="utf-8")
+    pdf_worker_src = (VENDOR_DIR / "pdf.worker.min.mjs").read_text(encoding="utf-8")
+    return (
+        _js_header_comment(version)
+        + f"window.__PDFJS_LIB_SRC__ = {json.dumps(pdf_lib_src)};\n"
+        + f"window.__PDFJS_WORKER_SRC__ = {json.dumps(pdf_worker_src)};\n"
+    ).encode("utf-8")
+
+
+def _pwa_readme_md(version: str = APP_VERSION) -> str:
+    return _md_header_comment(version) + f"""# xprobe (Offline Web App)
+
+Installable web app for offline Schematic, PCB, 3D model, and Live AR cross-probing.
+All runtime files (`pdf.js`, `opencv.js`, `ar_engine.js`, `processor.js`, fonts, and icons) are bundled so the app operates offline with no background server and no console window.
+
+## 1. Web Install (HTTPS)
+
+Host the static `viewer/` folder on an HTTPS static host (Cloudflare Pages, Netlify, Vercel, or an internal HTTPS server):
+
+- **Desktop (Chrome or Edge):** Open the URL and click **Install app**.
+- **Desktop (Safari on macOS):** Open the URL and click **File → Add to Dock**.
+- **Android (Chrome or Edge):** Open the URL and tap **Install app** (or **Menu → Install app**).
+- **iPhone or iPad (Safari):** Open the URL and tap **Share → Add to Home Screen**.
+
+The Service Worker caches all files on the first load.
+
+## 2. Offline Install (Single-File Installers)
+
+Self-contained installers are distributed through GitHub Releases (or built locally into `release/{version}/`):
+
+- **macOS:** Open `Install_xprobe.dmg` and double-click `Install xprobe.app` (installs native `WKWebView` app to `~/Applications/xprobe.app`).
+- **Windows:** Double-click `Install_xprobe.vbs` (installs to `%LOCALAPPDATA%\\xprobe\\` with Desktop and Start Menu shortcuts).
+- **Linux:** Run `./Install_xprobe.sh` (installs to `~/.local/share/xprobe/` with Desktop and Application Menu entries).
+- **Android:** Tap `Install_xprobe.apk` on your device (enable **Install unknown apps** if asked).
+- **iPhone or iPad:** Open `Install_xprobe.mobileconfig`, tap **Allow**, then open **Settings → Profile Downloaded → Install**.
+
+## Privacy
+
+xprobe parses all loaded files (schematics, PCB outputs, BOM spreadsheets, netlists, and 3D models) in local device memory (RAM). The app does not upload files to a remote server. Use **Settings → Clear Local Data** at any time to erase local session data and cache.
+"""
+
+
+def render_standalone_pwa_js(version: str = APP_VERSION, build: str = "__APP_BUILD__") -> str:
+    """Render the externalized ./app.js script for the strict-CSP PWA."""
+    body = (
+        "window.__STANDALONE_PWA__ = true;\n"
+        + f"window.__APP_VERSION__ = {json.dumps(version)};\n"
+        + f"window.__APP_BUILD__ = {json.dumps(build)};\n"
+        + "window.__CROSSPROBE_DATA__ = null;\n\n"
+        + CROSSPROBE_JS.strip()
+        + "\n\n"
+        + GEMINI_SHELL_JS.strip()
+    )
+    return _js_header_comment(version) + _minify_js(body) + "\n"
+
+
+def render_standalone_viewer_html(
+    dataset: dict[str, Any] | None,
+    title: str | None = None,
+    *,
+    pwa: bool = False,
+    version: str = APP_VERSION,
+) -> str:
+    """Render a standalone full-screen SCH <-> PCB viewer HTML page."""
+    doc_title = title or STANDALONE_VIEWER_TITLE
+    active_panel = CROSSPROBE_PANEL_HTML.replace(
+        '<section id="panel-cross-probe" class="panel" role="tabpanel">',
+        '<section id="panel-cross-probe" class="panel active" role="tabpanel">',
+        1,
+    )
+    json_str = (
+        json.dumps(dataset, separators=(",", ":")).replace("</", "<\\/")
+        if dataset is not None
+        else "null"
+    )
+    if pwa and dataset is None:
+        viewer_scripts = '<script src="./app.js" defer></script>'
+    else:
+        pwa_flag = "true" if pwa else "false"
+        viewer_scripts = (
+            f"<script>window.__STANDALONE_PWA__ = {pwa_flag}; window.__APP_VERSION__ = {json.dumps(version)}; window.__APP_BUILD__ = \"\"; window.__CROSSPROBE_DATA__ = {json_str};</script>\n"
+            f"<script>\n{CROSSPROBE_JS.strip()}\n</script>\n"
+            f"<script>\n{GEMINI_SHELL_JS.strip()}\n</script>"
+        )
+    rendered = (
+        STANDALONE_VIEWER_TEMPLATE
+        .replace("__HTML_HEADER_COMMENT__", _html_header_comment(version))
+        .replace("__TITLE__", html_escape(doc_title))
+        .replace("__PWA_HEAD_TAGS__", _PWA_HEAD_TAGS if pwa else "")
+        .replace("__FONT_HEAD_TAGS__", "" if pwa else _EXTERNAL_FONT_TAGS)
+        .replace("__APP_VERSION__", html_escape(version))
+        .replace("__CROSSPROBE_CSS__", CROSSPROBE_CSS.strip())
+        .replace("__CROSSPROBE_PANEL_HTML__", active_panel.strip())
+        .replace("__VIEWER_SCRIPTS__", viewer_scripts)
+    )
+    return _minify_html(rendered) if (pwa and dataset is None) else rendered
+
+
+def _iter_viewer_files(viewer_dir: Path) -> list[tuple[Path, str]]:
+    """Return deterministically sorted (absolute_path, posix_rel_path) pairs under viewer_dir."""
+    items: list[tuple[Path, str]] = []
+    for fp in sorted(viewer_dir.rglob("*")):
+        if fp.is_file() and not fp.name.startswith("."):
+            items.append((fp, fp.relative_to(viewer_dir).as_posix()))
+    return items
+
+
+def _write_macos_all_in_one_installer(
+    viewer_dir: Path,
+    out_dmg: Path,
+    version: str = APP_VERSION,
+    pdf_filemode_bytes: bytes | None = None,
+) -> Path | None:
+    """Build the self-contained macOS .app installer bundle and pack it as a standard .dmg image."""
+    template_contents = MACOS_TEMPLATE_DIR / "Contents"
+    if not template_contents.is_dir():
+        return out_dmg if out_dmg.is_file() else None
+
+    out_dmg.parent.mkdir(parents=True, exist_ok=True)
+    # Remove any legacy unpacked .app bundle in the release directory
+    legacy_app = out_dmg.parent / "Install xprobe.app"
+    if legacy_app.exists():
+        shutil.rmtree(legacy_app)
+
+    hdiutil_bin = shutil.which("hdiutil") if sys.platform == "darwin" else None
+    if not hdiutil_bin:
+        return out_dmg if out_dmg.is_file() else None
+
+    with tempfile.TemporaryDirectory(prefix="xprobe_macos_dmg_") as tmp_dir:
+        staging_dir = Path(tmp_dir) / "dmg_root"
+        staging_dir.mkdir(parents=True, exist_ok=True)
+        out_app = staging_dir / "Install xprobe.app"
+        dst_contents = out_app / "Contents"
+        shutil.copytree(template_contents, dst_contents)
+
+        # Stamp version into Info.plist and run.sh
+        plist_path = dst_contents / "Info.plist"
+        if plist_path.is_file():
+            with plist_path.open("rb") as f:
+                plist_data = plistlib.load(f)
+            plist_data["CFBundleShortVersionString"] = version
+            plist_data["CFBundleVersion"] = version
+            plist_path.write_bytes(plistlib.dumps(plist_data, fmt=plistlib.FMT_XML))
+
+        run_sh = dst_contents / "Resources" / "run.sh"
+        if run_sh.is_file():
+            txt = run_sh.read_text(encoding="utf-8")
+            txt = re.sub(r"v\d+\.\d+\.\d+", f"v{version}", txt)
+            txt = re.sub(
+                r"(<key>CFBundle(?:Short)?Version(?:String)?</key>\s*<string>)\d+\.\d+\.\d+(</string>)",
+                rf"\g<1>{version}\g<2>",
+                txt,
+            )
+            run_sh.write_text(txt, encoding="utf-8")
+            os.chmod(run_sh, 0o755)
+
+        # Embed viewer/ (plus file://-only pdf.filemode.js) and AppIcon.icns
+        embedded_viewer = dst_contents / "Resources" / "viewer"
+        if embedded_viewer.exists():
+            shutil.rmtree(embedded_viewer)
+        shutil.copytree(viewer_dir, embedded_viewer)
+        fm_bytes = pdf_filemode_bytes if pdf_filemode_bytes is not None else _build_pdf_filemode_bytes(version)
+        fm_dst = embedded_viewer / "vendor" / "pdf.filemode.js"
+        fm_dst.parent.mkdir(parents=True, exist_ok=True)
+        fm_dst.write_bytes(fm_bytes)
+
+        icns_src = viewer_dir / "icons" / "app.icns"
+        if icns_src.is_file():
+            shutil.copy2(icns_src, dst_contents / "Resources" / "AppIcon.icns")
+
+        if shutil.which("codesign"):
+            subprocess.run(
+                ["codesign", "--force", "--deep", "--sign", "-", str(out_app)],
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+
+        if out_dmg.exists():
+            out_dmg.unlink()
+
+        subprocess.run(
+            [
+                hdiutil_bin,
+                "create",
+                "-volname",
+                f"Install xprobe v{version}",
+                "-srcfolder",
+                str(staging_dir),
+                "-ov",
+                "-format",
+                "UDZO",
+                str(out_dmg),
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    return out_dmg
+
+
+def _write_windows_all_in_one_installer(
+    viewer_dir: Path,
+    out_path: Path,
+    version: str = APP_VERSION,
+    pdf_filemode_bytes: bytes | None = None,
+) -> Path:
+    """Write a self-contained single-file Windows .vbs installer (zero console, zero sibling files)."""
+    fm_bytes = pdf_filemode_bytes if pdf_filemode_bytes is not None else _build_pdf_filemode_bytes(version)
+    zip_buf = io.BytesIO()
+    with zipfile.ZipFile(zip_buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+        for fp, rel in _iter_viewer_files(viewer_dir):
+            if rel != "vendor/pdf.filemode.js":
+                zf.write(fp, arcname=rel)
+        zf.writestr("vendor/pdf.filemode.js", fm_bytes)
+    b64 = base64.b64encode(zip_buf.getvalue()).decode("ascii")
+    payload_lines = [f"'{b64[i:i + 120]}" for i in range(0, len(b64), 120)]
+
+    vbs_script = f"""' Engineered by Viktar Hryhoryeu (with Google Gemini) | v{version}
+' (c) 2026 Viktar Hryhoryeu - Licensed under Apache-2.0 - contact@jackdojade.top
+'
+' All-in-one silent Windows installer for xprobe (Standalone Offline Web App).
+' Self-contained single file: extracts all viewer assets into %LOCALAPPDATA%\\xprobe\\,
+' creates Desktop & Start Menu shortcuts with custom icon, and launches with zero console window.
+
+Option Explicit
+
+Dim fso, shell, localAppData, installDir, profileDir
+Dim iconPath, indexPath, pdfFilemodePath, indexUrl, browserExe, launchArgs
+Dim desktopDir, startMenuDir, answer
+
+Set fso = CreateObject("Scripting.FileSystemObject")
+Set shell = CreateObject("WScript.Shell")
+
+localAppData = shell.ExpandEnvironmentStrings("%LOCALAPPDATA%")
+installDir = fso.BuildPath(localAppData, "xprobe")
+profileDir = fso.BuildPath(installDir, "profile")
+
+If Not fso.FolderExists(installDir) Then
+    fso.CreateFolder installDir
+End If
+
+' Clean previous app assets while preserving user profile folder
+SafeDeleteSubfolder fso.BuildPath(installDir, "vendor")
+SafeDeleteSubfolder fso.BuildPath(installDir, "icons")
+SafeDeleteSubfolder fso.BuildPath(installDir, "howto")
+
+' Extract embedded all-in-one ZIP payload into %LOCALAPPDATA%\\xprobe\\
+If Not ExtractEmbeddedPayload(installDir) Then
+    MsgBox "Failed to extract embedded xprobe files.", vbCritical, "xprobe Installer"
+    WScript.Quit 1
+End If
+
+indexPath = fso.BuildPath(installDir, "index.html")
+iconPath = fso.BuildPath(installDir, "icons\\app.ico")
+pdfFilemodePath = fso.BuildPath(installDir, "vendor\\pdf.filemode.js")
+
+' Wait briefly for Shell.Application asynchronous ZIP extraction to finish flushing files
+Dim waitMs
+waitMs = 0
+Do While (Not (fso.FileExists(indexPath) And fso.FileExists(iconPath) And fso.FileExists(pdfFilemodePath))) And waitMs < 15000
+    WScript.Sleep 100
+    waitMs = waitMs + 100
+Loop
+
+If Not fso.FileExists(indexPath) Then
+    MsgBox "Installation timed out while extracting files to:" & vbCrLf & installDir, vbCritical, "xprobe Installer"
+    WScript.Quit 1
+End If
+
+indexUrl = "file:///" & Replace(Replace(indexPath, "\\", "/"), " ", "%20") & "?installed=1"
+
+browserExe = FindChromiumBrowser()
+If browserExe <> "" Then
+    launchArgs = "--app=" & Chr(34) & indexUrl & Chr(34) & " --user-data-dir=" & Chr(34) & profileDir & Chr(34) & " --no-first-run --no-default-browser-check"
+Else
+    browserExe = indexPath
+    launchArgs = ""
+End If
+
+' Create Desktop and Start Menu shortcuts
+desktopDir = shell.SpecialFolders("Desktop")
+CreateAppShortcut fso.BuildPath(desktopDir, "xprobe.lnk"), browserExe, launchArgs, installDir, iconPath
+
+startMenuDir = shell.SpecialFolders("Programs")
+CreateAppShortcut fso.BuildPath(startMenuDir, "xprobe.lnk"), browserExe, launchArgs, installDir, iconPath
+
+answer = MsgBox("xprobe v{version} has been installed to:" & vbCrLf & _
+                installDir & vbCrLf & vbCrLf & _
+                "A shortcut has been added to your Desktop and Start Menu." & vbCrLf & _
+                "Launch xprobe now?", vbYesNo + vbInformation, "xprobe Installed")
+
+If answer = vbYes Then
+    If launchArgs <> "" Then
+        shell.Run Chr(34) & browserExe & Chr(34) & " " & launchArgs, 1, False
+    Else
+        shell.Run Chr(34) & indexPath & Chr(34), 1, False
+    End If
+End If
+
+WScript.Quit 0
+
+Sub SafeDeleteSubfolder(folderPath)
+    On Error Resume Next
+    If fso.FolderExists(folderPath) Then
+        fso.DeleteFolder folderPath, True
+    End If
+    On Error GoTo 0
+End Sub
+
+Function ExtractEmbeddedPayload(targetDir)
+    Dim ts, line, inPayload, chunks(), count, b64Text
+    Dim xmlDoc, b64Node, binStream, tempZip, shellApp, srcNs, dstNs
+
+    ExtractEmbeddedPayload = False
+    inPayload = False
+    count = 0
+    ReDim chunks(1023)
+
+    Set ts = fso.OpenTextFile(WScript.ScriptFullName, 1, False)
+    Do Until ts.AtEndOfStream
+        line = ts.ReadLine
+        If line = "'__PAYLOAD_BEGIN__" Then
+            inPayload = True
+        ElseIf line = "'__PAYLOAD_END__" Then
+            Exit Do
+        ElseIf inPayload Then
+            If count > UBound(chunks) Then
+                ReDim Preserve chunks(UBound(chunks) * 2 + 1)
+            End If
+            If Left(line, 1) = "'" Then
+                chunks(count) = Mid(line, 2)
+            Else
+                chunks(count) = line
+            End If
+            count = count + 1
+        End If
+    Loop
+    ts.Close
+
+    If count = 0 Then Exit Function
+    ReDim Preserve chunks(count - 1)
+    b64Text = Join(chunks, "")
+
+    tempZip = fso.BuildPath(fso.GetSpecialFolder(2), "xprobe_install.zip")
+    If fso.FileExists(tempZip) Then fso.DeleteFile tempZip, True
+
+    Set xmlDoc = CreateObject("MSXML2.DOMDocument")
+    Set b64Node = xmlDoc.createElement("b64")
+    b64Node.dataType = "bin.base64"
+    b64Node.Text = b64Text
+
+    Set binStream = CreateObject("ADODB.Stream")
+    binStream.Type = 1
+    binStream.Open
+    binStream.Write b64Node.nodeTypedValue
+    binStream.SaveToFile tempZip, 2
+    binStream.Close
+
+    Set shellApp = CreateObject("Shell.Application")
+    Set srcNs = shellApp.NameSpace(tempZip)
+    Set dstNs = shellApp.NameSpace(targetDir)
+    If (srcNs Is Nothing) Or (dstNs Is Nothing) Then Exit Function
+
+    ' 4 = no progress dialog, 16 = Yes to All, 1024 = no error UI
+    dstNs.CopyHere srcNs.Items, 4 + 16 + 1024
+    WScript.Sleep 600
+    On Error Resume Next
+    fso.DeleteFile tempZip, True
+    On Error GoTo 0
+    ExtractEmbeddedPayload = True
+End Function
+
+Function FindChromiumBrowser()
+    Dim candidates, i, p
+    candidates = Array( _
+        shell.ExpandEnvironmentStrings("%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe"), _
+        shell.ExpandEnvironmentStrings("%ProgramFiles(x86)%\\Google\\Chrome\\Application\\chrome.exe"), _
+        shell.ExpandEnvironmentStrings("%LOCALAPPDATA%\\Google\\Chrome\\Application\\chrome.exe"), _
+        shell.ExpandEnvironmentStrings("%ProgramFiles(x86)%\\Microsoft\\Edge\\Application\\msedge.exe"), _
+        shell.ExpandEnvironmentStrings("%ProgramFiles%\\Microsoft\\Edge\\Application\\msedge.exe"), _
+        shell.ExpandEnvironmentStrings("%ProgramFiles%\\BraveSoftware\\Brave-Browser\\Application\\brave.exe"), _
+        shell.ExpandEnvironmentStrings("%LOCALAPPDATA%\\BraveSoftware\\Brave-Browser\\Application\\brave.exe") _
+    )
+    For i = LBound(candidates) To UBound(candidates)
+        p = candidates(i)
+        If fso.FileExists(p) Then
+            FindChromiumBrowser = p
+            Exit Function
+        End If
+    Next
+    FindChromiumBrowser = ""
+End Function
+
+Sub CreateAppShortcut(lnkPath, targetPath, args, workDir, icoPath)
+    Dim sc
+    Set sc = shell.CreateShortcut(lnkPath)
+    sc.TargetPath = targetPath
+    If args <> "" Then sc.Arguments = args
+    sc.WorkingDirectory = workDir
+    sc.Description = "xprobe - Standalone Offline Schematic <-> PCB Cross-Probe App"
+    If fso.FileExists(icoPath) Then
+        sc.IconLocation = icoPath & ",0"
+    End If
+    sc.Save
+End Sub
+'__PAYLOAD_BEGIN__
+"""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    full_vbs = vbs_script + "\n".join(payload_lines) + "\n'__PAYLOAD_END__\n"
+    out_path.write_bytes(full_vbs.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8"))
+    return out_path
+
+
+def _write_linux_all_in_one_installer(
+    viewer_dir: Path,
+    out_path: Path,
+    version: str = APP_VERSION,
+    pdf_filemode_bytes: bytes | None = None,
+) -> Path:
+    """Write a self-contained single-file Linux .sh installer (zero sibling files, Terminal=false)."""
+    fm_bytes = pdf_filemode_bytes if pdf_filemode_bytes is not None else _build_pdf_filemode_bytes(version)
+    tar_buf = io.BytesIO()
+    with tarfile.open(fileobj=tar_buf, mode="w:gz", compresslevel=9) as tf:
+        for fp, rel in _iter_viewer_files(viewer_dir):
+            if rel != "vendor/pdf.filemode.js":
+                tf.add(fp, arcname=rel)
+        ti = tarfile.TarInfo("vendor/pdf.filemode.js")
+        ti.size = len(fm_bytes)
+        ti.mode = 0o644
+        tf.addfile(ti, io.BytesIO(fm_bytes))
+    b64 = base64.b64encode(tar_buf.getvalue()).decode("ascii")
+    payload_lines = [b64[i:i + 120] for i in range(0, len(b64), 120)]
+
+    sh_script = """#!/usr/bin/env bash
+# Engineered by Viktar Hryhoryeu (with Google Gemini) | v__APP_VERSION__
+# © 2026 Viktar Hryhoryeu · Licensed under Apache-2.0 · contact@jackdojade.top
+#
+# All-in-one Linux installer for xprobe (Standalone Offline Web App).
+# Self-contained single file: extracts all viewer assets into ~/.local/share/xprobe/,
+# creates Desktop & Application Menu icons (Terminal=false), and launches with zero server.
+set -euo pipefail
+
+INSTALL_DIR="$HOME/.local/share/xprobe"
+APPS_DIR="$HOME/.local/share/applications"
+PROFILE_DIR="$INSTALL_DIR/profile"
+
+mkdir -p "$INSTALL_DIR" "$APPS_DIR" "$PROFILE_DIR"
+rm -rf "$INSTALL_DIR/vendor" "$INSTALL_DIR/icons" "$INSTALL_DIR/howto"
+
+decode_base64() {
+  if base64 -d </dev/null >/dev/null 2>&1; then
+    base64 -d
+  elif base64 --decode </dev/null >/dev/null 2>&1; then
+    base64 --decode
+  else
+    base64 -D
+  fi
+}
+
+extract_embedded_payload() {
+  decode_base64 <<'__SCH_PCB_PAYLOAD_EOF__' | tar -xzf - -C "$1"
+__PAYLOAD_DATA__
+__SCH_PCB_PAYLOAD_EOF__
+}
+
+extract_embedded_payload "$INSTALL_DIR"
+
+cat > "$INSTALL_DIR/launch.sh" <<'LAUNCHER'
+#!/usr/bin/env bash
+set -euo pipefail
+APP_DIR="$HOME/.local/share/xprobe"
+URL="file://${APP_DIR}/index.html?installed=1"
+PROFILE_DIR="${APP_DIR}/profile"
+mkdir -p "$PROFILE_DIR"
+
+for cmd in google-chrome google-chrome-stable microsoft-edge microsoft-edge-stable brave-browser chromium chromium-browser; do
+  if command -v "$cmd" >/dev/null 2>&1; then
+    nohup "$cmd" --app="$URL" --user-data-dir="$PROFILE_DIR" --no-first-run --no-default-browser-check >/dev/null 2>&1 &
+    exit 0
+  fi
+done
+
+nohup xdg-open "$URL" >/dev/null 2>&1 &
+LAUNCHER
+chmod +x "$INSTALL_DIR/launch.sh"
+
+DESKTOP_ENTRY="[Desktop Entry]
+Version=1.0
+Type=Application
+Name=xprobe
+Comment=Standalone Offline Schematic <-> PCB Cross-Probe Viewer
+Exec=${INSTALL_DIR}/launch.sh
+Icon=${INSTALL_DIR}/icons/icon-512.png
+Terminal=false
+Categories=Development;Electronics;Engineering;
+StartupNotify=true
+"
+
+printf '%s' "$DESKTOP_ENTRY" > "$APPS_DIR/xprobe.desktop"
+chmod +x "$APPS_DIR/xprobe.desktop"
+
+if [ -d "$HOME/Desktop" ]; then
+  printf '%s' "$DESKTOP_ENTRY" > "$HOME/Desktop/xprobe.desktop"
+  chmod +x "$HOME/Desktop/xprobe.desktop"
+  if command -v gio >/dev/null 2>&1; then
+    gio set "$HOME/Desktop/xprobe.desktop" metadata::trusted true 2>/dev/null || true
+  fi
+fi
+
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database "$APPS_DIR" 2>/dev/null || true
+fi
+
+echo "xprobe v__APP_VERSION__ installed to $INSTALL_DIR and added to Desktop & Applications."
+if [ "${XPROBE_NO_LAUNCH:-0}" != "1" ]; then
+  "$INSTALL_DIR/launch.sh"
+fi
+"""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    full_sh = (
+        sh_script
+        .replace("__APP_VERSION__", version)
+        .replace("__PAYLOAD_DATA__", "\n".join(payload_lines))
+    )
+    out_path.write_text(full_sh, encoding="utf-8")
+    os.chmod(out_path, 0o755)
+    return out_path
+
+
+def _write_ios_all_in_one_mobileconfig(
+    viewer_dir: Path,
+    out_path: Path,
+    version: str = APP_VERSION,
+) -> Path:
+    """Write a self-contained single-file iOS/iPadOS .mobileconfig WebClip installer."""
+    index_html = (viewer_dir / "index.html").read_text(encoding="utf-8")
+    app_js = (viewer_dir / "app.js").read_text(encoding="utf-8")
+    processor_js = (viewer_dir / "processor.js").read_text(encoding="utf-8")
+    pdf_lib_src = (viewer_dir / "vendor" / "pdf.min.mjs").read_text(encoding="utf-8")
+    pdf_worker_src = (viewer_dir / "vendor" / "pdf.worker.min.mjs").read_text(encoding="utf-8")
+    icon_bytes = (viewer_dir / "icons" / "apple-touch-icon.png").read_bytes()
+
+    inlined_html = re.sub(
+        r'<link[^>]+rel="(?:manifest|icon|apple-touch-icon)"[^>]*>\s*',
+        "",
+        index_html,
+    )
+    inlined_html = re.sub(
+        r'<script[^>]+src=["\']\.\/app\.js["\'][^>]*></script>\s*',
+        "",
+        inlined_html,
+    )
+    inlined_html = inlined_html.replace(
+        'content="width=device-width,initial-scale=1"',
+        'content="width=device-width,initial-scale=1,viewport-fit=cover"',
+        1,
+    )
+
+    def _safe_inline_js(code: str) -> str:
+        return code.replace("</script", "<\\/script").replace("</SCRIPT", "<\\/SCRIPT")
+
+    embedded_scripts = (
+        "\n<script>\n"
+        "window.__SCH_PCB_DESKTOP_APP__ = true;\n"
+        f"{_safe_inline_js(app_js)}\n"
+        "</script>\n"
+        "<script>\n"
+        f"window.__PDFJS_LIB_SRC__ = {_safe_inline_js(json.dumps(pdf_lib_src))};\n"
+        f"window.__PDFJS_WORKER_SRC__ = {_safe_inline_js(json.dumps(pdf_worker_src))};\n"
+        "</script>\n"
+        "<script>\n"
+        f"{_safe_inline_js(processor_js)}\n"
+        "</script>\n"
+    )
+    if "</body>" in inlined_html:
+        inlined_html = inlined_html.replace("</body>", embedded_scripts + "</body>", 1)
+    else:
+        inlined_html = inlined_html + embedded_scripts
+
+    gz_bytes = gzip.compress(inlined_html.encode("utf-8"), compresslevel=9)
+    gz_b64 = base64.b64encode(gz_bytes).decode("ascii")
+
+    bootstrap_html = (
+        '<!DOCTYPE html><html lang="en"><head>'
+        '<meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
+        '<meta name="apple-mobile-web-app-capable" content="yes">'
+        '<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">'
+        '<meta name="apple-mobile-web-app-title" content="xprobe">'
+        "<title>xprobe</title>"
+        "<style>"
+        "html,body{margin:0;height:100%;background:#131314;color:#e3e3e3;"
+        "font-family:-apple-system,BlinkMacSystemFont,system-ui,sans-serif;"
+        "display:flex;align-items:center;justify-content:center;}"
+        "#l{font-size:14px;opacity:.85;text-align:center;padding:24px;}"
+        "</style></head><body>"
+        '<div id="l">Loading xprobe…</div>'
+        "<script>(async()=>{"
+        "try{"
+        f'const s="{gz_b64}";'
+        "const bin=atob(s);const u8=new Uint8Array(bin.length);"
+        "for(let i=0;i<bin.length;i++)u8[i]=bin.charCodeAt(i);"
+        'const ds=new DecompressionStream("gzip");'
+        "const html=await new Response(new Blob([u8]).stream().pipeThrough(ds)).text();"
+        "document.open();document.write(html);document.close();"
+        '}catch(e){document.getElementById("l").textContent="Failed to launch xprobe: "+(e&&e.message||e);}'
+        "})();</script></body></html>"
+    )
+    data_url = "data:text/html;charset=UTF-8;base64," + base64.b64encode(
+        bootstrap_html.encode("utf-8")
+    ).decode("ascii")
+
+    ns = uuid.UUID("7f3b5c1a-4b2e-4f9d-9a81-202600001002")
+    profile = {
+        "PayloadContent": [
+            {
+                "FullScreen": True,
+                "Icon": icon_bytes,
+                "IgnoreManifestScope": True,
+                "IsRemovable": True,
+                "Label": "xprobe",
+                "PayloadDescription": f"Standalone Offline Schematic <-> PCB Cross-Probe Viewer (v{version})",
+                "PayloadDisplayName": "xprobe",
+                "PayloadIdentifier": "top.jackdojade.xprobe.webclip",
+                "PayloadOrganization": "Viktar Hryhoryeu",
+                "PayloadType": "com.apple.webClip.managed",
+                "PayloadUUID": str(uuid.uuid5(ns, "webclip-v1")),
+                "PayloadVersion": 1,
+                "Precomposed": True,
+                "URL": data_url,
+            }
+        ],
+        "PayloadDescription": (
+            "Installs the standalone offline xprobe web app onto your Home Screen. "
+            "No internet connection or server required."
+        ),
+        "PayloadDisplayName": "xprobe (Offline App)",
+        "PayloadIdentifier": "top.jackdojade.xprobe.profile",
+        "PayloadOrganization": "Viktar Hryhoryeu",
+        "PayloadRemovalDisallowed": False,
+        "PayloadType": "Configuration",
+        "PayloadUUID": str(uuid.uuid5(ns, "profile-v1")),
+        "PayloadVersion": 1,
+    }
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(plistlib.dumps(profile, fmt=plistlib.FMT_XML, sort_keys=True))
+    return out_path
+
+
+def _find_android_sdk() -> tuple[Path, Path, Path] | None:
+    """Locate (build_tools_dir, android_jar, java_javac) if an Android SDK is available."""
+    candidates: list[Path] = []
+    for env_key in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
+        val = os.environ.get(env_key)
+        if val:
+            candidates.append(Path(val))
+    candidates.extend([
+        Path.home() / "Library" / "Android" / "sdk",
+        Path.home() / "Android" / "Sdk",
+        Path("/opt/android-sdk"),
+    ])
+    javac = shutil.which("javac")
+    keytool = shutil.which("keytool")
+    if not javac or not keytool:
+        return None
+    for sdk in candidates:
+        bt_root = sdk / "build-tools"
+        pl_root = sdk / "platforms"
+        if not (bt_root.is_dir() and pl_root.is_dir()):
+            continue
+        bt_dirs = sorted(
+            [
+                d for d in bt_root.iterdir()
+                if d.is_dir()
+                and (d / "aapt2").is_file()
+                and (d / "d8").is_file()
+                and (d / "zipalign").is_file()
+                and (d / "apksigner").is_file()
+            ],
+            reverse=True,
+        )
+        jars = sorted(
+            [p / "android.jar" for p in pl_root.iterdir() if (p / "android.jar").is_file()],
+            reverse=True,
+        )
+        if bt_dirs and jars:
+            return bt_dirs[0], jars[0], Path(javac)
+    return None
+
+
+def _write_android_all_in_one_apk(
+    viewer_dir: Path,
+    out_path: Path,
+    version: str = APP_VERSION,
+) -> Path | None:
+    """Build a signed, self-contained native Android APK wrapping the offline viewer in WebView.
+
+    Signing keystore credentials are read from environment variables or an untracked
+    local `.env` file. `ANDROID_KEYSTORE_PASS` is required; `ANDROID_KEYSTORE_PATH`
+    and `ANDROID_KEYSTORE_ALIAS` are optional overrides. Keystore files (`*.jks`)
+    and `.env` are gitignored.
+    """
+    sdk_info = _find_android_sdk()
+    if sdk_info is None:
+        return out_path if out_path.is_file() else None
+    build_tools, android_jar, javac_bin = sdk_info
+    keytool_bin = shutil.which("keytool") or "keytool"
+
+    local_env = _load_local_env()
+    ks_path_raw = os.environ.get("ANDROID_KEYSTORE_PATH") or local_env.get("ANDROID_KEYSTORE_PATH")
+    keystore_path = Path(ks_path_raw).expanduser() if ks_path_raw else (VENDOR_DIR / "android-release.jks")
+    ks_pass = os.environ.get("ANDROID_KEYSTORE_PASS") or local_env.get("ANDROID_KEYSTORE_PASS")
+    if not ks_pass:
+        raise RuntimeError(
+            "ANDROID_KEYSTORE_PASS is required to sign the Android APK. "
+            "Set it in the environment or an untracked .env file, or pass --skip-apk."
+        )
+    ks_alias = os.environ.get("ANDROID_KEYSTORE_ALIAS") or local_env.get("ANDROID_KEYSTORE_ALIAS") or "schpcbviewer"
+
+    if not keystore_path.is_file():
+        keystore_path.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            [
+                keytool_bin,
+                "-genkeypair",
+                "-v",
+                "-keystore", str(keystore_path),
+                "-storepass", ks_pass,
+                "-keypass", ks_pass,
+                "-alias", ks_alias,
+                "-keyalg", "RSA",
+                "-keysize", "2048",
+                "-validity", "10000",
+                "-dname", "CN=xprobe, OU=Hardware Engineering, O=Viktar Hryhoryeu, C=US",
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+    pkg = "top.jackdojade.schpcbviewer"
+    ver_code = _version_code(version)
+    manifest_xml = f"""<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="{pkg}"
+    android:versionCode="{ver_code}"
+    android:versionName="{version}">
+
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
+
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.flash" android:required="false" />
+
+    <application
+        android:allowBackup="false"
+        android:hardwareAccelerated="true"
+        android:icon="@mipmap/ic_launcher"
+        android:label="xprobe"
+        android:theme="@android:style/Theme.NoTitleBar">
+
+        <activity
+            android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|uiMode"
+            android:exported="true"
+            android:launchMode="singleTask">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
+"""
+
+    main_activity_java = f"""package {pkg};
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.ClipData;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.webkit.PermissionRequest;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Map;
+
+public class MainActivity extends Activity {{
+    private static final String APP_HOST = "appassets.androidplatform.net";
+    private static final String START_URL = "https://" + APP_HOST + "/index.html?installed=1";
+    private static final int FILE_CHOOSER_REQUEST_CODE = 1001;
+    private static final int CAMERA_PERMISSION_REQUEST_CODE = 1002;
+
+    private WebView webView;
+    private ValueCallback<Uri[]> pendingFileCallback;
+    private PermissionRequest pendingWebPermissionRequest;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {{
+        super.onCreate(savedInstanceState);
+
+        Window window = getWindow();
+        window.setStatusBarColor(Color.parseColor("#131314"));
+        window.setNavigationBarColor(Color.parseColor("#131314"));
+
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.parseColor("#131314"));
+        root.setOnApplyWindowInsetsListener((v, insets) -> {{
+            if (Build.VERSION.SDK_INT >= 30) {{
+                android.graphics.Insets sys = insets.getInsets(WindowInsets.Type.systemBars());
+                v.setPadding(sys.left, sys.top, sys.right, sys.bottom);
+            }} else {{
+                v.setPadding(
+                    insets.getSystemWindowInsetLeft(),
+                    insets.getSystemWindowInsetTop(),
+                    insets.getSystemWindowInsetRight(),
+                    insets.getSystemWindowInsetBottom()
+                );
+            }}
+            return insets;
+        }});
+
+        webView = new WebView(this);
+        webView.setBackgroundColor(Color.parseColor("#131314"));
+        root.addView(webView, new FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        ));
+        setContentView(root);
+
+        WebSettings settings = webView.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setDatabaseEnabled(true);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(true);
+        settings.setAllowFileAccessFromFileURLs(false);
+        settings.setAllowUniversalAccessFromFileURLs(false);
+        settings.setUseWideViewPort(true);
+        settings.setLoadWithOverviewMode(true);
+        settings.setSupportZoom(true);
+        settings.setBuiltInZoomControls(true);
+        settings.setDisplayZoomControls(false);
+        settings.setMediaPlaybackRequiresUserGesture(false);
+
+        webView.setWebViewClient(new WebViewClient() {{
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {{
+                Uri uri = request.getUrl();
+                if (uri != null && "https".equalsIgnoreCase(uri.getScheme()) && APP_HOST.equalsIgnoreCase(uri.getHost())) {{
+                    return serveLocalAsset(uri.getPath());
+                }}
+                return makeErrorResponse(403, "Blocked");
+            }}
+
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {{
+                Uri uri = request.getUrl();
+                if (uri != null && APP_HOST.equalsIgnoreCase(uri.getHost())) {{
+                    return false;
+                }}
+                if (uri != null && ("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))) {{
+                    try {{
+                        startActivity(new Intent(Intent.ACTION_VIEW, uri));
+                        return true;
+                    }} catch (Exception ignored) {{
+                    }}
+                }}
+                return false;
+            }}
+        }});
+
+        webView.setWebChromeClient(new WebChromeClient() {{
+            @Override
+            public void onPermissionRequest(final PermissionRequest request) {{
+                runOnUiThread(() -> {{
+                    if (request == null) return;
+                    String[] res = request.getResources();
+                    boolean wantsVideo = false;
+                    if (res != null) {{
+                        for (String r : res) {{
+                            if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(r)) {{
+                                wantsVideo = true;
+                                break;
+                            }}
+                        }}
+                    }}
+                    if (!wantsVideo) {{
+                        request.deny();
+                        return;
+                    }}
+                    if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {{
+                        request.grant(new String[]{{PermissionRequest.RESOURCE_VIDEO_CAPTURE}});
+                    }} else {{
+                        if (pendingWebPermissionRequest != null) {{
+                            try {{ pendingWebPermissionRequest.deny(); }} catch (Exception ignored) {{}}
+                        }}
+                        pendingWebPermissionRequest = request;
+                        requestPermissions(new String[]{{Manifest.permission.CAMERA}}, CAMERA_PERMISSION_REQUEST_CODE);
+                    }}
+                }});
+            }}
+
+            @Override
+            public boolean onShowFileChooser(
+                WebView view,
+                ValueCallback<Uri[]> filePathCallback,
+                FileChooserParams fileChooserParams
+            ) {{
+                if (pendingFileCallback != null) {{
+                    pendingFileCallback.onReceiveValue(null);
+                    pendingFileCallback = null;
+                }}
+                pendingFileCallback = filePathCallback;
+
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("*/*");
+                intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                try {{
+                    startActivityForResult(
+                        Intent.createChooser(intent, "Select SCH PDF, ODB++, BOM & Netlist"),
+                        FILE_CHOOSER_REQUEST_CODE
+                    );
+                    return true;
+                }} catch (Exception e) {{
+                    pendingFileCallback = null;
+                    return false;
+                }}
+            }}
+        }});
+
+        if (savedInstanceState != null) {{
+            webView.restoreState(savedInstanceState);
+        }} else {{
+            webView.loadUrl(START_URL);
+        }}
+    }}
+
+    private WebResourceResponse serveLocalAsset(String rawPath) {{
+        String rel = (rawPath == null || rawPath.isEmpty() || "/".equals(rawPath))
+            ? "index.html"
+            : rawPath.replaceAll("^/+", "");
+        if (rel.contains("..") || rel.contains("\\\\")) {{
+            return makeErrorResponse(403, "Forbidden");
+        }}
+        String assetPath = "viewer/" + rel;
+        try {{
+            InputStream stream = getAssets().open(assetPath);
+            String mime = guessMimeType(rel);
+            String encoding = isTextMime(mime) ? "UTF-8" : null;
+            Map<String, String> headers = new HashMap<>();
+            headers.put("Access-Control-Allow-Origin", "https://" + APP_HOST);
+            headers.put("Cache-Control", "no-cache");
+            headers.put("X-Content-Type-Options", "nosniff");
+            headers.put("Referrer-Policy", "no-referrer");
+            headers.put("Permissions-Policy", "camera=(self)");
+            headers.put("Content-Security-Policy", "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; worker-src 'self' blob:; connect-src 'self' data: blob:; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+            return new WebResourceResponse(mime, encoding, 200, "OK", headers, stream);
+        }} catch (IOException e) {{
+            return makeErrorResponse(404, "Not Found");
+        }}
+    }}
+
+    private WebResourceResponse makeErrorResponse(int code, String reason) {{
+        return new WebResourceResponse(
+            "text/plain",
+            "UTF-8",
+            code,
+            reason,
+            new HashMap<>(),
+            new ByteArrayInputStream(reason.getBytes(StandardCharsets.UTF_8))
+        );
+    }}
+
+    private static String guessMimeType(String path) {{
+        String p = path.toLowerCase();
+        if (p.endsWith(".html") || p.endsWith(".htm")) return "text/html";
+        if (p.endsWith(".js") || p.endsWith(".mjs")) return "application/javascript";
+        if (p.endsWith(".css")) return "text/css";
+        if (p.endsWith(".json")) return "application/json";
+        if (p.endsWith(".webmanifest")) return "application/manifest+json";
+        if (p.endsWith(".svg")) return "image/svg+xml";
+        if (p.endsWith(".png")) return "image/png";
+        if (p.endsWith(".webp")) return "image/webp";
+        if (p.endsWith(".ico")) return "image/x-icon";
+        return "application/octet-stream";
+    }}
+
+    private static boolean isTextMime(String mime) {{
+        return mime.startsWith("text/")
+            || mime.equals("application/javascript")
+            || mime.equals("application/json")
+            || mime.equals("application/manifest+json")
+            || mime.equals("image/svg+xml");
+    }}
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {{
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == CAMERA_PERMISSION_REQUEST_CODE && pendingWebPermissionRequest != null) {{
+            PermissionRequest req = pendingWebPermissionRequest;
+            pendingWebPermissionRequest = null;
+            boolean granted = grantResults != null && grantResults.length > 0
+                && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            if (granted) {{
+                req.grant(new String[]{{PermissionRequest.RESOURCE_VIDEO_CAPTURE}});
+            }} else {{
+                req.deny();
+            }}
+        }}
+    }}
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {{
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == FILE_CHOOSER_REQUEST_CODE && pendingFileCallback != null) {{
+            Uri[] results = null;
+            if (resultCode == Activity.RESULT_OK && data != null) {{
+                ClipData clipData = data.getClipData();
+                if (clipData != null && clipData.getItemCount() > 0) {{
+                    results = new Uri[clipData.getItemCount()];
+                    for (int i = 0; i < clipData.getItemCount(); i++) {{
+                        results[i] = clipData.getItemAt(i).getUri();
+                    }}
+                }} else if (data.getData() != null) {{
+                    results = new Uri[]{{data.getData()}};
+                }}
+            }}
+            pendingFileCallback.onReceiveValue(results);
+            pendingFileCallback = null;
+        }}
+    }}
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {{
+        super.onSaveInstanceState(outState);
+        if (webView != null) {{
+            webView.saveState(outState);
+        }}
+    }}
+
+    @Override
+    public void onBackPressed() {{
+        if (webView != null && webView.canGoBack()) {{
+            webView.goBack();
+        }} else {{
+            super.onBackPressed();
+        }}
+    }}
+}}
+"""
+
+    with tempfile.TemporaryDirectory(prefix="sch_pcb_apk_") as tmp_str:
+        tmp = Path(tmp_str)
+        res_dir = tmp / "res"
+        mipmap_xxhdpi = res_dir / "mipmap-xxhdpi"
+        mipmap_xxxhdpi = res_dir / "mipmap-xxxhdpi"
+        mipmap_xxhdpi.mkdir(parents=True)
+        mipmap_xxxhdpi.mkdir(parents=True)
+        shutil.copy2(viewer_dir / "icons" / "icon-192.png", mipmap_xxhdpi / "ic_launcher.png")
+        shutil.copy2(viewer_dir / "icons" / "icon-512.png", mipmap_xxxhdpi / "ic_launcher.png")
+
+        assets_viewer = tmp / "assets" / "viewer"
+        assets_viewer.mkdir(parents=True)
+        skip_rels = {"_headers", "version.json", "vendor/pdf.filemode.js", "icons/app.icns", "icons/app.ico", "README.md"}
+        for fp, rel in _iter_viewer_files(viewer_dir):
+            if rel in skip_rels:
+                continue
+            dst = assets_viewer / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(fp, dst)
+
+        manifest_path = tmp / "AndroidManifest.xml"
+        manifest_path.write_text(manifest_xml, encoding="utf-8")
+
+        src_dir = tmp / "src" / "top" / "jackdojade" / "schpcbviewer"
+        src_dir.mkdir(parents=True)
+        (src_dir / "MainActivity.java").write_text(main_activity_java, encoding="utf-8")
+
+        gen_dir = tmp / "gen"
+        obj_dir = tmp / "obj"
+        dex_dir = tmp / "dex"
+        res_flat = tmp / "res.zip"
+        unsigned_apk = tmp / "unsigned.apk"
+        aligned_apk = tmp / "aligned.apk"
+        gen_dir.mkdir()
+        obj_dir.mkdir()
+        dex_dir.mkdir()
+
+        aapt2 = str(build_tools / "aapt2")
+        d8 = str(build_tools / "d8")
+        zipalign = str(build_tools / "zipalign")
+        apksigner = str(build_tools / "apksigner")
+
+        subprocess.run([aapt2, "compile", "--dir", str(res_dir), "-o", str(res_flat)], check=True)
+        subprocess.run(
+            [
+                aapt2,
+                "link",
+                "-o", str(unsigned_apk),
+                "-I", str(android_jar),
+                "--manifest", str(manifest_path),
+                "--java", str(gen_dir),
+                "-A", str(tmp / "assets"),
+                str(res_flat),
+            ],
+            check=True,
+        )
+
+        java_files = [str(p) for p in src_dir.rglob("*.java")] + [str(p) for p in gen_dir.rglob("*.java")]
+        subprocess.run(
+            [
+                str(javac_bin),
+                "--release", "11",
+                "-classpath", str(android_jar),
+                "-d", str(obj_dir),
+                *java_files,
+            ],
+            check=True,
+        )
+
+        class_files = [str(p) for p in obj_dir.rglob("*.class")]
+        subprocess.run(
+            [
+                d8,
+                "--release",
+                "--min-api", "26",
+                "--lib", str(android_jar),
+                "--output", str(dex_dir),
+                *class_files,
+            ],
+            check=True,
+        )
+
+        with zipfile.ZipFile(unsigned_apk, "a", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+            zf.write(dex_dir / "classes.dex", arcname="classes.dex")
+
+        subprocess.run([zipalign, "-f", "-p", "4", str(unsigned_apk), str(aligned_apk)], check=True)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            [
+                apksigner,
+                "sign",
+                "--ks", str(keystore_path),
+                "--ks-pass", f"pass:{ks_pass}",
+                "--ks-key-alias", ks_alias,
+                "--key-pass", f"pass:{ks_pass}",
+                "--v1-signing-enabled", "true",
+                "--v2-signing-enabled", "true",
+                "--v3-signing-enabled", "true",
+                "--v4-signing-enabled", "false",
+                "--out", str(out_path),
+                str(aligned_apk),
+            ],
+            check=True,
+        )
+
+        idsig_path = Path(f"{out_path}.idsig")
+        if idsig_path.is_file():
+            idsig_path.unlink()
+
+    return out_path
+
+
+def _write_web_deployment_package(
+    viewer_dir: Path, out_path: Path, version: str = APP_VERSION
+) -> Path:
+    """Create a static web-deployment zip archive of the PWA without file://-only or desktop-icon extras."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    skip_rels = {"vendor/pdf.filemode.js", "icons/app.icns", "icons/app.ico", "README.md"}
+    with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+        for fp, rel in _iter_viewer_files(viewer_dir):
+            if rel in skip_rels:
+                continue
+            zf.write(fp, arcname=rel)
+    return out_path
+
+
+def write_standalone_pwa(
+    out_dir: Path | None = None,
+    title: str | None = None,
+    *,
+    release_dir: Path | None = None,
+    version: str = APP_VERSION,
+    build_installers: bool = True,
+    skip_apk: bool = False,
+) -> dict[str, Path | None]:
+    """Write the installable offline xprobe PWA bundle and all-in-one OS installers."""
+    pwa_dir = (out_dir or DEFAULT_VIEWER_DIR).resolve()
+    rel_dir = (release_dir or (REPO_ROOT / "release" / version)).resolve()
+
+    pwa_dir.mkdir(parents=True, exist_ok=True)
+    vendor_out = pwa_dir / "vendor"
+    icons_out = pwa_dir / "icons"
+    fonts_out = pwa_dir / "fonts"
+    howto_out = pwa_dir / "howto"
+    vendor_out.mkdir(parents=True, exist_ok=True)
+    icons_out.mkdir(parents=True, exist_ok=True)
+    fonts_out.mkdir(parents=True, exist_ok=True)
+    if howto_out.exists():
+        shutil.rmtree(howto_out)
+    howto_out.mkdir(parents=True, exist_ok=True)
+
+    # 1. Empty-start PWA index.html + externalized app.js + security _headers
+    index_html = render_standalone_viewer_html(
+        None,
+        title=title or STANDALONE_VIEWER_TITLE,
+        pwa=True,
+        version=version,
+    )
+    (pwa_dir / "index.html").write_text(index_html, encoding="utf-8")
+    app_js_template = render_standalone_pwa_js(version=version, build="__APP_BUILD__")
+    (pwa_dir / "_headers").write_text(_PWA_HEADERS_FILE, encoding="utf-8")
+
+    # 2. Offline processor (minified into viewer/) & vendored pdf.js + icons
+    required_assets = [
+        (VENDOR_DIR / "pdf.min.mjs", vendor_out / "pdf.min.mjs"),
+        (VENDOR_DIR / "pdf.worker.min.mjs", vendor_out / "pdf.worker.min.mjs"),
+        (VENDOR_DIR / "ar_engine.js", vendor_out / "ar_engine.js"),
+        (VENDOR_DIR / "opencv.js", vendor_out / "opencv.js"),
+        (VENDOR_DIR / "icons" / "icon.svg", icons_out / "icon.svg"),
+        (VENDOR_DIR / "icons" / "apple-touch-icon.png", icons_out / "apple-touch-icon.png"),
+        (VENDOR_DIR / "icons" / "icon-192.png", icons_out / "icon-192.png"),
+        (VENDOR_DIR / "icons" / "icon-512.png", icons_out / "icon-512.png"),
+        (VENDOR_DIR / "icons" / "buycoffee-primary--en.png", icons_out / "buycoffee-primary--en.png"),
+        (VENDOR_DIR / "icons" / "buycoffee-white--en.png", icons_out / "buycoffee-white--en.png"),
+        (VENDOR_DIR / "fonts" / "space-grotesk-500.woff2", fonts_out / "space-grotesk-500.woff2"),
+        (VENDOR_DIR / "fonts" / "space-grotesk-700.woff2", fonts_out / "space-grotesk-700.woff2"),
+        (VENDOR_DIR / "howto" / "mode-cross-probe.webp", howto_out / "mode-cross-probe.webp"),
+        (VENDOR_DIR / "howto" / "mode-schematic.webp", howto_out / "mode-schematic.webp"),
+        (VENDOR_DIR / "howto" / "mode-pcb.webp", howto_out / "mode-pcb.webp"),
+        (VENDOR_DIR / "howto" / "mode-3d.webp", howto_out / "mode-3d.webp"),
+        (VENDOR_DIR / "howto" / "mode-ar.webp", howto_out / "mode-ar.webp"),
+    ]
+    for src, dst in required_assets:
+        if not src.is_file():
+            raise FileNotFoundError(f"Missing required PWA asset: {src}")
+        shutil.copy2(src, dst)
+
+    proc_src = VENDOR_DIR / "processor.js"
+    if not proc_src.is_file():
+        raise FileNotFoundError(f"Missing required PWA asset: {proc_src}")
+    (pwa_dir / "processor.js").write_text(
+        _js_header_comment(version) + _minify_js(proc_src.read_text(encoding="utf-8")) + "\n",
+        encoding="utf-8",
+    )
+
+    for opt_icon in ("app.icns", "app.ico"):
+        opt_src = VENDOR_DIR / "icons" / opt_icon
+        if opt_src.is_file():
+            shutil.copy2(opt_src, icons_out / opt_icon)
+
+    # 2b. Remove any stale filemode bundle from viewer/ (generated in-memory for file:// installers only)
+    stale_filemode = vendor_out / "pdf.filemode.js"
+    if stale_filemode.exists():
+        stale_filemode.unlink()
+
+    # 3. Manifest + version metadata + content-hashed Service Worker + README
+    cache_hash = hashlib.sha256(
+        index_html.encode("utf-8")
+        + app_js_template.encode("utf-8")
+        + (pwa_dir / "processor.js").read_bytes()
+        + (vendor_out / "ar_engine.js").read_bytes()
+        + _PWA_MANIFEST_JSON.encode("utf-8")
+        + _PWA_SERVICE_WORKER_BODY.encode("utf-8")
+    ).hexdigest()[:10]
+    app_js = render_standalone_pwa_js(version=version, build=cache_hash)
+    (pwa_dir / "app.js").write_text(app_js, encoding="utf-8")
+    (pwa_dir / "manifest.webmanifest").write_text(_PWA_MANIFEST_JSON, encoding="utf-8")
+    (pwa_dir / "version.json").write_text(
+        json.dumps({"version": version, "build": cache_hash}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    sw_body = _minify_js(
+        _PWA_SERVICE_WORKER_BODY
+        .replace("__APP_VERSION__", version)
+        .replace("__CACHE_VERSION__", cache_hash)
+    )
+    (pwa_dir / "sw.js").write_text(
+        _js_header_comment(version) + sw_body + "\n",
+        encoding="utf-8",
+    )
+    (pwa_dir / "README.md").write_text(_pwa_readme_md(version), encoding="utf-8")
+
+    outputs: dict[str, Path | None] = {"viewer": pwa_dir}
+
+    # 4. Build all-in-one offline installers into release/<version>/
+    if build_installers:
+        rel_dir.mkdir(parents=True, exist_ok=True)
+        pdf_filemode_bytes = _build_pdf_filemode_bytes(version)
+        outputs["macos"] = _write_macos_all_in_one_installer(
+            pwa_dir, rel_dir / "Install_xprobe.dmg", version=version, pdf_filemode_bytes=pdf_filemode_bytes
+        )
+        outputs["windows"] = _write_windows_all_in_one_installer(
+            pwa_dir, rel_dir / "Install_xprobe.vbs", version=version, pdf_filemode_bytes=pdf_filemode_bytes
+        )
+        outputs["linux"] = _write_linux_all_in_one_installer(
+            pwa_dir, rel_dir / "Install_xprobe.sh", version=version, pdf_filemode_bytes=pdf_filemode_bytes
+        )
+        outputs["ios"] = _write_ios_all_in_one_mobileconfig(
+            pwa_dir, rel_dir / "Install_xprobe.mobileconfig", version=version
+        )
+        outputs["android"] = (
+            None
+            if skip_apk
+            else _write_android_all_in_one_apk(
+                pwa_dir, rel_dir / "Install_xprobe.apk", version=version
+            )
+        )
+        outputs["web"] = _write_web_deployment_package(
+            pwa_dir, rel_dir / f"xprobe_Web_v{version}.zip", version=version
+        )
+
+    return outputs

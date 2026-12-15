@@ -1,0 +1,54 @@
+# OS & editor files
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+
+# Python caches & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+
+# Build sidecars, local release artifacts & local runtime data
+*.idsig
+derived/
+build/
+dist/
+release/
+*.log
+*.tmp
+
+# Local agent workflow instructions
+AGENTS.md
+
+# Confidential data: credentials, passwords, logins, keys, certificates, env files
+.env
+.env.*
+*.env
+*password*
+*passwd*
+*login*
+*username*
+*secret*
+*credential*
+*auth*
+*token*
+*.jks
+*.keystore
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.cer
+id_rsa*
+id_ed25519*
+viewer/

@@ -1,0 +1,12102 @@
+/*
+ * Engineered by Viktar Hryhoryeu (with Google Gemini) | v1.7.0
+ * © 2026 Viktar Hryhoryeu · Licensed under Apache-2.0 · contact@jackdojade.top
+ */
+
+/**
+ * Offline Browser Processor for xprobe Standalone PWA.
+ *
+ * Supports offline workflows (zero server, zero cloud upload):
+ *   A. Siemens VisECAD:
+ *        - Full Cross-Probe: *_SCH.ccz + *_PCB.ccz (optional: BOM .xlsx, netlist)
+ *        - SCH-only mode:    *_SCH.ccz (optional: BOM .xlsx, netlist)
+ *        - PCB-only mode:    *_PCB.ccz (optional: BOM .xlsx, netlist)
+ *   B. Generic / Original CAD set:
+ *        - Full Cross-Probe: SCH .pdf + ODB++ + BOM .xlsx + netlist
+ *        - SCH-only mode:    SCH .pdf + netlist (BOM .xlsx optional; visual PDF alone also supported)
+ *        - PCB-only mode:    ODB++ (BOM .xlsx & netlist optional)
+ *
+ * Produces the exact dataset schema consumed by window.__CP_API__.loadDataset().
+ */
+
+(function (global) {
+'use strict';
+
+const INCH_TO_MM = 25.4;
+
+const MAX_DECOMPRESSED_BYTES = 256 * 1024 * 1024;
+const MAX_ARCHIVE_ENTRIES = 25000;
+const MAX_REFDES_RANGE = 5000;
+const MAX_TOTAL_REFDES = 50000;
+const MAX_SEXPR_DEPTH = 256;
+const MAX_PDF_PAGES = 250;
+
+function isUnsafeKey(k) {
+  return k === '__proto__' || k === 'constructor' || k === 'prototype';
+}
+
+const COPPER_COLORS = [
+  '#E03131', // Top Copper (KiCad Red)
+  '#2F9E44', // In1 (Emerald)
+  '#F08C00', // In2 (Amber)
+  '#7950F2', // In3 (Violet)
+  '#1098AD', // In4 (Cyan)
+  '#1C7ED6', // Bottom Copper (KiCad Blue)
+  '#D6336C',
+  '#5C940D',
+];
+
+const DRILL_COLORS = [
+  '#E8590C',
+  '#C2255C',
+  '#9C36B5',
+  '#099268',
+  '#6741D9',
+  '#0B7285',
+];
+
+const MISC_LAYER_COLORS = {
+  smt: '#74B816',
+  smb: '#15AABF',
+  'f.mask': '#74B816',
+  'b.mask': '#15AABF',
+  spt: '#FAB005',
+  spb: '#FF6B6B',
+  'f.paste': '#FAB005',
+  'b.paste': '#FF6B6B',
+  sst: '#FDE047',
+  ssb: '#A3B86C',
+  'f.silkscreen': '#FDE047',
+  'b.silkscreen': '#A3B86C',
+  'f.silks': '#FDE047',
+  'b.silks': '#A3B86C',
+  ast: '#94A3B8',
+  asb: '#64748B',
+  'f.fab': '#94A3B8',
+  'b.fab': '#64748B',
+  'f.courtyard': '#E879F9',
+  'b.courtyard': '#22D3EE',
+  'edge.cuts': '#EAB308',
+  'tenting_front': '#A78BFA',
+  'tenting_back': '#818CF8',
+  'user.drawings': '#84CC16',
+  'user.comments': '#FB923C',
+  'user.eco1': '#38BDF8',
+  'user.eco2': '#2DD4BF',
+  'comp_+_top': '#F76707',
+  'comp_+_bot': '#339AF0',
+};
+
+const DOC_LAYER_PALETTE = [
+  '#94A3B8',
+  '#A78BFA',
+  '#F472B6',
+  '#38BDF8',
+  '#4ADE80',
+  '#FBBF24',
+  '#FB923C',
+  '#2DD4BF',
+];
+
+function roundNum(v, ndigits = 4) {
+  const f = Math.pow(10, ndigits);
+  return Math.round(Number(v) * f) / f;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 1. Multi-Format File Discovery & Validation (VisECAD CCZ or Original 4-File Set)
+// ─────────────────────────────────────────────────────────────────────────────
+
+function guessCczRoleFromName(name) {
+  const low = String(name || '').toLowerCase();
+  if (/(?:^|[^a-z0-9])(sch|schematic)(?:[^a-z0-9]|$)/i.test(low)) return 'schCcz';
+  if (/(?:^|[^a-z0-9])(pcb|brd|board|lay|layout)(?:[^a-z0-9]|$)/i.test(low)) return 'pcbCcz';
+  return null;
+}
+
+function isGerberFileName(name) {
+  return /\.(gbr|ger|gtl|gbl|gts|gbs|gto|gbo|gtp|gbp|gta|gba|gko|gml|gm\d+|gp\d+|gl\d+|g\d+|drl|xln|exc)$/i.test(String(name || ''));
+}
+
+function isGencadFileName(name) {
+  return /\.(cad|gcd)$/i.test(String(name || ''));
+}
+
+function isIpc2581FileName(name) {
+  return /\.(xml|cvg)$/i.test(String(name || ''));
+}
+
+function is3dModelFileName(name) {
+  return /\.(glb|gltf|step|stp|stpz|stl|ply|wrl|vrml|brep|brp|xao|emn|u3d)$/i.test(String(name || ''));
+}
+
+function is3dLibFileName(name) {
+  return /\.emp$/i.test(String(name || ''));
+}
+
+function isLikely3dPdfName(name) {
+  return /(?:^|[^a-z0-9])3d(?:[^a-z0-9]|$)/i.test(String(name || '')) && /\.pdf$/i.test(String(name || ''));
+}
+
+async function is3dPdfFile(file) {
+  if (!file || !/\.pdf$/i.test(String(file.name || ''))) return false;
+  try {
+    const headLen = Math.min(file.size || 0, 512 * 1024);
+    const sliceBuf = typeof file.slice === 'function'
+      ? await file.slice(0, headLen).arrayBuffer()
+      : await file.arrayBuffer();
+    const text = new TextDecoder('latin1').decode(new Uint8Array(sliceBuf));
+    return /\/Subtype\s*\/(?:U3D|PRC)\b/i.test(text) || /\/Type\s*\/3D(?:View|Stream|Ref)\b/i.test(text);
+  } catch (_) {
+    return false;
+  }
+}
+
+function discoverDesignFiles(fileList) {
+  const allFiles = Array.from(fileList || []);
+  if (!allFiles.length) {
+    return {
+      ok: false,
+      mode: 'empty',
+      rootFolder: '',
+      directCount: 0,
+      omittedCount: 0,
+      files: { sch: null, odb: null, bom: null, netlist: null, schCcz: null, pcbCcz: null, model3d: null, model3dLib: null },
+      cczUnknown: [],
+      cceFiles: [],
+      missing: ['SCH (Schematic PDF)', 'PCB (Fabrication output file)', 'BOM (Excel .xlsx)', 'NETLIST (Netlist file)'],
+    };
+  }
+
+  const firstRel = (allFiles[0].webkitRelativePath || allFiles[0].name).replace(/\\/g, '/');
+  const rootFolder = firstRel.includes('/') ? firstRel.split('/')[0] : firstRel;
+
+  // Inspect direct files in the selected folder only (omit nested subfolders & Office lockfiles)
+  const files = allFiles.filter((f) => {
+    if (!f || !f.name || f.name.startsWith('~$') || f.name.startsWith('.')) return false;
+    const rel = (f.webkitRelativePath || f.name).replace(/\\/g, '/');
+    const parts = rel.split('/').filter(Boolean);
+    return parts.length <= 2;
+  });
+  const omittedCount = allFiles.length - files.length;
+
+  const isPowerTree = (name) => {
+    const low = name.toLowerCase();
+    return low.includes('powertree') || low.includes('power_tree') || low.includes('power-tree');
+  };
+
+  const pdfCandidates = files.filter((f) => f.name.toLowerCase().endsWith('.pdf') && !isPowerTree(f.name));
+  const pdf3dCandidate = pdfCandidates.find((f) => isLikely3dPdfName(f.name)) || null;
+  const non3dPdfs = pdfCandidates.filter((f) => f !== pdf3dCandidate);
+  const sch =
+    non3dPdfs.find((f) => /(?:^|[^a-z])(schematic|sch)(?:[^a-z]|$)/i.test(f.name)) ||
+    non3dPdfs[0] ||
+    null;
+
+  // Optional 3D model file (prefer rich named-component formats first if multiple are dropped together)
+  const model3dPriority = (name) => {
+    const low = String(name || '').toLowerCase();
+    if (low.endsWith('.glb') || low.endsWith('.gltf')) return 1;
+    if (low.endsWith('.step') || low.endsWith('.stp') || low.endsWith('.stpz')) return 2;
+    if (low.endsWith('.u3d')) return 3;
+    if (low.endsWith('.pdf')) return 4;
+    if (low.endsWith('.wrl') || low.endsWith('.vrml')) return 5;
+    if (low.endsWith('.ply')) return 6;
+    if (low.endsWith('.stl')) return 7;
+    if (low.endsWith('.brep') || low.endsWith('.brp') || low.endsWith('.xao')) return 8;
+    if (low.endsWith('.emn')) return 9;
+    return 10;
+  };
+  const model3dCandidates = files.filter((f) => is3dModelFileName(f.name));
+  if (pdf3dCandidate) model3dCandidates.push(pdf3dCandidate);
+  model3dCandidates.sort((a, b) => model3dPriority(a.name) - model3dPriority(b.name));
+  const model3d = model3dCandidates[0] || null;
+  const model3dLib = files.find((f) => is3dLibFileName(f.name)) || null;
+
+  // Fabrication output file: ODB++, IPC-2581, GenCAD, or Gerber (.zip or loose Gerber/Excellon set)
+  let odb =
+    files.find(
+      (f) =>
+        /\.(tgz|tar\.gz|tar|odb)$/i.test(f.name) ||
+        (/\.zip$/i.test(f.name) && /(?:odb|gerber|gbr|ipc.?2581|gencad)/i.test(f.name))
+    ) ||
+    files.find((f) => isIpc2581FileName(f.name) && /ipc|2581|pcb|board|brd/i.test(f.name)) ||
+    files.find((f) => isGencadFileName(f.name)) ||
+    files.find((f) => isIpc2581FileName(f.name)) ||
+    null;
+
+  if (!odb) {
+    const gerberLoose = files.filter((f) => isGerberFileName(f.name));
+    if (gerberLoose.length === 1) {
+      odb = gerberLoose[0];
+    } else if (gerberLoose.length > 1) {
+      odb = {
+        name: `${rootFolder || 'gerber'}_gerber_set (${gerberLoose.length} files)`,
+        isGerberSet: true,
+        files: gerberLoose,
+        size: gerberLoose.reduce((acc, gf) => acc + (gf.size || 0), 0),
+      };
+    }
+  }
+
+  const xlsxCandidates = files.filter((f) => f.name.toLowerCase().endsWith('.xlsx'));
+  const bom = xlsxCandidates.find((f) => f.name.toUpperCase().includes('BOM')) || xlsxCandidates[0] || null;
+
+  const netlist = files.find((f) => /\.(edn|edf|net|frp|asc|tel|d356|356|ipc)$/i.test(f.name)) || null;
+
+  const cczCandidates = files.filter((f) => /\.(ccz|cc)$/i.test(f.name));
+  let schCcz = null;
+  let pcbCcz = null;
+  const cczUnknown = [];
+  for (const f of cczCandidates) {
+    const role = guessCczRoleFromName(f.name);
+    if (role === 'schCcz' && !schCcz) schCcz = f;
+    else if (role === 'pcbCcz' && !pcbCcz) pcbCcz = f;
+    else cczUnknown.push(f);
+  }
+
+  const cceFiles = files.filter((f) => /\.cce$/i.test(f.name));
+
+  const isVisecad = Boolean(schCcz || pcbCcz || cczUnknown.length);
+  const missing = [];
+  if (isVisecad) {
+    if (!schCcz) missing.push('SCH CCZ (*_SCH.ccz)');
+    if (!pcbCcz) missing.push('PCB CCZ (*_PCB.ccz)');
+  } else {
+    if (!sch) missing.push('SCH (Schematic PDF: *.pdf)');
+    if (!odb) missing.push('PCB (Fabrication output file)');
+    if (!sch && !odb) {
+      if (!bom) missing.push('BOM (BOM Excel: *.xlsx)');
+      if (!netlist) missing.push('NETLIST (Netlist file)');
+    } else if (sch && !odb && !netlist) {
+      missing.push('NETLIST (Netlist file)');
+    }
+  }
+
+  let singleMode = null;
+  if (isVisecad) {
+    if (schCcz && !pcbCcz) singleMode = 'visecad-sch';
+    else if (pcbCcz && !schCcz) singleMode = 'visecad-pcb';
+  } else {
+    if (sch && !odb) singleMode = netlist ? 'original-sch' : 'original-sch-visual';
+    else if (odb && !sch) singleMode = 'original-pcb';
+    else if (model3d && !sch && !odb) singleMode = 'model-3d';
+  }
+
+  return {
+    ok: missing.length === 0,
+    isFullCrossProbe: missing.length === 0,
+    singleMode,
+    hasSch: Boolean(schCcz || sch),
+    hasPcb: Boolean(pcbCcz || odb),
+    has3d: Boolean(model3d),
+    mode: isVisecad ? 'visecad' : 'original',
+    rootFolder,
+    directCount: files.length,
+    omittedCount,
+    files: { sch, odb, bom, netlist, schCcz, pcbCcz, model3d, model3dLib },
+    cczUnknown,
+    cceFiles,
+    missing,
+  };
+}
+
+function inferDesignId(schName, edifName, bomName, pcbName = '', model3dName = '') {
+  const stripExt = (n) => String(n || '').replace(/\.[^.]+$/, '');
+  const candidates = [
+    [stripExt(schName), /^(?:SCHEMATIC|SCH)[-_]+|[-_]+(?:SCHEMATIC|SCH)$/gi],
+    [stripExt(pcbName), /^(?:PCB|BRD|BOARD|ODB)[-_]+|[-_]+(?:PCB|BRD|BOARD|ODB)$/gi],
+    [stripExt(edifName), /^(?:NETLIST|NET|EDIF)[-_]+/i],
+    [stripExt(bomName), /^BOM[-_]+/i],
+    [stripExt(model3dName), /^(?:3D)[-_]+|[-_]+(?:3D)$/gi],
+  ];
+  for (const [stem, re] of candidates) {
+    const cleaned = stem.replace(re, '').replace(/^[-_\s]+|[-_\s]+$/g, '');
+    if (cleaned) return cleaned;
+  }
+  return stripExt(schName) || stripExt(pcbName) || stripExt(model3dName) || 'DESIGN';
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 2. Native Browser Decompression Helpers (GZIP + TAR + ZIP)
+// ─────────────────────────────────────────────────────────────────────────────
+
+async function decompressStreamBytes(uint8, format) {
+  if (typeof DecompressionStream === 'undefined') {
+    throw new Error('This browser does not support DecompressionStream. Please use a modern Chromium/Edge/Safari/Firefox browser.');
+  }
+  const ds = new DecompressionStream(format);
+  const writer = ds.writable.getWriter();
+  writer.write(uint8).catch(() => {});
+  writer.close().catch(() => {});
+  const chunks = [];
+  const reader = ds.readable.getReader();
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > MAX_DECOMPRESSED_BYTES) {
+      await reader.cancel().catch(() => {});
+      await writer.abort().catch(() => {});
+      throw new Error('Archive exceeds maximum allowed decompressed size (256 MB).');
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    out.set(c, offset);
+    offset += c.byteLength;
+  }
+  return out;
+}
+
+function readAscii(bytes, start, len) {
+  let end = start;
+  const max = Math.min(start + len, bytes.length);
+  while (end < max && bytes[end] !== 0) end++;
+  let s = '';
+  for (let i = start; i < end; i++) s += String.fromCharCode(bytes[i]);
+  return s;
+}
+
+function parseTar(bytes) {
+  const entries = new Map();
+  let offset = 0;
+  const n = bytes.length;
+  let paxPath = null;
+  let gnuLongName = null;
+
+  while (offset + 512 <= n) {
+    // Check for empty 512-byte EOF block
+    let allZero = true;
+    for (let i = 0; i < 512; i++) {
+      if (bytes[offset + i] !== 0) {
+        allZero = false;
+        break;
+      }
+    }
+    if (allZero) break;
+
+    const nameRaw = readAscii(bytes, offset, 100);
+    const sizeStr = readAscii(bytes, offset + 124, 12).trim();
+    if (sizeStr && !/^[0-7]+$/.test(sizeStr)) {
+      throw new Error('Invalid TAR entry size');
+    }
+    const typeFlag = String.fromCharCode(bytes[offset + 156]);
+    const prefix = readAscii(bytes, offset + 345, 155);
+    const size = sizeStr ? parseInt(sizeStr, 8) : 0;
+    if (!Number.isFinite(size) || size < 0) {
+      throw new Error('Invalid TAR entry size');
+    }
+    const dataStart = offset + 512;
+    if (dataStart > n || size > n - dataStart) {
+      throw new Error('Truncated or out-of-bounds TAR entry');
+    }
+    const dataEnd = dataStart + size;
+
+    if (typeFlag === 'L') {
+      gnuLongName = new TextDecoder('utf-8').decode(bytes.subarray(dataStart, dataEnd)).replace(/\0+$/, '');
+    } else if (typeFlag === 'x') {
+      const paxText = new TextDecoder('utf-8').decode(bytes.subarray(dataStart, dataEnd));
+      const m = paxText.match(/\d+\s+path=([^\n]+)/);
+      if (m) paxPath = m[1];
+    } else if (typeFlag === '0' || typeFlag === '\0' || typeFlag === '') {
+      let fullName = paxPath || gnuLongName || (prefix ? `${prefix}/${nameRaw}` : nameRaw);
+      paxPath = null;
+      gnuLongName = null;
+      fullName = normalizeMemberPath(fullName);
+      if (fullName) {
+        if (entries.size >= MAX_ARCHIVE_ENTRIES) {
+          throw new Error(`Archive exceeds maximum entry count (${MAX_ARCHIVE_ENTRIES}).`);
+        }
+        entries.set(fullName, bytes.subarray(dataStart, dataEnd));
+      }
+    } else {
+      paxPath = null;
+      gnuLongName = null;
+    }
+
+    const padded = Math.ceil(size / 512) * 512;
+    const nextOffset = dataStart + padded;
+    if (nextOffset <= offset) {
+      throw new Error('Invalid TAR offset progression');
+    }
+    offset = nextOffset;
+  }
+  return entries;
+}
+
+async function parseZip(buffer) {
+  const bytes = new Uint8Array(buffer);
+  const view = new DataView(buffer);
+  const n = bytes.length;
+
+  // Locate End of Central Directory (0x06054b50)
+  let eocd = -1;
+  const minPos = Math.max(0, n - 65557);
+  for (let i = n - 22; i >= minPos; i--) {
+    if (
+      bytes[i] === 0x50 &&
+      bytes[i + 1] === 0x4b &&
+      bytes[i + 2] === 0x05 &&
+      bytes[i + 3] === 0x06
+    ) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0) throw new Error('Invalid ZIP file (EOCD header not found)');
+
+  const cdEntries = view.getUint16(eocd + 10, true);
+  if (cdEntries > MAX_ARCHIVE_ENTRIES) {
+    throw new Error(`ZIP archive exceeds maximum entry count (${MAX_ARCHIVE_ENTRIES}).`);
+  }
+  let cdOffset = view.getUint32(eocd + 16, true);
+  const decoder = new TextDecoder('utf-8');
+  const entries = new Map();
+
+  for (let idx = 0; idx < cdEntries; idx++) {
+    if (cdOffset + 46 > n) break;
+    if (view.getUint32(cdOffset, true) !== 0x02014b50) break;
+    const method = view.getUint16(cdOffset + 10, true);
+    const compSize = view.getUint32(cdOffset + 20, true);
+    const nameLen = view.getUint16(cdOffset + 28, true);
+    const extraLen = view.getUint16(cdOffset + 30, true);
+    const commentLen = view.getUint16(cdOffset + 32, true);
+    const localHeaderOffset = view.getUint32(cdOffset + 42, true);
+
+    if (cdOffset + 46 + nameLen > n) {
+      throw new Error('Truncated ZIP central directory entry');
+    }
+    const name = decoder.decode(bytes.subarray(cdOffset + 46, cdOffset + 46 + nameLen));
+    cdOffset += 46 + nameLen + extraLen + commentLen;
+
+    if (name.endsWith('/')) continue;
+
+    // Read local file header to find exact data start
+    if (localHeaderOffset + 30 > n) continue;
+    if (view.getUint32(localHeaderOffset, true) !== 0x04034b50) continue;
+    const lhNameLen = view.getUint16(localHeaderOffset + 26, true);
+    const lhExtraLen = view.getUint16(localHeaderOffset + 28, true);
+    const dataStart = localHeaderOffset + 30 + lhNameLen + lhExtraLen;
+    if (dataStart > n || compSize > n - dataStart) {
+      throw new Error(`Truncated ZIP member: ${name}`);
+    }
+    const compBytes = bytes.subarray(dataStart, dataStart + compSize);
+
+    const norm = normalizeMemberPath(name);
+    entries.set(norm, { method, compBytes });
+  }
+
+  return {
+    names: Array.from(entries.keys()),
+    async readBytes(normName) {
+      const e = entries.get(normName);
+      if (!e) return null;
+      if (e.method === 0) return e.compBytes;
+      if (e.method === 8) return await decompressStreamBytes(e.compBytes, 'deflate-raw');
+      throw new Error(`Unsupported ZIP compression method ${e.method} for ${normName}`);
+    },
+    async readText(normName) {
+      const b = await this.readBytes(normName);
+      return b ? decoder.decode(b) : null;
+    },
+  };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 3. ODB++ Parser (JS port of scripts/toolkit/odb_parser.py)
+// ─────────────────────────────────────────────────────────────────────────────
+
+function normalizeMemberPath(name) {
+  let norm = String(name || '').replace(/\\/g, '/').trim();
+  while (norm.startsWith('./')) norm = norm.slice(2);
+  return norm.replace(/^\/+/, '');
+}
+
+function interpolateArc(xs, ys, xe, ye, xc, yc, cw, maxSegDeg = 12.0) {
+  const r = Math.hypot(xs - xc, ys - yc);
+  if (r < 1e-6) return [[roundNum(xe), roundNum(ye)]];
+  const a0 = Math.atan2(ys - yc, xs - xc);
+  const a1 = Math.atan2(ye - yc, xe - xc);
+  let sweep;
+  if (cw) {
+    sweep = a0 - a1;
+    if (sweep <= 1e-9) sweep += 2 * Math.PI;
+    if (Math.hypot(xs - xe, ys - ye) < 1e-5) sweep = 2 * Math.PI;
+    const steps = Math.max(2, Math.ceil(((sweep * 180) / Math.PI) / maxSegDeg));
+    const pts = [];
+    for (let i = 1; i <= steps; i++) {
+      const ang = a0 - sweep * (i / steps);
+      pts.push([roundNum(xc + r * Math.cos(ang)), roundNum(yc + r * Math.sin(ang))]);
+    }
+    return pts;
+  }
+  sweep = a1 - a0;
+  if (sweep <= 1e-9) sweep += 2 * Math.PI;
+  if (Math.hypot(xs - xe, ys - ye) < 1e-5) sweep = 2 * Math.PI;
+  const steps = Math.max(2, Math.ceil(((sweep * 180) / Math.PI) / maxSegDeg));
+  const pts = [];
+  for (let i = 1; i <= steps; i++) {
+    const ang = a0 + sweep * (i / steps);
+    pts.push([roundNum(xc + r * Math.cos(ang)), roundNum(yc + r * Math.sin(ang))]);
+  }
+  return pts;
+}
+
+function detectOdbUnitsIsMm(lines) {
+  const limit = Math.min(40, lines.length);
+  for (let i = 0; i < limit; i++) {
+    const t = lines[i].trim().toUpperCase();
+    if (t === 'U MM' || t === 'UNITS=MM') return true;
+    if (t === 'U INCH' || t === 'UNITS=INCH') return false;
+  }
+  return false;
+}
+
+function parseStandardSymbol(name, isMm) {
+  const scale = isMm ? 0.001 : INCH_TO_MM / 1000.0;
+  const s = name.trim();
+  let m;
+  if ((m = s.match(/^r(\d+(?:\.\d+)?)$/i))) {
+    const d = parseFloat(m[1]) * scale;
+    return { t: 'c', w: roundNum(d), h: roundNum(d) };
+  }
+  if ((m = s.match(/^s(\d+(?:\.\d+)?)$/i))) {
+    const w = parseFloat(m[1]) * scale;
+    return { t: 'r', w: roundNum(w), h: roundNum(w) };
+  }
+  if ((m = s.match(/^rect(\d+(?:\.\d+)?)x(\d+(?:\.\d+)?)(?:x[rc]\d+(?:\.\d+)?(?:x\d+)?)?$/i))) {
+    const w = parseFloat(m[1]) * scale;
+    const h = parseFloat(m[2]) * scale;
+    return { t: 'r', w: roundNum(w), h: roundNum(h) };
+  }
+  if ((m = s.match(/^oval(?:_[hv])?(\d+(?:\.\d+)?)x(\d+(?:\.\d+)?)$/i))) {
+    const w = parseFloat(m[1]) * scale;
+    const h = parseFloat(m[2]) * scale;
+    return { t: 'o', w: roundNum(w), h: roundNum(h) };
+  }
+  if ((m = s.match(/^donut_[rs](\d+(?:\.\d+)?)x(\d+(?:\.\d+)?)$/i))) {
+    const od = parseFloat(m[1]) * scale;
+    const id = parseFloat(m[2]) * scale;
+    if (id > 0 && id < od) return { t: 'd', w: roundNum(od), h: roundNum(id) };
+    return { t: 'c', w: roundNum(od), h: roundNum(od) };
+  }
+  return { t: 'custom', name: s };
+}
+
+function parseSurfaceContours(lines, startIdx, unitScale) {
+  const contours = [];
+  let curPts = null;
+  let curIsland = true;
+  let i = startIdx + 1;
+  const n = lines.length;
+  while (i < n) {
+    const ln = lines[i].trim();
+    if (ln === 'SE') return [contours, i];
+    if (ln.startsWith('OB ')) {
+      const parts = ln.split(/\s+/);
+      const x = parseFloat(parts[1]) * unitScale;
+      const y = parseFloat(parts[2]) * unitScale;
+      curIsland = parts.length < 4 || parts[3] === 'I';
+      curPts = [[roundNum(x), roundNum(y)]];
+    } else if (ln.startsWith('OS ') && curPts !== null) {
+      const parts = ln.split(/\s+/);
+      curPts.push([roundNum(parseFloat(parts[1]) * unitScale), roundNum(parseFloat(parts[2]) * unitScale)]);
+    } else if (ln.startsWith('OC ') && curPts !== null) {
+      const parts = ln.split(/\s+/);
+      const xe = parseFloat(parts[1]) * unitScale;
+      const ye = parseFloat(parts[2]) * unitScale;
+      const xc = parseFloat(parts[3]) * unitScale;
+      const yc = parseFloat(parts[4]) * unitScale;
+      const cw = parts[5] === 'Y';
+      const [xs, ys] = curPts[curPts.length - 1];
+      const arcPts = interpolateArc(xs, ys, xe, ye, xc, yc, cw);
+      for (const p of arcPts) curPts.push(p);
+    } else if (ln === 'OE' && curPts !== null) {
+      if (curPts.length >= 3) {
+        contours.push({ i: curIsland ? 1 : 0, pts: curPts });
+      }
+      curPts = null;
+    }
+    i++;
+  }
+  return [contours, i];
+}
+
+function parseCustomSymbol(text) {
+  const lines = text.split(/\r?\n/);
+  const isMm = detectOdbUnitsIsMm(lines);
+  const scale = isMm ? 1.0 : INCH_TO_MM;
+  const polys = [];
+  const xs = [];
+  const ys = [];
+  let i = 0;
+  while (i < lines.length) {
+    const ln = lines[i].trim();
+    if (ln.startsWith('S ')) {
+      const [contours, nextI] = parseSurfaceContours(lines, i, scale);
+      i = nextI;
+      for (const c of contours) {
+        if (c.i === 1) {
+          polys.push(c.pts);
+          for (const [px, py] of c.pts) {
+            xs.push(px);
+            ys.push(py);
+          }
+        }
+      }
+    }
+    i++;
+  }
+  if (xs.length && ys.length) {
+    const w = Math.max(...xs) - Math.min(...xs);
+    const h = Math.max(...ys) - Math.min(...ys);
+    return { t: 'r', w: roundNum(Math.max(w, 0.05)), h: roundNum(Math.max(h, 0.05)), polys };
+  }
+  return { t: 'c', w: 0.2, h: 0.2 };
+}
+
+function parseOrient(tokens) {
+  if (!tokens.length) return [0.0, false];
+  const code = parseInt(tokens[0], 10);
+  if (code >= 0 && code <= 3) return [code * 90.0, false];
+  if (code >= 4 && code <= 7) return [(code - 4) * 90.0, true];
+  if (code === 8 && tokens.length > 1) return [parseFloat(tokens[1]), false];
+  if (code === 9 && tokens.length > 1) return [parseFloat(tokens[1]), true];
+  return [0.0, false];
+}
+
+function rotatePoint(x, y, cwDeg, mirrorX = false) {
+  let rx = mirrorX ? -x : x;
+  const rad = (-cwDeg * Math.PI) / 180.0;
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  return [rx * c - y * s, rx * s + y * c];
+}
+
+function parseMatrix(text) {
+  const steps = [];
+  const layers = [];
+  let curType = null;
+  let cur = {};
+  for (const raw of text.split(/\r?\n/)) {
+    const ln = raw.trim();
+    if (ln.startsWith('STEP {')) {
+      curType = 'STEP';
+      cur = {};
+    } else if (ln.startsWith('LAYER {')) {
+      curType = 'LAYER';
+      cur = {};
+    } else if (ln === '}' && curType) {
+      if (curType === 'STEP' && cur.NAME) steps.push(cur.NAME);
+      else if (curType === 'LAYER' && cur.NAME) layers.push(cur);
+      curType = null;
+      cur = {};
+    } else if (curType && ln.includes('=')) {
+      const idx = ln.indexOf('=');
+      cur[ln.slice(0, idx).trim()] = ln.slice(idx + 1).trim();
+    }
+  }
+  return [steps, layers];
+}
+
+function parseEdaData(text) {
+  const lines = text.split(/\r?\n/);
+  const isMm = detectOdbUnitsIsMm(lines);
+  const scale = isMm ? 1.0 : INCH_TO_MM;
+
+  let lyrNames = [];
+  const netNames = [];
+  const featToNetByLayer = new Map(); // layerName (lower) -> Array<number> (featIdx -> netIdx)
+  const featViaByLayer = new Map();   // layerName (lower) -> Set<number> (featIdx of VIAs)
+  let featNetArrByIdx = [];
+  let featViaSetByIdx = [];
+  const packages = [];
+
+  let curNetIdx = -1;
+  let curIsVia = false;
+  let curPkg = null;
+  let curPkgSawPin = false;
+  let inPkgCt = false;
+  let ctMinX = Infinity, ctMinY = Infinity, ctMaxX = -Infinity, ctMaxY = -Infinity;
+
+  const flushPkgCt = () => {
+    if (curPkg && Number.isFinite(ctMinX) && ctMaxX > ctMinX && ctMaxY > ctMinY) {
+      curPkg.xmin = ctMinX;
+      curPkg.ymin = ctMinY;
+      curPkg.xmax = ctMaxX;
+      curPkg.ymax = ctMaxY;
+    }
+    inPkgCt = false;
+    ctMinX = Infinity; ctMinY = Infinity; ctMaxX = -Infinity; ctMaxY = -Infinity;
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    if (!raw) continue;
+    let start = 0;
+    while (start < raw.length && raw.charCodeAt(start) <= 32) start++;
+    if (start >= raw.length) continue;
+    const ch0 = raw.charCodeAt(start);
+    if (ch0 === 35) continue; // '#'
+
+    if (ch0 === 70 && raw.startsWith('FID ', start)) { // 'F' - hottest path
+      if (curNetIdx < 0) continue;
+      const parts = raw.slice(start).split(/\s+/);
+      if (parts.length >= 4) {
+        const lyrIdx = parseInt(parts[2], 10);
+        const featIdx = parseInt(parts[3], 10);
+        if (lyrIdx >= 0 && lyrIdx < featNetArrByIdx.length && featIdx >= 0) {
+          featNetArrByIdx[lyrIdx][featIdx] = curNetIdx;
+          if (curIsVia) featViaSetByIdx[lyrIdx].add(featIdx);
+        }
+      }
+    } else if (ch0 === 83 && raw.startsWith('SNT ', start)) { // 'S'
+      const sp = raw.indexOf(' ', start + 4);
+      const tok = (sp >= 0 ? raw.slice(start + 4, sp) : raw.slice(start + 4)).trim();
+      curIsVia = tok === 'VIA' || tok === 'via' || tok.toUpperCase() === 'VIA';
+    } else if (ch0 === 78 && raw.startsWith('NET ', start)) { // 'N'
+      const parts = raw.slice(start).split(/\s+/);
+      curNetIdx = netNames.length;
+      netNames.push(parts[1] || '');
+      curIsVia = false;
+    } else if (ch0 === 76 && raw.startsWith('LYR ', start)) { // 'L'
+      lyrNames = raw.slice(start).trim().split(/\s+/).slice(1);
+      featNetArrByIdx = new Array(lyrNames.length);
+      featViaSetByIdx = new Array(lyrNames.length);
+      for (let li = 0; li < lyrNames.length; li++) {
+        const lname = lyrNames[li].toLowerCase();
+        let arr = featToNetByLayer.get(lname);
+        if (!arr) { arr = []; featToNetByLayer.set(lname, arr); }
+        let vset = featViaByLayer.get(lname);
+        if (!vset) { vset = new Set(); featViaByLayer.set(lname, vset); }
+        featNetArrByIdx[li] = arr;
+        featViaSetByIdx[li] = vset;
+      }
+    } else if (ch0 === 80 && raw.startsWith('PKG ', start)) { // 'P'
+      flushPkgCt();
+      const parts = raw.slice(start).trim().split(/\s+/);
+      if (parts.length >= 7) {
+        curPkg = {
+          name: parts[1],
+          xmin: parseFloat(parts[3]) * scale,
+          ymin: parseFloat(parts[4]) * scale,
+          xmax: parseFloat(parts[5]) * scale,
+          ymax: parseFloat(parts[6]) * scale,
+        };
+      } else {
+        curPkg = {
+          name: parts[1] || '',
+          xmin: -0.5,
+          ymin: -0.5,
+          xmax: 0.5,
+          ymax: 0.5,
+        };
+      }
+      packages.push(curPkg);
+      curPkgSawPin = false;
+    } else if (curPkg && !curPkgSawPin) {
+      if (ch0 === 80 && raw.startsWith('PIN ', start)) {
+        flushPkgCt();
+        curPkgSawPin = true;
+      } else if (ch0 === 67 && (raw.startsWith('CT', start) && (start + 2 === raw.length || raw.charCodeAt(start + 2) <= 32))) {
+        inPkgCt = true;
+      } else if (inPkgCt && ch0 === 67 && (raw.startsWith('CE', start) && (start + 2 === raw.length || raw.charCodeAt(start + 2) <= 32))) {
+        flushPkgCt();
+      } else if (inPkgCt && ch0 === 79 && (raw.startsWith('OB ', start) || raw.startsWith('OS ', start) || raw.startsWith('OC ', start))) {
+        const parts = raw.slice(start).split(/\s+/);
+        const px = parseFloat(parts[1]) * scale;
+        const py = parseFloat(parts[2]) * scale;
+        if (Number.isFinite(px) && Number.isFinite(py)) {
+          if (px < ctMinX) ctMinX = px;
+          if (px > ctMaxX) ctMaxX = px;
+          if (py < ctMinY) ctMinY = py;
+          if (py > ctMaxY) ctMaxY = py;
+        }
+      }
+    }
+  }
+  flushPkgCt();
+  return { lyrNames, netNames, featToNetByLayer, featViaByLayer, packages };
+}
+
+function parseOdbComponents(text, side, packages, netNames, odbBomOut = null) {
+  const lines = text.split(/\r?\n/);
+  const isMm = detectOdbUnitsIsMm(lines);
+  const scale = isMm ? 1.0 : INCH_TO_MM;
+  let noPopAttrIdx = null;
+  for (const raw of lines) {
+    const ln = raw.trim();
+    if (ln.startsWith('@')) {
+      const m = ln.match(/^@(\d+)\s+\.no_pop\b/i);
+      if (m) {
+        noPopAttrIdx = m[1];
+        break;
+      }
+    } else if (ln.startsWith('CMP ')) {
+      break;
+    }
+  }
+  const comps = [];
+  let cur = null;
+  let curPrp = null;
+
+  const cleanProp = (v) => (v && v !== '~' && v !== 'N/A' ? v : '');
+  const flushBom = () => {
+    if (!odbBomOut || !cur || !cur.refdes || isUnsafeKey(cur.refdes)) return;
+    const p = curPrp || {};
+    const prev = Object.prototype.hasOwnProperty.call(odbBomOut, cur.refdes) ? odbBomOut[cur.refdes] : null;
+    const dsUrl = p.DATASHEET && /^https?:\/\//i.test(p.DATASHEET) ? p.DATASHEET : (prev?.pdf || '');
+    odbBomOut[cur.refdes] = {
+      mpn: cleanProp(p.GENERIC_PART_NUMBER) || cleanProp(p.MPN) || cleanProp(p.PART_NO) || cleanProp(p.PARTNUMBER) || prev?.mpn || cleanProp(cur.part) || '',
+      mfg: p.MFG || cleanProp(p.MANUFACTURER) || prev?.mfg || '',
+      value: cleanProp(p.VALUE) || prev?.value || '',
+      tolerance: cleanProp(p.TOLER) || cleanProp(p.TOLERANCE) || prev?.tolerance || '',
+      voltage: cleanProp(p.MAX_VOLTAGE) || cleanProp(p.VOLTAGE) || prev?.voltage || '',
+      dielectric: cleanProp(p.DIELECTRIC) || prev?.dielectric || '',
+      package: cur.pkg || prev?.package || '',
+      desc: p.ENGINEERING_DESCRIPTION || cleanProp(p.DESCRIPTION) || prev?.desc || '',
+      status: cur._noPop ? 'DNP' : (prev?.status || 'POPULATED'),
+      block: p.SSHEET || prev?.block || '',
+      library: p.DXDB_LIBNAME || prev?.library || '',
+      cell: cur.pkg || prev?.cell || '',
+      dxdb_lib: p.DXDB_LIBNAME || prev?.dxdb_lib || '',
+      ...(dsUrl ? { pdf: dsUrl } : {}),
+      in_bom: false,
+      in_odb: true,
+      pin_count: cur.pins.length || prev?.pin_count || 0,
+    };
+  };
+
+  for (const raw of lines) {
+    const ln = raw.trim();
+    if (ln.startsWith('CMP ')) {
+      flushBom();
+      const semiIdx = ln.indexOf(';');
+      const headStr = semiIdx >= 0 ? ln.slice(0, semiIdx) : ln;
+      const attrStr = semiIdx >= 0 ? ln.slice(semiIdx + 1) : '';
+      const head = headStr.trim().split(/\s+/);
+      if (head.length < 7) {
+        cur = null;
+        curPrp = null;
+        continue;
+      }
+      const pkgRef = parseInt(head[1], 10);
+      const cx = parseFloat(head[2]) * scale;
+      const cy = parseFloat(head[3]) * scale;
+      const rot = parseFloat(head[4]);
+      const mirror = head[5].toUpperCase() === 'M';
+      const refdes = head[6];
+      const partName = head.length > 7 ? head[7] : '';
+      const isNoPop =
+        noPopAttrIdx !== null &&
+        attrStr
+          .split(',')
+          .map((t) => t.trim())
+          .some((t) => t === noPopAttrIdx || t === `${noPopAttrIdx}=1` || t === `${noPopAttrIdx}=Y`);
+
+      const pkg =
+        pkgRef >= 0 && pkgRef < packages.length
+          ? packages[pkgRef]
+          : { name: '', xmin: -0.4, ymin: -0.4, xmax: 0.4, ymax: 0.4 };
+      const corners = [
+        [pkg.xmin, pkg.ymin],
+        [pkg.xmax, pkg.ymin],
+        [pkg.xmax, pkg.ymax],
+        [pkg.xmin, pkg.ymax],
+      ];
+      const mirrorX = mirror || side === 'bot';
+      const poly = corners.map(([lx, ly]) => {
+        const [rx, ry] = rotatePoint(lx, ly, rot, mirrorX);
+        return [roundNum(cx + rx), roundNum(cy + ry)];
+      });
+      const xs = poly.map((p) => p[0]);
+      const ys = poly.map((p) => p[1]);
+      cur = {
+        refdes,
+        side,
+        x: roundNum(cx),
+        y: roundNum(cy),
+        rot: roundNum(rot, 2),
+        pkg: pkg.name,
+        part: partName,
+        bbox: [roundNum(Math.min(...xs)), roundNum(Math.min(...ys)), roundNum(Math.max(...xs)), roundNum(Math.max(...ys))],
+        poly,
+        pins: [],
+        nets: [],
+      };
+      if (isNoPop) Object.defineProperty(cur, '_noPop', { value: true, enumerable: false });
+      curPrp = Object.create(null);
+      comps.push(cur);
+    } else if (ln.startsWith('PRP ') && cur !== null && curPrp !== null) {
+      const m = ln.match(/^PRP\s+([^\s']+)\s+'([^']*)'/) || ln.match(/^PRP\s+(\S+)\s+(.+)$/);
+      if (m && !isUnsafeKey(m[1])) {
+        curPrp[m[1].toUpperCase()] = m[2].trim();
+      }
+    } else if (ln.startsWith('TOP ') && cur !== null) {
+      const parts = ln.split(/\s+/);
+      if (parts.length >= 8) {
+        const px = parseFloat(parts[2]) * scale;
+        const py = parseFloat(parts[3]) * scale;
+        const netNum = parseInt(parts[6], 10);
+        const pinName = parts.length > 8 ? parts[8] : parts[1];
+        const netName = netNum >= 0 && netNum < netNames.length ? netNames[netNum] : '';
+        cur.pins.push({
+          pin: pinName,
+          x: roundNum(px),
+          y: roundNum(py),
+          net: netName !== '$NONE$' ? netName : '',
+        });
+        if (netName && netName !== '$NONE$' && !cur.nets.includes(netName)) {
+          cur.nets.push(netName);
+        }
+      }
+    }
+  }
+  flushBom();
+  return comps;
+}
+
+function parseLayerFeatures(text, layerName, layerType, featToNetArr, featViaSet, customSymbols) {
+  const lines = text.split(/\r?\n/);
+  const isMm = detectOdbUnitsIsMm(lines);
+  const scale = isMm ? 1.0 : INCH_TO_MM;
+
+  const symTable = new Map();
+  let padUsageAttrIdx = null;
+  let padUsageToken = null;
+
+  const pads = [];
+  const segs = [];
+  const arcs = [];
+  const polys = [];
+  const isDrillLayer = layerType.toUpperCase() === 'DRILL';
+
+  let featIdx = 0;
+  let i = 0;
+  const n = lines.length;
+  while (i < n) {
+    const raw = lines[i];
+    if (!raw) { i++; continue; }
+    const ln = raw.trim();
+    if (!ln) { i++; continue; }
+    const c0 = ln.charCodeAt(0);
+    if (c0 === 36) { // '$' symbol definition
+      const parts = ln.split(/\s+/);
+      if (parts.length >= 2) {
+        const idx = parseInt(parts[0].slice(1), 10);
+        let parsed = parseStandardSymbol(parts[1], isMm);
+        if (parsed.t === 'custom') {
+          parsed = customSymbols.get(parts[1]) || { t: 'c', w: 0.25, h: 0.25 };
+        }
+        symTable.set(idx, parsed);
+      }
+      i++;
+      continue;
+    }
+    if (c0 === 64) { // '@' attribute definition
+      const parts = ln.split(/\s+/);
+      if (parts.length >= 2 && parts[1] === '.pad_usage') {
+        const v = parseInt(parts[0].slice(1), 10);
+        if (!Number.isNaN(v)) {
+          padUsageAttrIdx = v;
+          padUsageToken = `${v}=1`;
+        }
+      }
+      i++;
+      continue;
+    }
+    if (c0 === 35 || c0 === 38 || c0 === 85) { // '#', '&', 'U'
+      i++;
+      continue;
+    }
+
+    if (c0 === 80 && ln.charCodeAt(1) === 32) { // 'P '
+      const netIdx = (featToNetArr && featToNetArr[featIdx] !== undefined) ? featToNetArr[featIdx] : 0;
+      const semi = ln.indexOf(';');
+      const headStr = semi >= 0 ? ln.slice(0, semi) : ln;
+      const attrStr = semi >= 0 ? ln.slice(semi + 1) : '';
+      const head = headStr.trim().split(/\s+/);
+      if (head.length >= 7) {
+        const pol = head[4];
+        if (pol === 'P') {
+          const x = parseFloat(head[1]) * scale;
+          const y = parseFloat(head[2]) * scale;
+          const symIdx = parseInt(head[3], 10);
+          const [rotDeg] = parseOrient(head.slice(6));
+          const sym = symTable.get(symIdx) || { t: 'c', w: 0.2, h: 0.2 };
+          const st = sym.t === 'c' ? 0 : sym.t === 'r' ? 1 : sym.t === 'd' ? 3 : 2;
+          let isVia = isDrillLayer || (featViaSet !== null && featViaSet.has(featIdx));
+          if (!isVia && padUsageToken !== null && attrStr && attrStr.includes(padUsageToken)) {
+            const attrTokens = attrStr.split(',');
+            for (let a = 0; a < attrTokens.length; a++) {
+              if (attrTokens[a].trim() === padUsageToken) { isVia = true; break; }
+            }
+          }
+          pads.push([roundNum(x), roundNum(y), st, sym.w, sym.h, roundNum(rotDeg, 1), netIdx, isVia ? 1 : 0]);
+        }
+      }
+      featIdx++;
+    } else if (c0 === 76 && ln.charCodeAt(1) === 32) { // 'L '
+      const netIdx = (featToNetArr && featToNetArr[featIdx] !== undefined) ? featToNetArr[featIdx] : 0;
+      const semi = ln.indexOf(';');
+      const head = (semi >= 0 ? ln.slice(0, semi) : ln).trim().split(/\s+/);
+      if (head.length >= 7 && head[6] === 'P') {
+        const xs = parseFloat(head[1]) * scale;
+        const ys = parseFloat(head[2]) * scale;
+        const xe = parseFloat(head[3]) * scale;
+        const ye = parseFloat(head[4]) * scale;
+        const symIdx = parseInt(head[5], 10);
+        const sym = symTable.get(symIdx) || { t: 'c', w: 0.1, h: 0.1 };
+        segs.push([roundNum(xs), roundNum(ys), roundNum(xe), roundNum(ye), sym.w, netIdx]);
+      }
+      featIdx++;
+    } else if (c0 === 65 && ln.charCodeAt(1) === 32) { // 'A '
+      const netIdx = (featToNetArr && featToNetArr[featIdx] !== undefined) ? featToNetArr[featIdx] : 0;
+      const semi = ln.indexOf(';');
+      const head = (semi >= 0 ? ln.slice(0, semi) : ln).trim().split(/\s+/);
+      if (head.length >= 10 && head[8] === 'P') {
+        const xs = parseFloat(head[1]) * scale;
+        const ys = parseFloat(head[2]) * scale;
+        const xe = parseFloat(head[3]) * scale;
+        const ye = parseFloat(head[4]) * scale;
+        const xc = parseFloat(head[5]) * scale;
+        const yc = parseFloat(head[6]) * scale;
+        const symIdx = parseInt(head[7], 10);
+        const cw = head.length > 10 && head[10] === 'Y' ? 1 : 0;
+        const sym = symTable.get(symIdx) || { t: 'c', w: 0.1, h: 0.1 };
+        arcs.push([roundNum(xs), roundNum(ys), roundNum(xe), roundNum(ye), roundNum(xc), roundNum(yc), cw, sym.w, netIdx]);
+      }
+      featIdx++;
+    } else if (c0 === 83 && ln.charCodeAt(1) === 32) { // 'S '
+      const netIdx = (featToNetArr && featToNetArr[featIdx] !== undefined) ? featToNetArr[featIdx] : 0;
+      const semi = ln.indexOf(';');
+      const head = (semi >= 0 ? ln.slice(0, semi) : ln).trim().split(/\s+/);
+      const pol = head.length > 1 ? head[1] : 'P';
+      const [contours, nextI] = parseSurfaceContours(lines, i, scale);
+      i = nextI;
+      if (pol === 'P' && contours.length) {
+        polys.push({ n: netIdx, c: contours });
+      }
+      featIdx++;
+    } else if (c0 === 84 && ln.charCodeAt(1) === 32) { // 'T '
+      featIdx++;
+    }
+    i++;
+  }
+  return { pads, lines: segs, arcs, polys };
+}
+
+function inferMiscSide(layerName, matrixPos, firstCopperPos, lastCopperPos, context = '') {
+  const low = layerName.toLowerCase();
+  if (
+    low.startsWith('f.') || low.startsWith('f_') || low.includes('top') ||
+    low.includes('front') || ['smt', 'spt', 'sst', 'ast'].includes(low)
+  ) return 'top';
+  if (
+    low.startsWith('b.') || low.startsWith('b_') || low.includes('bot') ||
+    low.includes('back') || ['smb', 'spb', 'ssb', 'asb'].includes(low)
+  ) return 'bot';
+  if (
+    String(context || '').toUpperCase() === 'MISC' ||
+    ['edge', 'outline', 'margin', 'user', 'keep', 'rout', 'mech'].some((t) => low.includes(t))
+  ) return 'both';
+  if (firstCopperPos !== null && matrixPos < firstCopperPos) return 'top';
+  if (lastCopperPos !== null && matrixPos > lastCopperPos) return 'bot';
+  return 'both';
+}
+
+function inferComponentSide(layerName, matrixPos, firstCopperPos, lastCopperPos) {
+  const low = layerName.toLowerCase();
+  if (low.includes('top') || low.startsWith('f.') || low.startsWith('f_')) return 'top';
+  if (low.includes('bot') || low.startsWith('b.') || low.startsWith('b_')) return 'bot';
+  if (firstCopperPos !== null && matrixPos <= firstCopperPos) return 'top';
+  if (lastCopperPos !== null && matrixPos >= lastCopperPos) return 'bot';
+  return 'top';
+}
+
+async function isOdbZipFile(file) {
+  try {
+    const buf = await file.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    if (bytes.length < 4 || bytes[0] !== 0x50 || bytes[1] !== 0x4b || bytes[2] !== 0x03 || bytes[3] !== 0x04) {
+      return false;
+    }
+    const zip = await parseZip(buf);
+    return zip.names.some((n) => n.toLowerCase() === 'matrix/matrix' || n.toLowerCase().endsWith('/matrix/matrix'));
+  } catch (_) {
+    return false;
+  }
+}
+
+async function parseOdbFile(file) {
+  const buf = await file.arrayBuffer();
+  const low = file.name.toLowerCase();
+  const decoder = new TextDecoder('utf-8');
+
+  let memberNames = [];
+  let readMember;
+
+  if (low.endsWith('.zip')) {
+    const zip = await parseZip(buf);
+    memberNames = zip.names;
+    readMember = (name) => zip.readText(name);
+  } else {
+    const raw = new Uint8Array(buf);
+    const isGzip = raw.length >= 2 && raw[0] === 0x1f && raw[1] === 0x8b;
+    const tarBytes = isGzip ? await decompressStreamBytes(raw, 'gzip') : raw;
+    const tarMap = parseTar(tarBytes);
+    memberNames = Array.from(tarMap.keys());
+    readMember = async (name) => {
+      const b = tarMap.get(name);
+      return b ? decoder.decode(b) : null;
+    };
+  }
+
+  const normSet = new Set(memberNames);
+  const normLowerMap = new Map();
+  for (const m of memberNames) {
+    const ml = m.toLowerCase();
+    if (!normLowerMap.has(ml)) normLowerMap.set(ml, m);
+  }
+  const findPath = (relPath) => {
+    const rel = normalizeMemberPath(relPath);
+    if (normSet.has(rel)) return rel;
+    const suffix = '/' + rel;
+    for (const m of memberNames) {
+      if (m.endsWith(suffix)) return m;
+    }
+    const relLow = rel.toLowerCase();
+    if (normLowerMap.has(relLow)) return normLowerMap.get(relLow);
+    const suffixLow = '/' + relLow;
+    for (const m of memberNames) {
+      if (m.toLowerCase().endsWith(suffixLow)) return m;
+    }
+    return null;
+  };
+  const readRel = async (relPath) => {
+    const hit = findPath(relPath);
+    return hit ? await readMember(hit) : null;
+  };
+
+  const matrixTxt = await readRel('matrix/matrix');
+  if (!matrixTxt) throw new Error(`No matrix/matrix found inside ODB++ archive ${file.name}`);
+  const [steps, matrixLayers] = parseMatrix(matrixTxt);
+  const boardStep = steps.find((s) => !s.toLowerCase().startsWith('panel')) || steps[0] || '';
+  const stepPrefix = boardStep ? `steps/${boardStep}/` : '';
+
+  const customSymbols = new Map();
+  for (const m of memberNames) {
+    const ml = m.toLowerCase();
+    if ((ml.startsWith('symbols/') || ml.includes('/symbols/')) && ml.endsWith('/features')) {
+      const symName = m.slice(ml.indexOf('symbols/') + 8).split('/')[0];
+      const txt = await readMember(m);
+      if (txt) customSymbols.set(symName, parseCustomSymbol(txt));
+    }
+  }
+
+  const profileTxt = await readRel(`${stepPrefix}profile`);
+  let profileContours = [];
+  if (profileTxt) {
+    const plines = profileTxt.split(/\r?\n/);
+    const pIsMm = detectOdbUnitsIsMm(plines);
+    const pScale = pIsMm ? 1.0 : INCH_TO_MM;
+    for (let idx = 0; idx < plines.length; idx++) {
+      if (plines[idx].trim().startsWith('S ')) {
+        [profileContours] = parseSurfaceContours(plines, idx, pScale);
+        break;
+      }
+    }
+  }
+
+  const edaTxt = (await readRel(`${stepPrefix}eda/data`)) || '';
+  const { netNames: rawNetNames, featToNetByLayer, featViaByLayer, packages } = parseEdaData(edaTxt);
+  const netNames = rawNetNames.length ? rawNetNames : ['$NONE$'];
+
+  const copperTypes = new Set(['SIGNAL', 'POWER_GROUND', 'MIXED']);
+  const copperPositions = [];
+  matrixLayers.forEach((ml, idx) => {
+    if (copperTypes.has((ml.TYPE || '').toUpperCase())) copperPositions.push(idx);
+  });
+  const firstCopperPos = copperPositions.length ? copperPositions[0] : null;
+  const lastCopperPos = copperPositions.length ? copperPositions[copperPositions.length - 1] : null;
+
+  const components = [];
+  const odbBom = Object.create(null);
+  const seenCompLayers = new Set();
+  for (const [sideLyr, sideLbl] of [['comp_+_top', 'top'], ['comp_+_bot', 'bot']]) {
+    const compTxt = await readRel(`${stepPrefix}layers/${sideLyr}/components`);
+    if (compTxt) {
+      seenCompLayers.add(sideLyr);
+      components.push(...parseOdbComponents(compTxt, sideLbl, packages, netNames, odbBom));
+    }
+  }
+  for (let mIdx = 0; mIdx < matrixLayers.length; mIdx++) {
+    const ml = matrixLayers[mIdx];
+    const ltype = (ml.TYPE || '').toUpperCase();
+    const lname = ml.NAME || '';
+    if (ltype !== 'COMPONENT' || !lname || seenCompLayers.has(lname.toLowerCase())) continue;
+    const compTxt = await readRel(`${stepPrefix}layers/${lname}/components`);
+    if (compTxt) {
+      seenCompLayers.add(lname.toLowerCase());
+      const sideLbl = inferComponentSide(lname, mIdx, firstCopperPos, lastCopperPos);
+      components.push(...parseOdbComponents(compTxt, sideLbl, packages, netNames, odbBom));
+    }
+  }
+
+  const skippedTypes = new Set(['COMPONENT', 'DIELECTRIC']);
+  const parseableCopperNames = [];
+  for (const ml of matrixLayers) {
+    const ltype = (ml.TYPE || '').toUpperCase();
+    const lname = ml.NAME || '';
+    if (copperTypes.has(ltype) && findPath(`${stepPrefix}layers/${lname}/features`)) {
+      parseableCopperNames.push(lname);
+    }
+  }
+  const topCopperName = parseableCopperNames[0] || '';
+  const botCopperName = parseableCopperNames.length >= 2 ? parseableCopperNames[parseableCopperNames.length - 1] : '';
+
+  const layersOut = [];
+  let copperIdx = 0;
+  let drillIdx = 0;
+  let docColorIdx = 0;
+
+  for (let mIdx = 0; mIdx < matrixLayers.length; mIdx++) {
+    const ml = matrixLayers[mIdx];
+    const ltype = (ml.TYPE || '').toUpperCase();
+    const lname = ml.NAME || '';
+    if (!lname || skippedTypes.has(ltype)) continue;
+    const featTxt = await readRel(`${stepPrefix}layers/${lname}/features`);
+    if (!featTxt) continue;
+    const lnameLow = lname.toLowerCase();
+    const geom = parseLayerFeatures(
+      featTxt,
+      lname,
+      ltype,
+      featToNetByLayer.get(lnameLow) || null,
+      featViaByLayer.get(lnameLow) || null,
+      customSymbols
+    );
+    const hasGeom = geom.pads.length > 0 || geom.lines.length > 0 || geom.arcs.length > 0 || geom.polys.length > 0;
+    if (!hasGeom) continue;
+
+    let color, group, label, side;
+    if (copperTypes.has(ltype)) {
+      color = COPPER_COLORS[copperIdx % COPPER_COLORS.length];
+      copperIdx++;
+      group = 'copper';
+      label = `${lname} (Copper L${copperIdx})`;
+      side = lname === topCopperName ? 'top' : lname === botCopperName ? 'bot' : 'inner';
+    } else if (ltype === 'DRILL') {
+      color = DRILL_COLORS[drillIdx % DRILL_COLORS.length];
+      drillIdx++;
+      group = 'drill';
+      const span = ml.START_NAME ? ` ${ml.START_NAME}–${ml.END_NAME || ''}` : '';
+      label = `${lname} (Drill${span})`;
+      side = 'both';
+    } else {
+      if (Object.prototype.hasOwnProperty.call(MISC_LAYER_COLORS, lnameLow)) {
+        color = MISC_LAYER_COLORS[lnameLow];
+      } else {
+        color = DOC_LAYER_PALETTE[docColorIdx % DOC_LAYER_PALETTE.length];
+        docColorIdx++;
+      }
+      if (ltype === 'SOLDER_MASK' || ltype === 'SOLDER_RESIST') group = 'solder_mask';
+      else if (ltype === 'SOLDER_PASTE' || ltype === 'PASTE_MASK') group = 'solder_paste';
+      else if (ltype === 'SILK_SCREEN' || ltype === 'SILKSCREEN') group = 'silk_screen';
+      else group = ltype.toLowerCase() || 'document';
+      const pretty = ltype.replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
+      label = `${lname} (${pretty})`;
+      side = inferMiscSide(lname, mIdx, firstCopperPos, lastCopperPos, ml.CONTEXT || '');
+    }
+
+    layersOut.push({
+      name: lname,
+      label,
+      type: ltype,
+      group,
+      side,
+      color,
+      start_layer: ml.START_NAME || '',
+      end_layer: ml.END_NAME || '',
+      pads: geom.pads,
+      lines: geom.lines,
+      arcs: geom.arcs,
+      polys: geom.polys,
+    });
+  }
+
+  const allX = [];
+  const allY = [];
+  for (const c of profileContours) {
+    for (const [px, py] of c.pts) {
+      allX.push(px);
+      allY.push(py);
+    }
+  }
+  if (!allX.length) {
+    const bboxLayers = layersOut.filter((l) => l.group === 'copper' || l.group === 'drill');
+    const scanLayers = bboxLayers.length ? bboxLayers : layersOut;
+    for (const lyr of scanLayers) {
+      for (const p of lyr.pads) {
+        allX.push(p[0]);
+        allY.push(p[1]);
+      }
+      if (!allX.length) {
+        for (const s of lyr.lines) {
+          allX.push(s[0], s[2]);
+          allY.push(s[1], s[3]);
+        }
+      }
+    }
+  }
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (let i = 0; i < allX.length; i++) {
+    const x = allX[i];
+    const y = allY[i];
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  const bbox = [
+    roundNum(allX.length ? minX : 0.0),
+    roundNum(allY.length ? minY : 0.0),
+    roundNum(allX.length ? maxX : 10.0),
+    roundNum(allY.length ? maxY : 10.0),
+  ];
+
+  const pcb = {
+    source: file.name,
+    step: boardStep,
+    bbox,
+    top_copper: topCopperName,
+    bot_copper: botCopperName,
+    profile: profileContours,
+    nets: netNames,
+    layers: layersOut,
+    components,
+  };
+  return { pcb, odbBom };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 3b. Shared Geometry Helpers for GenCAD, IPC-2581, and Gerber Parsers
+// ─────────────────────────────────────────────────────────────────────────────
+
+function chainProfileSegments(rawPolylines, tol = 0.05) {
+  const segs = [];
+  for (const pl of rawPolylines || []) {
+    if (!pl || pl.length < 2) continue;
+    const pts = pl.map(([x, y]) => [roundNum(x), roundNum(y)]);
+    const first = pts[0];
+    const last = pts[pts.length - 1];
+    if (pts.length >= 3 && Math.hypot(first[0] - last[0], first[1] - last[1]) <= tol) {
+      segs.push({ pts, closed: true });
+    } else {
+      segs.push({ pts, closed: false });
+    }
+  }
+  const contours = [];
+  const open = [];
+  for (const s of segs) {
+    if (s.closed) contours.push({ i: 1, pts: s.pts });
+    else open.push(s.pts);
+  }
+  const used = new Uint8Array(open.length);
+  for (let i = 0; i < open.length; i++) {
+    if (used[i]) continue;
+    used[i] = 1;
+    const chain = open[i].slice();
+    let extended = true;
+    while (extended) {
+      extended = false;
+      const tail = chain[chain.length - 1];
+      let bestIdx = -1;
+      let bestRev = false;
+      let bestDist = tol;
+      for (let j = 0; j < open.length; j++) {
+        if (used[j]) continue;
+        const cand = open[j];
+        const dStart = Math.hypot(tail[0] - cand[0][0], tail[1] - cand[0][1]);
+        if (dStart <= bestDist) {
+          bestDist = dStart;
+          bestIdx = j;
+          bestRev = false;
+        }
+        const dEnd = Math.hypot(tail[0] - cand[cand.length - 1][0], tail[1] - cand[cand.length - 1][1]);
+        if (dEnd <= bestDist) {
+          bestDist = dEnd;
+          bestIdx = j;
+          bestRev = true;
+        }
+      }
+      if (bestIdx >= 0) {
+        used[bestIdx] = 1;
+        const add = bestRev ? open[bestIdx].slice().reverse() : open[bestIdx];
+        for (let k = 1; k < add.length; k++) chain.push(add[k]);
+        extended = true;
+      }
+    }
+    if (chain.length >= 3) {
+      const head = chain[0];
+      const tail = chain[chain.length - 1];
+      if (Math.hypot(head[0] - tail[0], head[1] - tail[1]) > tol) {
+        chain.push([head[0], head[1]]);
+      }
+      contours.push({ i: 1, pts: chain });
+    }
+  }
+  return contours;
+}
+
+function computePcbBbox(profileContours, layersOut) {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  const pushPt = (x, y) => {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  };
+  for (const c of profileContours || []) {
+    for (const [px, py] of c.pts || []) pushPt(px, py);
+  }
+  if (!Number.isFinite(minX)) {
+    const bboxLayers = (layersOut || []).filter((l) => l.group === 'copper' || l.group === 'drill');
+    const scanLayers = bboxLayers.length ? bboxLayers : (layersOut || []);
+    for (const lyr of scanLayers) {
+      for (const p of lyr.pads || []) pushPt(p[0], p[1]);
+      for (const s of lyr.lines || []) {
+        pushPt(s[0], s[1]);
+        pushPt(s[2], s[3]);
+      }
+      for (const a of lyr.arcs || []) {
+        pushPt(a[0], a[1]);
+        pushPt(a[2], a[3]);
+      }
+      for (const poly of lyr.polys || []) {
+        for (const c of poly.c || []) {
+          for (const [px, py] of c.pts || []) pushPt(px, py);
+        }
+      }
+    }
+  }
+  if (!Number.isFinite(minX)) return [0, 0, 10, 10];
+  return [roundNum(minX), roundNum(minY), roundNum(maxX), roundNum(maxY)];
+}
+
+function createNetRegistry() {
+  const netNames = ['$NONE$'];
+  const netToIdx = new Map([['$NONE$', 0], ['', 0]]);
+  const getOrAdd = (rawName) => {
+    const name = String(rawName || '').trim();
+    if (!name || name === '$NONE$') return 0;
+    const existing = netToIdx.get(name);
+    if (existing !== undefined) return existing;
+    const idx = netNames.length;
+    netNames.push(name);
+    netToIdx.set(name, idx);
+    return idx;
+  };
+  return { netNames, netToIdx, getOrAdd };
+}
+
+function rotatePointCcw(x, y, ccwDeg, mirrorX = false) {
+  const lx = mirrorX ? -x : x;
+  if (!ccwDeg) return [lx, y];
+  const rad = (ccwDeg * Math.PI) / 180.0;
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  return [lx * c - y * s, lx * s + y * c];
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 3c. GenCAD 1.4 Parser
+// ─────────────────────────────────────────────────────────────────────────────
+
+async function isGencadFile(file) {
+  try {
+    const headBuf = file.slice ? await file.slice(0, 2048).arrayBuffer() : await file.arrayBuffer();
+    const head = new TextDecoder('latin1').decode(new Uint8Array(headBuf, 0, Math.min(headBuf.byteLength, 2048)));
+    return /\$HEADER\b/i.test(head) && /\bGENCAD\b/i.test(head);
+  } catch (_) {
+    return false;
+  }
+}
+
+async function parseGencadFile(file) {
+  const text = typeof file.text === 'function' ? await file.text() : new TextDecoder('utf-8').decode(await file.arrayBuffer());
+  const lines = text.split(/\r?\n/);
+
+  let scale = INCH_TO_MM;
+  let boardStep = String(file.name || 'gencad').replace(/\.[^.]+$/, '');
+  const boardRawLines = [];
+  const padDefs = new Map();
+  const padstacks = new Map();
+  const shapes = new Map();
+  const devices = new Map();
+  const trackWidths = new Map();
+  const netReg = createNetRegistry();
+  const compPinNet = new Map(); // `${ref}\0${pin}` -> netName
+  const rawComponents = [];
+  const routeLayers = new Map(); // layerNameUpper -> { pads, lines, arcs, polys }
+  const drillPads = [];
+
+  const getLayerBucket = (rawLyr) => {
+    const key = String(rawLyr || 'TOP').trim().toUpperCase();
+    let b = routeLayers.get(key);
+    if (!b) {
+      b = { name: key, pads: [], lines: [], arcs: [], polys: [] };
+      routeLayers.set(key, b);
+    }
+    return b;
+  };
+
+  let sec = '';
+  let curPad = null;
+  let curPadstack = null;
+  let curShape = null;
+  let curComp = null;
+  let curDev = null;
+  let curSignal = '';
+  let curRouteNetIdx = 0;
+  let curRouteWidth = 0.2;
+  let curRouteLayer = 'TOP';
+
+  const finalizePad = () => {
+    if (!curPad) return;
+    if (curPad.hasCircle) {
+      padDefs.set(curPad.name, {
+        t: 'c',
+        w: roundNum(curPad.r * 2 * scale),
+        h: roundNum(curPad.r * 2 * scale),
+        drill: roundNum(curPad.drill * scale),
+        ox: roundNum(curPad.cx * scale),
+        oy: roundNum(curPad.cy * scale),
+      });
+    } else if (curPad.hasRect) {
+      padDefs.set(curPad.name, {
+        t: 'r',
+        w: roundNum(Math.abs(curPad.rw) * scale),
+        h: roundNum(Math.abs(curPad.rh) * scale),
+        drill: roundNum(curPad.drill * scale),
+        ox: roundNum((curPad.rx + curPad.rw * 0.5) * scale),
+        oy: roundNum((curPad.ry + curPad.rh * 0.5) * scale),
+      });
+    } else if (Number.isFinite(curPad.minX)) {
+      const w = (curPad.maxX - curPad.minX) * scale;
+      const h = (curPad.maxY - curPad.minY) * scale;
+      const t = curPad.hasArc ? 'o' : 'r';
+      padDefs.set(curPad.name, {
+        t,
+        w: roundNum(Math.max(w, 0.05)),
+        h: roundNum(Math.max(h, 0.05)),
+        drill: roundNum(curPad.drill * scale),
+        ox: roundNum(((curPad.minX + curPad.maxX) * 0.5) * scale),
+        oy: roundNum(((curPad.minY + curPad.maxY) * 0.5) * scale),
+      });
+    } else {
+      const d = Math.max(curPad.drill * scale, 0.3);
+      padDefs.set(curPad.name, { t: 'c', w: roundNum(d), h: roundNum(d), drill: roundNum(curPad.drill * scale), ox: 0, oy: 0 });
+    }
+    curPad = null;
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const ln = lines[i].trim();
+    if (!ln || ln.startsWith('#') || ln.startsWith(';')) continue;
+    if (ln.startsWith('$END')) {
+      if (sec === '$PADS') finalizePad();
+      sec = '';
+      curPadstack = null;
+      curShape = null;
+      curComp = null;
+      curDev = null;
+      continue;
+    }
+    if (ln.startsWith('$')) {
+      sec = ln.split(/\s+/)[0].toUpperCase();
+      continue;
+    }
+    const toks = tokenizeQuotedLine(ln);
+    if (!toks.length) continue;
+    const kw = toks[0].toUpperCase();
+
+    if (sec === '$HEADER') {
+      if (kw === 'UNITS' && toks.length >= 2) {
+        const u = toks[1].toUpperCase();
+        if (u === 'MM' || u === 'MILLIMETER' || u === 'MILLIMETERS') scale = 1.0;
+        else if (u === 'INCH' || u === 'INCHES') scale = INCH_TO_MM;
+        else if (u === 'THOU' || u === 'MIL' || u === 'MILS') scale = 0.0254;
+        else if (u === 'CM') scale = 10.0;
+        else if (u === 'USER' && toks.length >= 3) {
+          const denom = parseFloat(toks[2]);
+          if (denom > 0) scale = INCH_TO_MM / denom;
+        }
+      } else if (kw === 'DRAWING' && toks.length >= 2) {
+        const d = toks[1].replace(/\\/g, '/').split('/').pop().replace(/\.[^.]+$/, '');
+        if (d) boardStep = d;
+      }
+    } else if (sec === '$BOARD') {
+      if (kw === 'LINE' && toks.length >= 5) {
+        boardRawLines.push([
+          [parseFloat(toks[1]) * scale, parseFloat(toks[2]) * scale],
+          [parseFloat(toks[3]) * scale, parseFloat(toks[4]) * scale],
+        ]);
+      } else if (kw === 'ARC' && toks.length >= 7) {
+        const xs = parseFloat(toks[1]) * scale;
+        const ys = parseFloat(toks[2]) * scale;
+        const xe = parseFloat(toks[3]) * scale;
+        const ye = parseFloat(toks[4]) * scale;
+        const xc = parseFloat(toks[5]) * scale;
+        const yc = parseFloat(toks[6]) * scale;
+        boardRawLines.push(interpolateArc(xs, ys, xe, ye, xc, yc, false, 12.0));
+      }
+    } else if (sec === '$PADS') {
+      if (kw === 'PAD' && toks.length >= 3) {
+        finalizePad();
+        curPad = {
+          name: toks[1],
+          kind: (toks[2] || '').toUpperCase(),
+          drill: parseFloat(toks[3] || '0') || 0,
+          hasCircle: false,
+          hasRect: false,
+          hasArc: false,
+          cx: 0,
+          cy: 0,
+          r: 0,
+          rx: 0,
+          ry: 0,
+          rw: 0,
+          rh: 0,
+          minX: Infinity,
+          minY: Infinity,
+          maxX: -Infinity,
+          maxY: -Infinity,
+        };
+      } else if (curPad) {
+        if (kw === 'CIRCLE' && toks.length >= 4) {
+          curPad.hasCircle = true;
+          curPad.cx = parseFloat(toks[1]) || 0;
+          curPad.cy = parseFloat(toks[2]) || 0;
+          curPad.r = Math.abs(parseFloat(toks[3]) || 0);
+        } else if (kw === 'RECTANGLE' && toks.length >= 5) {
+          curPad.hasRect = true;
+          curPad.rx = parseFloat(toks[1]) || 0;
+          curPad.ry = parseFloat(toks[2]) || 0;
+          curPad.rw = parseFloat(toks[3]) || 0;
+          curPad.rh = parseFloat(toks[4]) || 0;
+        } else if ((kw === 'LINE' || kw === 'ARC') && toks.length >= 5) {
+          if (kw === 'ARC') curPad.hasArc = true;
+          const x1 = parseFloat(toks[1]), y1 = parseFloat(toks[2]);
+          const x2 = parseFloat(toks[3]), y2 = parseFloat(toks[4]);
+          if (Number.isFinite(x1) && Number.isFinite(y1)) {
+            curPad.minX = Math.min(curPad.minX, x1, x2);
+            curPad.maxX = Math.max(curPad.maxX, x1, x2);
+            curPad.minY = Math.min(curPad.minY, y1, y2);
+            curPad.maxY = Math.max(curPad.maxY, y1, y2);
+          }
+        }
+      }
+    } else if (sec === '$PADSTACKS') {
+      if (kw === 'PADSTACK' && toks.length >= 2) {
+        curPadstack = { name: toks[1], drill: (parseFloat(toks[2] || '0') || 0) * scale, pads: [] };
+        padstacks.set(curPadstack.name, curPadstack);
+      } else if (kw === 'PAD' && curPadstack && toks.length >= 3) {
+        curPadstack.pads.push({
+          padName: toks[1],
+          layer: toks[2].toUpperCase(),
+          rot: parseFloat(toks[3] || '0') || 0,
+          mirror: toks[4] || '0',
+        });
+      }
+    } else if (sec === '$SHAPES') {
+      if (kw === 'SHAPE' && toks.length >= 2) {
+        curShape = { name: toks[1], lines: [], circles: [], pins: [], minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+        shapes.set(curShape.name, curShape);
+      } else if (curShape) {
+        const expandBox = (x, y) => {
+          if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+          if (x < curShape.minX) curShape.minX = x;
+          if (x > curShape.maxX) curShape.maxX = x;
+          if (y < curShape.minY) curShape.minY = y;
+          if (y > curShape.maxY) curShape.maxY = y;
+        };
+        if (kw === 'LINE' && toks.length >= 5) {
+          const x1 = parseFloat(toks[1]) * scale, y1 = parseFloat(toks[2]) * scale;
+          const x2 = parseFloat(toks[3]) * scale, y2 = parseFloat(toks[4]) * scale;
+          curShape.lines.push([x1, y1, x2, y2]);
+          expandBox(x1, y1);
+          expandBox(x2, y2);
+        } else if (kw === 'CIRCLE' && toks.length >= 4) {
+          const cx = parseFloat(toks[1]) * scale, cy = parseFloat(toks[2]) * scale, r = Math.abs(parseFloat(toks[3]) * scale);
+          curShape.circles.push([cx, cy, r]);
+          expandBox(cx - r, cy - r);
+          expandBox(cx + r, cy + r);
+        } else if (kw === 'ARC' && toks.length >= 7) {
+          const pts = interpolateArc(
+            parseFloat(toks[1]) * scale, parseFloat(toks[2]) * scale,
+            parseFloat(toks[3]) * scale, parseFloat(toks[4]) * scale,
+            parseFloat(toks[5]) * scale, parseFloat(toks[6]) * scale,
+            false, 15.0
+          );
+          for (let k = 0; k < pts.length - 1; k++) {
+            curShape.lines.push([pts[k][0], pts[k][1], pts[k + 1][0], pts[k + 1][1]]);
+            expandBox(pts[k][0], pts[k][1]);
+          }
+          if (pts.length) expandBox(pts[pts.length - 1][0], pts[pts.length - 1][1]);
+        } else if (kw === 'PIN' && toks.length >= 6) {
+          const px = parseFloat(toks[3]) * scale;
+          const py = parseFloat(toks[4]) * scale;
+          curShape.pins.push({
+            pin: toks[1],
+            padRef: toks[2],
+            x: px,
+            y: py,
+            layer: (toks[5] || 'TOP').toUpperCase(),
+            rot: parseFloat(toks[6] || '0') || 0,
+            mirror: toks[7] || '0',
+          });
+          expandBox(px, py);
+        }
+      }
+    } else if (sec === '$DEVICES') {
+      if (kw === 'DEVICE' && toks.length >= 2) {
+        curDev = { name: toks[1], part: '', pkg: '', desc: '' };
+        devices.set(curDev.name, curDev);
+      } else if (curDev) {
+        if (kw === 'PART' && toks.length >= 2) curDev.part = toks[1];
+        else if (kw === 'PACKAGE' && toks.length >= 2) curDev.pkg = toks[1];
+        else if ((kw === 'DESC' || kw === 'DESCRIPTION') && toks.length >= 2) curDev.desc = toks[1];
+      }
+    } else if (sec === '$SIGNALS') {
+      if (kw === 'SIGNAL' && toks.length >= 2) {
+        curSignal = toks[1];
+        netReg.getOrAdd(curSignal);
+      } else if (kw === 'NODE' && toks.length >= 3 && curSignal) {
+        compPinNet.set(`${toks[1]}\0${toks[2]}`, curSignal);
+      }
+    } else if (sec === '$COMPONENTS') {
+      if (kw === 'COMPONENT' && toks.length >= 2) {
+        curComp = {
+          refdes: toks[1],
+          device: '',
+          x: 0,
+          y: 0,
+          layer: 'TOP',
+          rot: 0,
+          shapeName: '',
+          mirrorX: false,
+          flip: false,
+          value: '',
+        };
+        rawComponents.push(curComp);
+      } else if (curComp) {
+        if (kw === 'DEVICE' && toks.length >= 2) curComp.device = toks[1];
+        else if (kw === 'PLACE' && toks.length >= 3) {
+          curComp.x = parseFloat(toks[1]) * scale;
+          curComp.y = parseFloat(toks[2]) * scale;
+        } else if (kw === 'LAYER' && toks.length >= 2) {
+          curComp.layer = toks[1].toUpperCase();
+        } else if (kw === 'ROTATION' && toks.length >= 2) {
+          curComp.rot = parseFloat(toks[1]) || 0;
+        } else if (kw === 'SHAPE' && toks.length >= 2) {
+          curComp.shapeName = toks[1];
+          const mTok = (toks[2] || '').toUpperCase();
+          const fTok = (toks[3] || '').toUpperCase();
+          curComp.mirrorX = mTok === 'MIRRORX' || mTok === '1';
+          curComp.flip = fTok === 'FLIP' || fTok === '1';
+        } else if (kw === 'SHEET' && toks.length >= 2) {
+          const vm = toks[1].match(/Value:\s*(.+)$/i);
+          if (vm) curComp.value = vm[1].trim();
+        }
+      }
+    } else if (sec === '$TRACKS') {
+      if (kw === 'TRACK' && toks.length >= 3) {
+        trackWidths.set(toks[1], Math.abs(parseFloat(toks[2]) || 0) * scale);
+      }
+    } else if (sec === '$ROUTES') {
+      if (kw === 'ROUTE' && toks.length >= 2) {
+        curRouteNetIdx = netReg.getOrAdd(toks[1]);
+      } else if (kw === 'TRACK' && toks.length >= 2) {
+        const tw = trackWidths.get(toks[1]);
+        if (tw && tw > 0) curRouteWidth = tw;
+      } else if (kw === 'LAYER' && toks.length >= 2) {
+        curRouteLayer = toks[1].toUpperCase();
+      } else if (kw === 'LINE' && toks.length >= 5) {
+        const b = getLayerBucket(curRouteLayer);
+        b.lines.push([
+          roundNum(parseFloat(toks[1]) * scale),
+          roundNum(parseFloat(toks[2]) * scale),
+          roundNum(parseFloat(toks[3]) * scale),
+          roundNum(parseFloat(toks[4]) * scale),
+          roundNum(curRouteWidth),
+          curRouteNetIdx,
+        ]);
+      } else if (kw === 'ARC' && toks.length >= 7) {
+        const b = getLayerBucket(curRouteLayer);
+        b.arcs.push([
+          roundNum(parseFloat(toks[1]) * scale),
+          roundNum(parseFloat(toks[2]) * scale),
+          roundNum(parseFloat(toks[3]) * scale),
+          roundNum(parseFloat(toks[4]) * scale),
+          roundNum(parseFloat(toks[5]) * scale),
+          roundNum(parseFloat(toks[6]) * scale),
+          0, // GenCAD arcs are CCW
+          roundNum(curRouteWidth),
+          curRouteNetIdx,
+        ]);
+      } else if (kw === 'VIA' && toks.length >= 4) {
+        const psName = toks[1];
+        const vx = roundNum(parseFloat(toks[2]) * scale);
+        const vy = roundNum(parseFloat(toks[3]) * scale);
+        const drillD = roundNum((parseFloat(toks[5] || '0') || 0) * scale);
+        const ps = padstacks.get(psName);
+        if (ps && ps.pads.length) {
+          for (const pp of ps.pads) {
+            const pdef = padDefs.get(pp.padName) || { t: 'c', w: Math.max(drillD * 1.6, 0.4), h: Math.max(drillD * 1.6, 0.4) };
+            const st = pdef.t === 'c' ? 0 : pdef.t === 'r' ? 1 : 2;
+            getLayerBucket(pp.layer).pads.push([vx, vy, st, pdef.w, pdef.h, 0, curRouteNetIdx, 1]);
+          }
+          const d = drillD > 0 ? drillD : ps.drill;
+          if (d > 0) drillPads.push([vx, vy, 0, roundNum(d), roundNum(d), 0, curRouteNetIdx, 1]);
+        } else {
+          const pdef = padDefs.get(psName);
+          const pd = pdef ? pdef.w : Math.max(drillD * 1.6, 0.45);
+          getLayerBucket('TOP').pads.push([vx, vy, 0, roundNum(pd), roundNum(pd), 0, curRouteNetIdx, 1]);
+          getLayerBucket('BOTTOM').pads.push([vx, vy, 0, roundNum(pd), roundNum(pd), 0, curRouteNetIdx, 1]);
+          if (drillD > 0) drillPads.push([vx, vy, 0, drillD, drillD, 0, curRouteNetIdx, 1]);
+        }
+      }
+    }
+  }
+
+  // Ensure TOP & BOTTOM exist and build silkscreen layers
+  const silkTop = { name: 'SILKSCREEN_TOP', pads: [], lines: [], arcs: [], polys: [] };
+  const silkBot = { name: 'SILKSCREEN_BOTTOM', pads: [], lines: [], arcs: [], polys: [] };
+
+  const components = [];
+  const odbBom = Object.create(null);
+
+  for (const rc of rawComponents) {
+    const side = rc.layer.includes('BOT') || rc.flip ? 'bot' : 'top';
+    const shape = shapes.get(rc.shapeName) || null;
+    const dev = devices.get(rc.device) || null;
+    const mirrorX = rc.mirrorX || side === 'bot';
+    const ccwRot = rc.rot || 0;
+    const cwRot = roundNum((-ccwRot % 360 + 360) % 360, 2);
+
+    const pinsOut = [];
+    const compNets = [];
+    let pMinX = Infinity, pMinY = Infinity, pMaxX = -Infinity, pMaxY = -Infinity;
+
+    if (shape) {
+      // Emit shape silkscreen geometry
+      const silkBucket = side === 'bot' ? silkBot : silkTop;
+      for (const [x1, y1, x2, y2] of shape.lines) {
+        const [rx1, ry1] = rotatePointCcw(x1, y1, ccwRot, mirrorX);
+        const [rx2, ry2] = rotatePointCcw(x2, y2, ccwRot, mirrorX);
+        silkBucket.lines.push([roundNum(rc.x + rx1), roundNum(rc.y + ry1), roundNum(rc.x + rx2), roundNum(rc.y + ry2), 0.12, 0]);
+      }
+      for (const [cx, cy, r] of shape.circles) {
+        const [rx, ry] = rotatePointCcw(cx, cy, ccwRot, mirrorX);
+        const pts = interpolateArc(rc.x + rx + r, rc.y + ry, rc.x + rx + r, rc.y + ry, rc.x + rx, rc.y + ry, false, 20.0);
+        for (let k = 0; k < pts.length - 1; k++) {
+          silkBucket.lines.push([roundNum(pts[k][0]), roundNum(pts[k][1]), roundNum(pts[k + 1][0]), roundNum(pts[k + 1][1]), 0.12, 0]);
+        }
+      }
+
+      for (const sp of shape.pins) {
+        const [rx, ry] = rotatePointCcw(sp.x, sp.y, ccwRot, mirrorX);
+        const wx = roundNum(rc.x + rx);
+        const wy = roundNum(rc.y + ry);
+        const netName = compPinNet.get(`${rc.refdes}\0${sp.pin}`) || '';
+        const netIdx = netName ? netReg.getOrAdd(netName) : 0;
+        pinsOut.push({ pin: sp.pin, x: wx, y: wy, net: netName });
+        if (netName && !compNets.includes(netName)) compNets.push(netName);
+
+        const ps = padstacks.get(sp.padRef);
+        const emitOnePad = (pdef, lyrRaw, padRot) => {
+          if (!pdef) return;
+          let targetLyr = String(lyrRaw || sp.layer || 'TOP').toUpperCase();
+          if (side === 'bot' && targetLyr === 'TOP') targetLyr = 'BOTTOM';
+          else if (side === 'bot' && targetLyr === 'BOTTOM') targetLyr = 'TOP';
+          const st = pdef.t === 'c' ? 0 : pdef.t === 'r' ? 1 : 2;
+          const totalCcw = ccwRot + (sp.rot || 0) + (padRot || 0);
+          const padCwRot = roundNum((-totalCcw % 360 + 360) % 360, 1);
+          getLayerBucket(targetLyr).pads.push([wx, wy, st, pdef.w, pdef.h, padCwRot, netIdx, 0]);
+          const hw = pdef.w * 0.5;
+          const hh = pdef.h * 0.5;
+          const padR = Math.max(hw, hh);
+          pMinX = Math.min(pMinX, wx - padR);
+          pMaxX = Math.max(pMaxX, wx + padR);
+          pMinY = Math.min(pMinY, wy - padR);
+          pMaxY = Math.max(pMaxY, wy + padR);
+        };
+
+        if (ps) {
+          for (const pp of ps.pads) {
+            emitOnePad(padDefs.get(pp.padName), pp.layer, pp.rot);
+          }
+          if (ps.drill > 0) {
+            drillPads.push([wx, wy, 0, roundNum(ps.drill), roundNum(ps.drill), 0, netIdx, 0]);
+          }
+        } else {
+          const pdef = padDefs.get(sp.padRef);
+          if (pdef) {
+            emitOnePad(pdef, sp.layer, 0);
+            if (pdef.drill > 0) {
+              drillPads.push([wx, wy, 0, roundNum(pdef.drill), roundNum(pdef.drill), 0, netIdx, 0]);
+            }
+          }
+        }
+      }
+    }
+
+    let poly;
+    if (shape && Number.isFinite(shape.minX)) {
+      const padMargin = 0.25;
+      const corners = [
+        [shape.minX - padMargin, shape.minY - padMargin],
+        [shape.maxX + padMargin, shape.minY - padMargin],
+        [shape.maxX + padMargin, shape.maxY + padMargin],
+        [shape.minX - padMargin, shape.maxY + padMargin],
+      ];
+      poly = corners.map(([lx, ly]) => {
+        const [rx, ry] = rotatePointCcw(lx, ly, ccwRot, mirrorX);
+        return [roundNum(rc.x + rx), roundNum(rc.y + ry)];
+      });
+    } else if (Number.isFinite(pMinX)) {
+      poly = [[roundNum(pMinX), roundNum(pMinY)], [roundNum(pMaxX), roundNum(pMinY)], [roundNum(pMaxX), roundNum(pMaxY)], [roundNum(pMinX), roundNum(pMaxY)]];
+    } else {
+      poly = [[roundNum(rc.x - 0.5), roundNum(rc.y - 0.5)], [roundNum(rc.x + 0.5), roundNum(rc.y - 0.5)], [roundNum(rc.x + 0.5), roundNum(rc.y + 0.5)], [roundNum(rc.x - 0.5), roundNum(rc.y + 0.5)]];
+    }
+    const xs = poly.map((p) => p[0]);
+    const ys = poly.map((p) => p[1]);
+    const pkgName = (dev?.pkg || rc.shapeName || '').replace(/^[^:]+:/, '');
+    const partVal = rc.value || dev?.part || '';
+
+    components.push({
+      refdes: rc.refdes,
+      side,
+      x: roundNum(rc.x),
+      y: roundNum(rc.y),
+      rot: cwRot,
+      pkg: pkgName,
+      part: partVal,
+      bbox: [roundNum(Math.min(...xs)), roundNum(Math.min(...ys)), roundNum(Math.max(...xs)), roundNum(Math.max(...ys))],
+      poly,
+      pins: pinsOut,
+      nets: compNets,
+    });
+
+    if (rc.refdes && !isUnsafeKey(rc.refdes)) {
+      odbBom[rc.refdes] = {
+        mpn: partVal,
+        mfg: '',
+        value: partVal,
+        tolerance: '',
+        voltage: '',
+        dielectric: '',
+        package: pkgName,
+        desc: dev?.desc || '',
+        status: 'POPULATED',
+        block: '',
+        library: '',
+        cell: pkgName,
+        dxdb_lib: '',
+        in_bom: false,
+        in_odb: true,
+        pin_count: pinsOut.length,
+      };
+    }
+  }
+
+  // Sort copper layers: TOP, INNER-* (numeric), BOTTOM
+  const copperKeys = Array.from(routeLayers.keys()).sort((a, b) => {
+    const rank = (k) => {
+      if (k === 'TOP' || k === 'F.CU' || k === 'L1') return 0;
+      if (k === 'BOTTOM' || k === 'B.CU') return 10000;
+      const m = k.match(/(\d+)/);
+      return m ? parseInt(m[1], 10) : 500;
+    };
+    return rank(a) - rank(b);
+  });
+
+  const topCopperName = copperKeys[0] || '';
+  const botCopperName = copperKeys.length >= 2 ? copperKeys[copperKeys.length - 1] : '';
+  const layersOut = [];
+  let copperIdx = 0;
+
+  if (silkTop.lines.length) {
+    layersOut.push({
+      name: silkTop.name,
+      label: 'SILKSCREEN_TOP (Silk Screen)',
+      type: 'SILK_SCREEN',
+      group: 'silk_screen',
+      side: 'top',
+      color: MISC_LAYER_COLORS.silk_top || '#e2e8f0',
+      start_layer: '',
+      end_layer: '',
+      pads: [],
+      lines: silkTop.lines,
+      arcs: [],
+      polys: [],
+    });
+  }
+
+  for (const ck of copperKeys) {
+    const b = routeLayers.get(ck);
+    if (!b.pads.length && !b.lines.length && !b.arcs.length && !b.polys.length) continue;
+    const color = COPPER_COLORS[copperIdx % COPPER_COLORS.length];
+    copperIdx++;
+    const side = ck === topCopperName ? 'top' : ck === botCopperName ? 'bot' : 'inner';
+    layersOut.push({
+      name: ck,
+      label: `${ck} (Copper L${copperIdx})`,
+      type: 'SIGNAL',
+      group: 'copper',
+      side,
+      color,
+      start_layer: '',
+      end_layer: '',
+      pads: b.pads,
+      lines: b.lines,
+      arcs: b.arcs,
+      polys: b.polys,
+    });
+  }
+
+  if (silkBot.lines.length) {
+    layersOut.push({
+      name: silkBot.name,
+      label: 'SILKSCREEN_BOTTOM (Silk Screen)',
+      type: 'SILK_SCREEN',
+      group: 'silk_screen',
+      side: 'bot',
+      color: MISC_LAYER_COLORS.silk_bottom || '#94a3b8',
+      start_layer: '',
+      end_layer: '',
+      pads: [],
+      lines: silkBot.lines,
+      arcs: [],
+      polys: [],
+    });
+  }
+
+  if (drillPads.length) {
+    layersOut.push({
+      name: 'DRILL',
+      label: 'DRILL (Drill)',
+      type: 'DRILL',
+      group: 'drill',
+      side: 'both',
+      color: DRILL_COLORS[0],
+      start_layer: topCopperName,
+      end_layer: botCopperName,
+      pads: drillPads,
+      lines: [],
+      arcs: [],
+      polys: [],
+    });
+  }
+
+  const profileContours = chainProfileSegments(boardRawLines, 0.08);
+  const bbox = computePcbBbox(profileContours, layersOut);
+
+  return {
+    pcb: {
+      source: file.name,
+      step: boardStep,
+      bbox,
+      top_copper: topCopperName,
+      bot_copper: botCopperName,
+      profile: profileContours,
+      nets: netReg.netNames,
+      layers: layersOut,
+      components,
+    },
+    odbBom,
+  };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 3d. IPC-2581 (Rev A / B / C) Parser — Pure-JS XML (Web Worker Safe)
+// ─────────────────────────────────────────────────────────────────────────────
+
+function decodeXmlEntities(str) {
+  if (!str || !str.includes('&')) return str;
+  return str
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_, d) => String.fromCharCode(parseInt(d, 10)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
+}
+
+function parseSimpleXml(xmlText) {
+  const root = { tag: '#root', attrs: {}, children: [] };
+  const stack = [root];
+  const n = xmlText.length;
+  let pos = 0;
+
+  while (pos < n) {
+    const lt = xmlText.indexOf('<', pos);
+    if (lt < 0) break;
+    pos = lt + 1;
+    if (pos >= n) break;
+    const ch = xmlText.charCodeAt(pos);
+
+    if (ch === 63) { // '<?' processing instruction
+      const end = xmlText.indexOf('?>', pos + 1);
+      pos = end < 0 ? n : end + 2;
+      continue;
+    }
+    if (ch === 33) { // '<!--' comment or '<!DOCTYPE' or '<![CDATA['
+      if (xmlText.startsWith('!--', pos)) {
+        const end = xmlText.indexOf('-->', pos + 3);
+        pos = end < 0 ? n : end + 3;
+      } else if (xmlText.startsWith('![CDATA[', pos)) {
+        const end = xmlText.indexOf(']]>', pos + 8);
+        pos = end < 0 ? n : end + 3;
+      } else {
+        const end = xmlText.indexOf('>', pos + 1);
+        pos = end < 0 ? n : end + 1;
+      }
+      continue;
+    }
+    if (ch === 47) { // '</tag>'
+      const gt = xmlText.indexOf('>', pos + 1);
+      if (stack.length > 1) stack.pop();
+      pos = gt < 0 ? n : gt + 1;
+      continue;
+    }
+
+    // Read tag name
+    let nameEnd = pos;
+    while (nameEnd < n) {
+      const c = xmlText.charCodeAt(nameEnd);
+      if (c <= 32 || c === 62 || c === 47) break;
+      nameEnd++;
+    }
+    let rawTag = xmlText.slice(pos, nameEnd);
+    const colonIdx = rawTag.indexOf(':');
+    const tag = colonIdx >= 0 ? rawTag.slice(colonIdx + 1) : rawTag;
+    pos = nameEnd;
+
+    const attrs = Object.create(null);
+    let selfClosing = false;
+
+    while (pos < n) {
+      while (pos < n && xmlText.charCodeAt(pos) <= 32) pos++;
+      if (pos >= n) break;
+      const c = xmlText.charCodeAt(pos);
+      if (c === 62) { // '>'
+        pos++;
+        break;
+      }
+      if (c === 47) { // '/>'
+        selfClosing = true;
+        pos += 2;
+        break;
+      }
+      const aStart = pos;
+      while (pos < n) {
+        const ac = xmlText.charCodeAt(pos);
+        if (ac === 61 || ac <= 32 || ac === 62 || ac === 47) break;
+        pos++;
+      }
+      const aName = xmlText.slice(aStart, pos);
+      while (pos < n && xmlText.charCodeAt(pos) <= 32) pos++;
+      if (pos < n && xmlText.charCodeAt(pos) === 61) {
+        pos++;
+        while (pos < n && xmlText.charCodeAt(pos) <= 32) pos++;
+        if (pos < n) {
+          const q = xmlText.charCodeAt(pos);
+          if (q === 34 || q === 39) {
+            pos++;
+            const vStart = pos;
+            const vEnd = xmlText.indexOf(q === 34 ? '"' : "'", pos);
+            const rawVal = vEnd < 0 ? xmlText.slice(vStart) : xmlText.slice(vStart, vEnd);
+            if (aName && !isUnsafeKey(aName)) attrs[aName] = decodeXmlEntities(rawVal);
+            pos = vEnd < 0 ? n : vEnd + 1;
+          }
+        }
+      }
+    }
+
+    const node = { tag, attrs, children: [] };
+    stack[stack.length - 1].children.push(node);
+    if (!selfClosing) stack.push(node);
+  }
+  return root.children[0] || root;
+}
+
+function xmlChild(node, tagName) {
+  if (!node || !node.children) return null;
+  for (let i = 0; i < node.children.length; i++) {
+    if (node.children[i].tag === tagName) return node.children[i];
+  }
+  return null;
+}
+
+function xmlChildren(node, tagName) {
+  if (!node || !node.children) return [];
+  const out = [];
+  for (let i = 0; i < node.children.length; i++) {
+    if (node.children[i].tag === tagName) out.push(node.children[i]);
+  }
+  return out;
+}
+
+function ipcUnitsScale(u) {
+  const up = String(u || 'MILLIMETER').toUpperCase();
+  if (up === 'INCH') return INCH_TO_MM;
+  if (up === 'MICRON') return 0.001;
+  return 1.0;
+}
+
+async function isIpc2581File(file) {
+  try {
+    const headBuf = file.slice ? await file.slice(0, 2048).arrayBuffer() : await file.arrayBuffer();
+    const head = new TextDecoder('utf-8').decode(new Uint8Array(headBuf, 0, Math.min(headBuf.byteLength, 2048)));
+    return /<IPC-2581\b/i.test(head);
+  } catch (_) {
+    return false;
+  }
+}
+
+async function parseIpc2581File(file) {
+  let xmlText = '';
+  const lowName = String(file.name || '').toLowerCase();
+  if (lowName.endsWith('.zip')) {
+    const buf = await file.arrayBuffer();
+    const z = await parseZip(buf);
+    for (const k of z.names) {
+      if (/\.(xml|cvg)$/i.test(k) && !k.includes('__MACOSX')) {
+        xmlText = (await z.readText(k)) || '';
+        break;
+      }
+    }
+  } else {
+    xmlText = typeof file.text === 'function' ? await file.text() : new TextDecoder('utf-8').decode(await file.arrayBuffer());
+  }
+
+  const root = parseSimpleXml(xmlText);
+  if (!root || !/IPC-2581/i.test(root.tag)) {
+    throw new Error(`Unsupported XML root "${root?.tag || ''}" in "${file.name}" (expected <IPC-2581>).`);
+  }
+
+  const contentEl = xmlChild(root, 'Content');
+  const ecadEl = xmlChild(root, 'Ecad');
+  const bomEl = xmlChild(root, 'Bom');
+  if (!ecadEl) throw new Error(`No <Ecad> section found in IPC-2581 file "${file.name}".`);
+
+  const cadHeader = xmlChild(ecadEl, 'CadHeader');
+  const cadScale = ipcUnitsScale(cadHeader?.attrs?.units);
+  const cadData = xmlChild(ecadEl, 'CadData');
+  if (!cadData) throw new Error(`No <CadData> section found in IPC-2581 file "${file.name}".`);
+
+  // Dictionaries (in Content)
+  const lineDescMap = new Map();
+  const stdPrimMap = new Map();
+  const userPrimMap = new Map();
+
+  if (contentEl) {
+    const dLine = xmlChild(contentEl, 'DictionaryLineDesc');
+    if (dLine) {
+      const s = ipcUnitsScale(dLine.attrs.units || cadHeader?.attrs?.units);
+      for (const ent of xmlChildren(dLine, 'EntryLineDesc')) {
+        const ld = xmlChild(ent, 'LineDesc');
+        if (ent.attrs.id && ld) {
+          lineDescMap.set(ent.attrs.id, (parseFloat(ld.attrs.lineWidth || '0') || 0) * s);
+        }
+      }
+    }
+    const dStd = xmlChild(contentEl, 'DictionaryStandard');
+    if (dStd) {
+      const s = ipcUnitsScale(dStd.attrs.units || cadHeader?.attrs?.units);
+      for (const ent of xmlChildren(dStd, 'EntryStandard')) {
+        if (ent.attrs.id && ent.children.length) {
+          stdPrimMap.set(ent.attrs.id, { node: ent.children[0], scale: s });
+        }
+      }
+    }
+    const dUsr = xmlChild(contentEl, 'DictionaryUser');
+    if (dUsr) {
+      const s = ipcUnitsScale(dUsr.attrs.units || cadHeader?.attrs?.units);
+      for (const ent of xmlChildren(dUsr, 'EntryUser')) {
+        if (ent.attrs.id && ent.children.length) {
+          userPrimMap.set(ent.attrs.id, { node: ent.children[0], scale: s });
+        }
+      }
+    }
+  }
+
+  // Extract BOM metadata from <Bom>
+  const odbBom = Object.create(null);
+  if (bomEl) {
+    for (const item of xmlChildren(bomEl, 'BomItem')) {
+      const oem = item.attrs.OEMDesignNumberRef || '';
+      const desc = item.attrs.description || '';
+      const pinCnt = parseInt(item.attrs.pinCount || '0', 10) || 0;
+      for (const rd of xmlChildren(item, 'RefDes')) {
+        const ref = rd.attrs.name || '';
+        if (!ref || isUnsafeKey(ref)) continue;
+        const pop = String(rd.attrs.populate || 'true').toLowerCase() !== 'false';
+        odbBom[ref] = {
+          mpn: oem,
+          mfg: '',
+          value: oem.split('_').pop() || '',
+          tolerance: '',
+          voltage: '',
+          dielectric: '',
+          package: rd.attrs.packageRef || '',
+          desc,
+          status: pop ? 'POPULATED' : 'DNP',
+          block: '',
+          library: '',
+          cell: rd.attrs.packageRef || '',
+          dxdb_lib: '',
+          in_bom: false,
+          in_odb: true,
+          pin_count: pinCnt,
+        };
+      }
+    }
+  }
+
+  // Layer metadata from <CadData><Layer>
+  const layerMeta = new Map();
+  const layerOrder = [];
+  const skipFuncs = new Set(['DIELPREG', 'DIELCORE', 'DIELBASE', 'DIELADH', 'COATINGNONCOND', 'COATINGCOND']);
+  const copperFuncs = new Set(['CONDUCTOR', 'SIGNAL', 'PLANE', 'MIXED', 'POWER_GROUND', 'CONDFILM']);
+
+  for (const lEl of xmlChildren(cadData, 'Layer')) {
+    const lname = lEl.attrs.name || '';
+    if (!lname) continue;
+    const func = (lEl.attrs.layerFunction || 'DOCUMENT').toUpperCase();
+    const rawSide = (lEl.attrs.side || 'NONE').toUpperCase();
+    layerMeta.set(lname, { name: lname, func, side: rawSide });
+    layerOrder.push(lname);
+  }
+
+  const stepEl = xmlChild(cadData, 'Step');
+  if (!stepEl) throw new Error(`No <Step> section found in IPC-2581 file "${file.name}".`);
+  const boardStep = stepEl.attrs.name || String(file.name || 'ipc2581').replace(/\.[^.]+$/, '');
+
+  const readPolyPoints = (polyNode, scale, tx = 0, ty = 0, ccwRot = 0, mirrorX = false) => {
+    const pts = [];
+    let curX = 0, curY = 0;
+    const xform = (lx, ly) => {
+      const [rx, ry] = rotatePointCcw(lx * scale, ly * scale, ccwRot, mirrorX);
+      return [roundNum(tx + rx), roundNum(ty + ry)];
+    };
+    for (const ch of polyNode.children) {
+      if (ch.tag === 'PolyBegin') {
+        curX = parseFloat(ch.attrs.x || '0') || 0;
+        curY = parseFloat(ch.attrs.y || '0') || 0;
+        pts.push(xform(curX, curY));
+      } else if (ch.tag === 'PolyStepSegment') {
+        curX = parseFloat(ch.attrs.x || '0') || 0;
+        curY = parseFloat(ch.attrs.y || '0') || 0;
+        pts.push(xform(curX, curY));
+      } else if (ch.tag === 'PolyStepCurve') {
+        const nx = parseFloat(ch.attrs.x || '0') || 0;
+        const ny = parseFloat(ch.attrs.y || '0') || 0;
+        const cx = parseFloat(ch.attrs.centerX || '0') || 0;
+        const cy = parseFloat(ch.attrs.centerY || '0') || 0;
+        const cw = String(ch.attrs.clockwise || 'false').toLowerCase() === 'true';
+        const arcPts = interpolateArc(curX, curY, nx, ny, cx, cy, cw, 15.0);
+        for (let k = 1; k < arcPts.length; k++) pts.push(xform(arcPts[k][0], arcPts[k][1]));
+        curX = nx;
+        curY = ny;
+      }
+    }
+    return pts;
+  };
+
+  // Profile
+  const profileContours = [];
+  const profileEl = xmlChild(stepEl, 'Profile');
+  if (profileEl) {
+    for (const polyEl of xmlChildren(profileEl, 'Polygon')) {
+      const pts = readPolyPoints(polyEl, cadScale);
+      if (pts.length >= 3) profileContours.push({ i: 1, pts });
+    }
+    for (const cutEl of xmlChildren(profileEl, 'Cutout')) {
+      const pts = readPolyPoints(cutEl, cadScale);
+      if (pts.length >= 3) profileContours.push({ i: 0, pts });
+    }
+  }
+
+  // Packages (for component outlines)
+  const pkgBboxMap = new Map();
+  for (const pkgEl of xmlChildren(stepEl, 'Package')) {
+    const pname = pkgEl.attrs.name || '';
+    if (!pname) continue;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    const outlineEl = xmlChild(pkgEl, 'Outline');
+    if (outlineEl) {
+      const polyEl = xmlChild(outlineEl, 'Polygon');
+      if (polyEl) {
+        const pts = readPolyPoints(polyEl, cadScale);
+        for (const [px, py] of pts) {
+          if (px < minX) minX = px;
+          if (px > maxX) maxX = px;
+          if (py < minY) minY = py;
+          if (py > maxY) maxY = py;
+        }
+      }
+    }
+    if (Number.isFinite(minX)) {
+      pkgBboxMap.set(pname, { minX, minY, maxX, maxY });
+    }
+  }
+
+  // Components
+  const compMap = new Map();
+  const components = [];
+  for (const cEl of xmlChildren(stepEl, 'Component')) {
+    const refdes = cEl.attrs.refDes || '';
+    if (!refdes) continue;
+    const pkgRef = cEl.attrs.packageRef || '';
+    const part = cEl.attrs.part || '';
+    const lRef = cEl.attrs.layerRef || '';
+    const locEl = xmlChild(cEl, 'Location');
+    const xfEl = xmlChild(cEl, 'Xform');
+    const cx = (parseFloat(locEl?.attrs?.x || '0') || 0) * cadScale;
+    const cy = (parseFloat(locEl?.attrs?.y || '0') || 0) * cadScale;
+    const ccwRot = parseFloat(xfEl?.attrs?.rotation || '0') || 0;
+    const mirror = String(xfEl?.attrs?.mirror || 'false').toLowerCase() === 'true';
+    const lm = layerMeta.get(lRef);
+    const side = lm?.side === 'BOTTOM' || mirror || /^b[._]/i.test(lRef) ? 'bot' : 'top';
+    const cwRot = roundNum((-ccwRot % 360 + 360) % 360, 2);
+
+    const pb = pkgBboxMap.get(pkgRef) || { minX: -0.5, minY: -0.5, maxX: 0.5, maxY: 0.5 };
+    const corners = [
+      [pb.minX, pb.minY],
+      [pb.maxX, pb.minY],
+      [pb.maxX, pb.maxY],
+      [pb.minX, pb.maxY],
+    ];
+    const poly = corners.map(([lx, ly]) => {
+      const [rx, ry] = rotatePointCcw(lx, ly, ccwRot, mirror);
+      return [roundNum(cx + rx), roundNum(cy + ry)];
+    });
+    const xs = poly.map((p) => p[0]);
+    const ys = poly.map((p) => p[1]);
+
+    const compObj = {
+      refdes,
+      side,
+      x: roundNum(cx),
+      y: roundNum(cy),
+      rot: cwRot,
+      pkg: pkgRef,
+      part,
+      bbox: [roundNum(Math.min(...xs)), roundNum(Math.min(...ys)), roundNum(Math.max(...xs)), roundNum(Math.max(...ys))],
+      poly,
+      pins: [],
+      nets: [],
+    };
+    Object.defineProperty(compObj, '_pinMap', { value: new Map(), enumerable: false });
+    components.push(compObj);
+    compMap.set(refdes, compObj);
+
+    if (!isUnsafeKey(refdes) && !Object.prototype.hasOwnProperty.call(odbBom, refdes)) {
+      odbBom[refdes] = {
+        mpn: part,
+        mfg: '',
+        value: part.split('_').pop() || '',
+        tolerance: '',
+        voltage: '',
+        dielectric: '',
+        package: pkgRef,
+        desc: '',
+        status: 'POPULATED',
+        block: '',
+        library: '',
+        cell: pkgRef,
+        dxdb_lib: '',
+        in_bom: false,
+        in_odb: true,
+        pin_count: 0,
+      };
+    }
+  }
+
+  const netReg = createNetRegistry();
+  // Optional <LogicalNet> pin-to-net mapping
+  const logicalPinNet = new Map();
+  for (const lnEl of xmlChildren(stepEl, 'LogicalNet')) {
+    const nName = lnEl.attrs.name || '';
+    if (!nName) continue;
+    netReg.getOrAdd(nName);
+    for (const pr of xmlChildren(lnEl, 'PinRef')) {
+      if (pr.attrs.componentRef && pr.attrs.pin) {
+        logicalPinNet.set(`${pr.attrs.componentRef}\0${pr.attrs.pin}`, nName);
+      }
+    }
+  }
+
+  const getLineWidth = (node, scale) => {
+    const refEl = xmlChild(node, 'LineDescRef');
+    if (refEl && lineDescMap.has(refEl.attrs.id)) return lineDescMap.get(refEl.attrs.id);
+    const ldEl = xmlChild(node, 'LineDesc');
+    if (ldEl) return (parseFloat(ldEl.attrs.lineWidth || '0') || 0) * scale;
+    return 0.1;
+  };
+
+  const emitStandardPrim = (primNode, scale, bucket, wx, wy, ccwRot, netIdx, isVia) => {
+    if (!primNode) return;
+    const t = primNode.tag;
+    const cwRot = roundNum((-ccwRot % 360 + 360) % 360, 1);
+    if (t === 'Circle') {
+      const d = (parseFloat(primNode.attrs.diameter || '0') || 0) * scale;
+      if (d > 0) bucket.pads.push([roundNum(wx), roundNum(wy), 0, roundNum(d), roundNum(d), 0, netIdx, isVia ? 1 : 0]);
+    } else if (t === 'RectCenter') {
+      const w = (parseFloat(primNode.attrs.width || '0') || 0) * scale;
+      const h = (parseFloat(primNode.attrs.height || '0') || 0) * scale;
+      if (w > 0 && h > 0) bucket.pads.push([roundNum(wx), roundNum(wy), 1, roundNum(w), roundNum(h), cwRot, netIdx, isVia ? 1 : 0]);
+    } else if (t === 'RectRound' || t === 'Oval' || t === 'RectCham') {
+      const w = (parseFloat(primNode.attrs.width || '0') || 0) * scale;
+      const h = (parseFloat(primNode.attrs.height || '0') || 0) * scale;
+      if (w > 0 && h > 0) bucket.pads.push([roundNum(wx), roundNum(wy), 2, roundNum(w), roundNum(h), cwRot, netIdx, isVia ? 1 : 0]);
+    } else if (t === 'RectCorner') {
+      const x1 = (parseFloat(primNode.attrs.lowerLeftX || '0') || 0) * scale;
+      const y1 = (parseFloat(primNode.attrs.lowerLeftY || '0') || 0) * scale;
+      const x2 = (parseFloat(primNode.attrs.upperRightX || '0') || 0) * scale;
+      const y2 = (parseFloat(primNode.attrs.upperRightY || '0') || 0) * scale;
+      const w = Math.abs(x2 - x1), h = Math.abs(y2 - y1);
+      const [rx, ry] = rotatePointCcw((x1 + x2) * 0.5, (y1 + y2) * 0.5, ccwRot, false);
+      if (w > 0 && h > 0) bucket.pads.push([roundNum(wx + rx), roundNum(wy + ry), 1, roundNum(w), roundNum(h), cwRot, netIdx, isVia ? 1 : 0]);
+    } else if (t === 'Donut') {
+      const od = (parseFloat(primNode.attrs.outerDiameter || '0') || 0) * scale;
+      const id = (parseFloat(primNode.attrs.innerDiameter || '0') || 0) * scale;
+      if (od > 0) bucket.pads.push([roundNum(wx), roundNum(wy), 3, roundNum(od), roundNum(id), 0, netIdx, isVia ? 1 : 0]);
+    } else if (t === 'Diamond' || t === 'Octagon') {
+      const w = (parseFloat(primNode.attrs.width || primNode.attrs.length || '0') || 0) * scale;
+      const h = (parseFloat(primNode.attrs.height || primNode.attrs.width || '0') || 0) * scale;
+      if (w > 0) bucket.pads.push([roundNum(wx), roundNum(wy), 0, roundNum(w), roundNum(h || w), cwRot, netIdx, isVia ? 1 : 0]);
+    } else if (t === 'Contour') {
+      const contours = [];
+      for (const ch of primNode.children) {
+        if (ch.tag === 'Polygon') {
+          const pts = readPolyPoints(ch, scale, wx, wy, ccwRot, false);
+          if (pts.length >= 3) contours.push({ i: 1, pts });
+        } else if (ch.tag === 'Cutout') {
+          const pts = readPolyPoints(ch, scale, wx, wy, ccwRot, false);
+          if (pts.length >= 3) contours.push({ i: 0, pts });
+        }
+      }
+      if (contours.length) bucket.polys.push({ n: netIdx, c: contours });
+    } else if (t === 'Polygon') {
+      const pts = readPolyPoints(primNode, scale, wx, wy, ccwRot, false);
+      if (pts.length >= 3) bucket.polys.push({ n: netIdx, c: [{ i: 1, pts }] });
+    }
+  };
+
+  const emitGeometryNode = (node, scale, bucket, ox, oy, ccwRot, mirrorX, netIdx, isVia, depth = 0) => {
+    if (!node || depth > 8) return;
+    const t = node.tag;
+    if (t === 'UserSpecial') {
+      for (const ch of node.children) {
+        emitGeometryNode(ch, scale, bucket, ox, oy, ccwRot, mirrorX, netIdx, isVia, depth + 1);
+      }
+    } else if (t === 'UserPrimitiveRef') {
+      const entry = userPrimMap.get(node.attrs.id);
+      if (entry) emitGeometryNode(entry.node, entry.scale, bucket, ox, oy, ccwRot, mirrorX, netIdx, isVia, depth + 1);
+    } else if (t === 'StandardPrimitiveRef') {
+      const entry = stdPrimMap.get(node.attrs.id);
+      if (entry) emitStandardPrim(entry.node, entry.scale, bucket, ox, oy, ccwRot, netIdx, isVia);
+    } else if (t === 'Line') {
+      const lw = Math.max(getLineWidth(node, scale), 0.02);
+      const [rx1, ry1] = rotatePointCcw((parseFloat(node.attrs.startX || '0') || 0) * scale, (parseFloat(node.attrs.startY || '0') || 0) * scale, ccwRot, mirrorX);
+      const [rx2, ry2] = rotatePointCcw((parseFloat(node.attrs.endX || '0') || 0) * scale, (parseFloat(node.attrs.endY || '0') || 0) * scale, ccwRot, mirrorX);
+      bucket.lines.push([roundNum(ox + rx1), roundNum(oy + ry1), roundNum(ox + rx2), roundNum(oy + ry2), roundNum(lw), netIdx]);
+    } else if (t === 'Arc') {
+      const lw = Math.max(getLineWidth(node, scale), 0.02);
+      const [rxs, rys] = rotatePointCcw((parseFloat(node.attrs.startX || '0') || 0) * scale, (parseFloat(node.attrs.startY || '0') || 0) * scale, ccwRot, mirrorX);
+      const [rxe, rye] = rotatePointCcw((parseFloat(node.attrs.endX || '0') || 0) * scale, (parseFloat(node.attrs.endY || '0') || 0) * scale, ccwRot, mirrorX);
+      const [rxc, ryc] = rotatePointCcw((parseFloat(node.attrs.centerX || '0') || 0) * scale, (parseFloat(node.attrs.centerY || '0') || 0) * scale, ccwRot, mirrorX);
+      let cw = String(node.attrs.clockwise || 'false').toLowerCase() === 'true' ? 1 : 0;
+      if (mirrorX) cw = cw ? 0 : 1;
+      bucket.arcs.push([roundNum(ox + rxs), roundNum(oy + rys), roundNum(ox + rxe), roundNum(oy + rye), roundNum(ox + rxc), roundNum(oy + ryc), cw, roundNum(lw), netIdx]);
+    } else if (t === 'Polyline') {
+      const lw = Math.max(getLineWidth(node, scale), 0.02);
+      const pts = readPolyPoints(node, scale, ox, oy, ccwRot, mirrorX);
+      for (let k = 0; k < pts.length - 1; k++) {
+        bucket.lines.push([pts[k][0], pts[k][1], pts[k + 1][0], pts[k + 1][1], roundNum(lw), netIdx]);
+      }
+    } else if (t === 'Contour') {
+      const contours = [];
+      for (const ch of node.children) {
+        if (ch.tag === 'Polygon') {
+          const pts = readPolyPoints(ch, scale, ox, oy, ccwRot, mirrorX);
+          if (pts.length >= 3) contours.push({ i: 1, pts });
+        } else if (ch.tag === 'Cutout') {
+          const pts = readPolyPoints(ch, scale, ox, oy, ccwRot, mirrorX);
+          if (pts.length >= 3) contours.push({ i: 0, pts });
+        }
+      }
+      if (contours.length) bucket.polys.push({ n: netIdx, c: contours });
+    } else if (t === 'Polygon') {
+      const pts = readPolyPoints(node, scale, ox, oy, ccwRot, mirrorX);
+      if (pts.length >= 3) bucket.polys.push({ n: netIdx, c: [{ i: 1, pts }] });
+    } else {
+      emitStandardPrim(node, scale, bucket, ox, oy, ccwRot, netIdx, isVia);
+    }
+  };
+
+  // Parse <LayerFeature>
+  const layerBuckets = new Map();
+  for (const lf of xmlChildren(stepEl, 'LayerFeature')) {
+    const lRef = lf.attrs.layerRef || '';
+    if (!lRef) continue;
+    const lm = layerMeta.get(lRef);
+    if (lm && skipFuncs.has(lm.func)) continue;
+    const isCopper = lm ? copperFuncs.has(lm.func) : false;
+
+    let bucket = layerBuckets.get(lRef);
+    if (!bucket) {
+      bucket = { name: lRef, pads: [], lines: [], arcs: [], polys: [] };
+      layerBuckets.set(lRef, bucket);
+    }
+
+    for (const setEl of xmlChildren(lf, 'Set')) {
+      const setNetName = setEl.attrs.net || '';
+      const netIdx = netReg.getOrAdd(setNetName);
+      const isVia = String(setEl.attrs.padUsage || '').toUpperCase() === 'VIA';
+
+      for (const ch of setEl.children) {
+        if (ch.tag === 'Pad') {
+          const loc = xmlChild(ch, 'Location');
+          const xf = xmlChild(ch, 'Xform');
+          const px = (parseFloat(loc?.attrs?.x || '0') || 0) * cadScale;
+          const py = (parseFloat(loc?.attrs?.y || '0') || 0) * cadScale;
+          const prot = parseFloat(xf?.attrs?.rotation || '0') || 0;
+          const pmir = String(xf?.attrs?.mirror || 'false').toLowerCase() === 'true';
+
+          for (const pc of ch.children) {
+            if (pc.tag === 'Location' || pc.tag === 'Xform' || pc.tag === 'PinRef') continue;
+            emitGeometryNode(pc, cadScale, bucket, px, py, prot, pmir, netIdx, isVia, 0);
+          }
+
+          const pinRef = xmlChild(ch, 'PinRef');
+          if (pinRef && pinRef.attrs.componentRef && pinRef.attrs.pin) {
+            const comp = compMap.get(pinRef.attrs.componentRef);
+            if (comp) {
+              const pinName = pinRef.attrs.pin;
+              const pNet = setNetName || logicalPinNet.get(`${comp.refdes}\0${pinName}`) || '';
+              const existing = comp._pinMap.get(pinName);
+              if (!existing || (isCopper && !existing._copper) || (!existing.net && pNet)) {
+                comp._pinMap.set(pinName, {
+                  pin: pinName,
+                  x: roundNum(px),
+                  y: roundNum(py),
+                  net: pNet !== '$NONE$' ? pNet : '',
+                  _copper: isCopper,
+                });
+              }
+              if (pNet && pNet !== '$NONE$' && !comp.nets.includes(pNet)) {
+                comp.nets.push(pNet);
+              }
+            }
+          }
+        } else if (ch.tag === 'Hole') {
+          const hx = (parseFloat(ch.attrs.x || '0') || 0) * cadScale;
+          const hy = (parseFloat(ch.attrs.y || '0') || 0) * cadScale;
+          const hd = (parseFloat(ch.attrs.diameter || '0') || 0) * cadScale;
+          const hVia = String(ch.attrs.platingStatus || '').toUpperCase() === 'VIA' ? 1 : 0;
+          if (hd > 0) bucket.pads.push([roundNum(hx), roundNum(hy), 0, roundNum(hd), roundNum(hd), 0, netIdx, hVia]);
+        } else if (ch.tag === 'Features') {
+          const loc = xmlChild(ch, 'Location');
+          const xf = xmlChild(ch, 'Xform');
+          const fx = (parseFloat(loc?.attrs?.x || '0') || 0) * cadScale;
+          const fy = (parseFloat(loc?.attrs?.y || '0') || 0) * cadScale;
+          const frot = parseFloat(xf?.attrs?.rotation || '0') || 0;
+          const fmir = String(xf?.attrs?.mirror || 'false').toLowerCase() === 'true';
+          for (const fc of ch.children) {
+            if (fc.tag === 'Location' || fc.tag === 'Xform') continue;
+            emitGeometryNode(fc, cadScale, bucket, fx, fy, frot, fmir, netIdx, isVia, 0);
+          }
+        }
+      }
+    }
+  }
+
+  // Finalize component pins & BOM pin counts
+  for (const c of components) {
+    c.pins = Array.from(c._pinMap.values()).map(({ pin, x, y, net }) => ({ pin, x, y, net }));
+    if (odbBom[c.refdes] && !odbBom[c.refdes].pin_count) {
+      odbBom[c.refdes].pin_count = c.pins.length;
+    }
+  }
+
+  // Assemble ordered layers
+  const orderedNames = [...layerOrder, ...Array.from(layerBuckets.keys()).filter((k) => !layerMeta.has(k))];
+  const copperNames = orderedNames.filter((k) => {
+    const lm = layerMeta.get(k);
+    const b = layerBuckets.get(k);
+    return lm && copperFuncs.has(lm.func) && b && (b.pads.length || b.lines.length || b.arcs.length || b.polys.length);
+  });
+  const topCopperName = copperNames[0] || '';
+  const botCopperName = copperNames.length >= 2 ? copperNames[copperNames.length - 1] : '';
+
+  const layersOut = [];
+  let copperIdx = 0;
+  let drillIdx = 0;
+  let docColorIdx = 0;
+
+  for (const lname of orderedNames) {
+    const b = layerBuckets.get(lname);
+    if (!b || (!b.pads.length && !b.lines.length && !b.arcs.length && !b.polys.length)) continue;
+    const lm = layerMeta.get(lname) || { name: lname, func: 'DOCUMENT', side: 'NONE' };
+    const func = lm.func;
+    if (skipFuncs.has(func)) continue;
+
+    let color, group, label, side, ltype;
+    if (copperFuncs.has(func)) {
+      color = COPPER_COLORS[copperIdx % COPPER_COLORS.length];
+      copperIdx++;
+      group = 'copper';
+      ltype = 'SIGNAL';
+      label = `${lname} (Copper L${copperIdx})`;
+      side = lname === topCopperName ? 'top' : lname === botCopperName ? 'bot' : 'inner';
+    } else if (func === 'DRILL' || func === 'ROUT') {
+      color = DRILL_COLORS[drillIdx % DRILL_COLORS.length];
+      drillIdx++;
+      group = 'drill';
+      ltype = 'DRILL';
+      label = `${lname} (Drill)`;
+      side = 'both';
+    } else {
+      const low = lname.toLowerCase();
+      if (Object.prototype.hasOwnProperty.call(MISC_LAYER_COLORS, low)) color = MISC_LAYER_COLORS[low];
+      else {
+        color = DOC_LAYER_PALETTE[docColorIdx % DOC_LAYER_PALETTE.length];
+        docColorIdx++;
+      }
+      if (func === 'SOLDERMASK') { group = 'solder_mask'; ltype = 'SOLDER_MASK'; }
+      else if (func === 'SOLDERPASTE') { group = 'solder_paste'; ltype = 'SOLDER_PASTE'; }
+      else if (func === 'SILKSCREEN' || func === 'LEGEND') { group = 'silk_screen'; ltype = 'SILK_SCREEN'; }
+      else { group = 'document'; ltype = 'DOCUMENT'; }
+      const pretty = func.replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
+      label = `${lname} (${pretty})`;
+      side = lm.side === 'TOP' ? 'top' : lm.side === 'BOTTOM' ? 'bot' : 'both';
+    }
+
+    layersOut.push({
+      name: lname,
+      label,
+      type: ltype,
+      group,
+      side,
+      color,
+      start_layer: '',
+      end_layer: '',
+      pads: b.pads,
+      lines: b.lines,
+      arcs: b.arcs,
+      polys: b.polys,
+    });
+  }
+
+  const bbox = computePcbBbox(profileContours, layersOut);
+  return {
+    pcb: {
+      source: file.name,
+      step: boardStep,
+      bbox,
+      top_copper: topCopperName,
+      bot_copper: botCopperName,
+      profile: profileContours,
+      nets: netReg.netNames,
+      layers: layersOut,
+      components,
+    },
+    odbBom,
+  };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 3e. Gerber (RS-274X / X2) + Excellon Drill Parser
+// ─────────────────────────────────────────────────────────────────────────────
+
+function looksLikeExcellon(text, fileName = '') {
+  if (/\.(drl|xln|exc)$/i.test(fileName)) return true;
+  const head = text.slice(0, 1200);
+  return /(?:^|\n)\s*M48\b/.test(head) && /(?:^|\n)\s*T\d+C[\d.]+/i.test(head);
+}
+
+function looksLikeGerber(text, fileName = '') {
+  if (isGerberFileName(fileName) && !/\.(drl|xln|exc)$/i.test(fileName)) return true;
+  const head = text.slice(0, 2048);
+  return /%FS[LT][AI]X\d+Y\d+\*%/i.test(head) || /%ADD\d+/i.test(head) || /TF\.FileFunction/i.test(head);
+}
+
+async function isGerberZipFile(file) {
+  try {
+    const buf = await file.arrayBuffer();
+    const z = await parseZip(buf);
+    let hits = 0;
+    for (const k of z.names) {
+      if (k.includes('__MACOSX') || k.endsWith('/')) continue;
+      if (isGerberFileName(k)) hits++;
+    }
+    return hits >= 1;
+  } catch (_) {
+    return false;
+  }
+}
+
+function evalGerberExpr(expr, params) {
+  let s = String(expr || '').trim().replace(/\$(\d+)/g, (_, idx) => {
+    const v = params[parseInt(idx, 10) - 1];
+    return Number.isFinite(v) ? String(v) : '0';
+  });
+  s = s.replace(/[xX]/g, '*');
+  if (!/^[\d.+\-*/()\s]+$/.test(s)) return parseFloat(s) || 0;
+  try {
+    // Simple safe recursive-descent arithmetic evaluator (no eval/Function)
+    const toks = s.match(/\d*\.?\d+|[+\-*/()]/g) || [];
+    let p = 0;
+    const parseAdd = () => {
+      let left = parseMul();
+      while (p < toks.length && (toks[p] === '+' || toks[p] === '-')) {
+        const op = toks[p++];
+        const right = parseMul();
+        left = op === '+' ? left + right : left - right;
+      }
+      return left;
+    };
+    const parseMul = () => {
+      let left = parseUnary();
+      while (p < toks.length && (toks[p] === '*' || toks[p] === '/')) {
+        const op = toks[p++];
+        const right = parseUnary();
+        left = op === '*' ? left * right : right !== 0 ? left / right : 0;
+      }
+      return left;
+    };
+    const parseUnary = () => {
+      if (toks[p] === '-') { p++; return -parseUnary(); }
+      if (toks[p] === '+') { p++; return parseUnary(); }
+      if (toks[p] === '(') { p++; const v = parseAdd(); if (toks[p] === ')') p++; return v; }
+      return parseFloat(toks[p++] || '0') || 0;
+    };
+    const res = parseAdd();
+    return Number.isFinite(res) ? res : 0;
+  } catch (_) {
+    return parseFloat(s) || 0;
+  }
+}
+
+function evaluateGerberMacro(macroLines, params, scale) {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  let hasCircle = false;
+  let hasPoly = false;
+  const expand = (x, y) => {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  };
+  for (const raw of macroLines) {
+    const ln = raw.trim();
+    if (!ln || ln.startsWith('0 ')) continue;
+    const parts = ln.split(',').map((t) => t.trim());
+    const code = parseInt(parts[0], 10);
+    if (code === 1 && parts.length >= 5) { // Circle: 1,exp,diam,cx,cy
+      hasCircle = true;
+      const r = Math.abs(evalGerberExpr(parts[2], params)) * 0.5;
+      const cx = evalGerberExpr(parts[3], params);
+      const cy = evalGerberExpr(parts[4], params);
+      expand(cx - r, cy - r);
+      expand(cx + r, cy + r);
+    } else if (code === 4 && parts.length >= 6) { // Outline: 4,exp,nVerts,x0,y0,...
+      hasPoly = true;
+      const nv = parseInt(evalGerberExpr(parts[2], params), 10) || 0;
+      for (let k = 0; k <= nv && 3 + k * 2 + 1 < parts.length; k++) {
+        expand(evalGerberExpr(parts[3 + k * 2], params), evalGerberExpr(parts[4 + k * 2], params));
+      }
+    } else if (code === 20 && parts.length >= 7) { // Vector line: 20,exp,w,x1,y1,x2,y2,rot
+      const hw = Math.abs(evalGerberExpr(parts[2], params)) * 0.5;
+      const x1 = evalGerberExpr(parts[3], params), y1 = evalGerberExpr(parts[4], params);
+      const x2 = evalGerberExpr(parts[5], params), y2 = evalGerberExpr(parts[6], params);
+      expand(x1 - hw, y1 - hw); expand(x1 + hw, y1 + hw);
+      expand(x2 - hw, y2 - hw); expand(x2 + hw, y2 + hw);
+    } else if (code === 21 && parts.length >= 6) { // Center rect: 21,exp,w,h,cx,cy,rot
+      const hw = Math.abs(evalGerberExpr(parts[2], params)) * 0.5;
+      const hh = Math.abs(evalGerberExpr(parts[3], params)) * 0.5;
+      const cx = evalGerberExpr(parts[4], params), cy = evalGerberExpr(parts[5], params);
+      expand(cx - hw, cy - hh); expand(cx + hw, cy + hh);
+    } else if (code === 22 && parts.length >= 6) { // Lower-left rect: 22,exp,w,h,llx,lly,rot
+      const w = Math.abs(evalGerberExpr(parts[2], params));
+      const h = Math.abs(evalGerberExpr(parts[3], params));
+      const lx = evalGerberExpr(parts[4], params), ly = evalGerberExpr(parts[5], params);
+      expand(lx, ly); expand(lx + w, ly + h);
+    }
+  }
+  if (!Number.isFinite(minX)) return { st: 0, w: 0.3, h: 0.3 };
+  const w = roundNum(Math.max((maxX - minX) * scale, 0.05));
+  const h = roundNum(Math.max((maxY - minY) * scale, 0.05));
+  const st = hasCircle && hasPoly ? 2 : hasCircle && !hasPoly ? 0 : 1;
+  return { st, w, h };
+}
+
+function classifyGerberLayer(fileName, tfFunction) {
+  const base = fileName.replace(/\\/g, '/').split('/').pop();
+  const low = base.toLowerCase();
+  const tf = String(tfFunction || '').trim();
+
+  if (tf) {
+    const parts = tf.split(',').map((s) => s.trim());
+    const f0 = (parts[0] || '').toLowerCase();
+    const f1 = (parts[1] || '').toLowerCase();
+    const f2 = (parts[2] || '').toLowerCase();
+    if (f0 === 'copper') {
+      const m = f1.match(/l(\d+)/);
+      const lNum = m ? parseInt(m[1], 10) : 1;
+      const side = f2 === 'top' ? 'top' : f2 === 'bot' ? 'bot' : 'inner';
+      return { group: 'copper', type: 'SIGNAL', side, order: lNum, isProfile: false };
+    }
+    if (f0 === 'profile') return { group: 'document', type: 'DOCUMENT', side: 'both', order: 900, isProfile: true };
+    if (f0 === 'soldermask') return { group: 'solder_mask', type: 'SOLDER_MASK', side: f1 === 'bot' ? 'bot' : 'top', order: f1 === 'bot' ? 210 : -10, isProfile: false };
+    if (f0 === 'paste') return { group: 'solder_paste', type: 'SOLDER_PASTE', side: f1 === 'bot' ? 'bot' : 'top', order: f1 === 'bot' ? 220 : -20, isProfile: false };
+    if (f0 === 'legend') return { group: 'silk_screen', type: 'SILK_SCREEN', side: f1 === 'bot' ? 'bot' : 'top', order: f1 === 'bot' ? 230 : -30, isProfile: false };
+    if (f0 === 'plated' || f0 === 'nonplated') return { group: 'drill', type: 'DRILL', side: 'both', order: 500, isProfile: false };
+    const side = f1 === 'top' ? 'top' : f1 === 'bot' ? 'bot' : 'both';
+    return { group: 'document', type: 'DOCUMENT', side, order: 700, isProfile: false };
+  }
+
+  // Fallback to filename / extension heuristics
+  if (/\.(drl|xln|exc)$/.test(low) || /drill|pth|npth/.test(low)) return { group: 'drill', type: 'DRILL', side: 'both', order: 500, isProfile: false };
+  if (/\.(gm1|gko|gml)$/.test(low) || /edge.?cuts|outline|profile|board.?edge/.test(low)) return { group: 'document', type: 'DOCUMENT', side: 'both', order: 900, isProfile: true };
+  if (/\.gtl$/.test(low) || /(?:^|[-_.])(f_cu|top|l1)(?:[-_.]|$)/.test(low)) return { group: 'copper', type: 'SIGNAL', side: 'top', order: 1, isProfile: false };
+  if (/\.gbl$/.test(low) || /(?:^|[-_.])(b_cu|bot|bottom)(?:[-_.]|$)/.test(low)) return { group: 'copper', type: 'SIGNAL', side: 'bot', order: 99, isProfile: false };
+  const inMatch = low.match(/\.(?:g|gl|gp)(\d+)$/) || low.match(/in(\d+)_cu/);
+  if (inMatch) return { group: 'copper', type: 'SIGNAL', side: 'inner', order: parseInt(inMatch[1], 10) + 1, isProfile: false };
+  if (/\.gts$/.test(low) || /f_mask|top.*mask/.test(low)) return { group: 'solder_mask', type: 'SOLDER_MASK', side: 'top', order: 10, isProfile: false };
+  if (/\.gbs$/.test(low) || /b_mask|bot.*mask/.test(low)) return { group: 'solder_mask', type: 'SOLDER_MASK', side: 'bot', order: 210, isProfile: false };
+  if (/\.gto$/.test(low) || /f_silk|top.*silk/.test(low)) return { group: 'silk_screen', type: 'SILK_SCREEN', side: 'top', order: 5, isProfile: false };
+  if (/\.gbo$/.test(low) || /b_silk|bot.*silk/.test(low)) return { group: 'silk_screen', type: 'SILK_SCREEN', side: 'bot', order: 230, isProfile: false };
+  if (/\.gtp$/.test(low) || /f_paste|top.*paste/.test(low)) return { group: 'solder_paste', type: 'SOLDER_PASTE', side: 'top', order: 20, isProfile: false };
+  if (/\.gbp$/.test(low) || /b_paste|bot.*paste/.test(low)) return { group: 'solder_paste', type: 'SOLDER_PASTE', side: 'bot', order: 220, isProfile: false };
+  return { group: 'document', type: 'DOCUMENT', side: 'both', order: 700, isProfile: false };
+}
+
+function parseExcellonDrill(text) {
+  const lines = text.split(/\r?\n/);
+  let scale = 1.0; // default mm if METRIC
+  let hasUnits = false;
+  let trailingZero = true;
+  let decDigits = 4;
+  let tfFunc = '';
+  const tools = new Map();
+  let curTool = null;
+  let nextAperIsVia = false;
+  const pads = [];
+  let inHeader = true;
+
+  const parseCoord = (raw) => {
+    if (!raw) return NaN;
+    if (raw.includes('.')) return parseFloat(raw) * scale;
+    const sign = raw.startsWith('-') ? -1 : 1;
+    const digits = raw.replace(/^[+-]/, '');
+    if (!digits) return 0;
+    if (trailingZero) {
+      return sign * (parseInt(digits, 10) / Math.pow(10, decDigits)) * scale;
+    }
+    const padded = digits.padEnd(2 + decDigits, '0');
+    return sign * (parseInt(padded, 10) / Math.pow(10, decDigits)) * scale;
+  };
+
+  for (const raw of lines) {
+    const ln = raw.trim();
+    if (!ln) continue;
+    if (ln.startsWith(';')) {
+      const tfm = ln.match(/TF\.FileFunction,([^\r\n*]+)/i);
+      if (tfm) tfFunc = tfm[1].trim();
+      if (/TA\.AperFunction,.*ViaDrill/i.test(ln)) nextAperIsVia = true;
+      continue;
+    }
+    if (ln === 'M48') { inHeader = true; continue; }
+    if (ln === '%' || ln === 'M95') { inHeader = false; continue; }
+    if (/^M30\b/.test(ln)) break;
+
+    if (/^METRIC/i.test(ln)) {
+      scale = 1.0;
+      hasUnits = true;
+      decDigits = 3;
+      if (ln.includes('LZ')) trailingZero = false;
+      else if (ln.includes('TZ')) trailingZero = true;
+      continue;
+    }
+    if (/^INCH/i.test(ln)) {
+      scale = INCH_TO_MM;
+      hasUnits = true;
+      decDigits = 4;
+      if (ln.includes('LZ')) trailingZero = false;
+      else if (ln.includes('TZ')) trailingZero = true;
+      continue;
+    }
+
+    const tDef = ln.match(/^T(\d+)[A-Z0-9.]*C([\d.]+)/i);
+    if (tDef) {
+      const d = (parseFloat(tDef[2]) || 0) * (hasUnits ? scale : 1.0);
+      tools.set(parseInt(tDef[1], 10), { d: roundNum(d), isVia: nextAperIsVia });
+      nextAperIsVia = false;
+      continue;
+    }
+    if (inHeader) continue;
+
+    const tSel = ln.match(/^T(\d+)\s*$/i);
+    if (tSel) {
+      curTool = tools.get(parseInt(tSel[1], 10)) || null;
+      continue;
+    }
+    const xy = ln.match(/X([+-]?[\d.]+)Y([+-]?[\d.]+)/i);
+    if (xy && curTool && curTool.d > 0) {
+      const x = roundNum(parseCoord(xy[1]));
+      const y = roundNum(parseCoord(xy[2]));
+      if (Number.isFinite(x) && Number.isFinite(y)) {
+        pads.push([x, y, 0, curTool.d, curTool.d, 0, 0, curTool.isVia ? 1 : 0]);
+      }
+    }
+  }
+  return { tfFunc, pads, lines: [], arcs: [], polys: [] };
+}
+
+function parseSingleGerber(text, netReg, x2CompMap) {
+  let scale = 1.0; // default mm
+  let xInt = 4, xDec = 6, yInt = 4, yDec = 6;
+  let zeroMode = 'L'; // L = omit leading zeros, T = omit trailing zeros
+  let absMode = true;
+  let tfFunc = '';
+
+  const macros = new Map();
+  const apertures = new Map();
+  let curAper = null;
+  let nextAperIsVia = false;
+  let darkPolarity = true;
+  let interpMode = 1; // 1 = linear, 2 = CW arc, 3 = CCW arc
+  let multiQuad = false;
+  let inRegion = false;
+  let regionPts = [];
+
+  let curX = 0, curY = 0;
+  let lastD = 2;
+  let curNetIdx = 0;
+  let curObjComp = '';
+  let curObjPin = '';
+
+  const pads = [];
+  const segs = [];
+  const arcs = [];
+  const polys = [];
+  const profileRaw = [];
+
+  const parseGerberCoord = (raw, intD, decD) => {
+    if (!raw) return NaN;
+    const sign = raw.startsWith('-') ? -1 : 1;
+    const digits = raw.replace(/^[+-]/, '');
+    if (!digits) return 0;
+    if (zeroMode === 'T') {
+      const total = intD + decD;
+      const padded = digits.padEnd(total, '0');
+      return sign * (parseInt(padded, 10) / Math.pow(10, decD)) * scale;
+    }
+    return sign * (parseInt(digits, 10) / Math.pow(10, decD)) * scale;
+  };
+
+  // Tokenize into extended (%...%) blocks and standard (*-delimited) commands
+  const n = text.length;
+  let pos = 0;
+
+  const handleAttr = (attrStr) => {
+    const s = attrStr.replace(/\*$/, '').trim();
+    if (s.startsWith('TF.FileFunction,')) {
+      tfFunc = s.slice('TF.FileFunction,'.length).trim();
+    } else if (s.startsWith('TA.AperFunction,')) {
+      if (/ViaPad/i.test(s)) nextAperIsVia = true;
+    } else if (s === 'TD' || s === 'TD.AperFunction') {
+      nextAperIsVia = false;
+      if (s === 'TD') { curNetIdx = 0; curObjComp = ''; curObjPin = ''; }
+    } else if (s.startsWith('TO.N,')) {
+      const netName = s.slice(5).trim();
+      curNetIdx = netReg ? netReg.getOrAdd(netName) : 0;
+    } else if (s.startsWith('TO.C,')) {
+      curObjComp = s.slice(5).trim();
+    } else if (s.startsWith('TO.P,')) {
+      const pParts = s.slice(5).split(',');
+      curObjComp = (pParts[0] || '').trim();
+      curObjPin = (pParts[1] || '').trim();
+    } else if (s === 'TD.N') {
+      curNetIdx = 0;
+    } else if (s === 'TD.C') {
+      curObjComp = '';
+    } else if (s === 'TD.P') {
+      curObjPin = '';
+    }
+  };
+
+  const handleExtended = (block) => {
+    const trimmed = block.trim();
+    if (trimmed.startsWith('FS')) {
+      const m = trimmed.match(/^FS([LT])?([AI])?X(\d)(\d)Y(\d)(\d)/i);
+      if (m) {
+        if (m[1]) zeroMode = m[1].toUpperCase();
+        if (m[2]) absMode = m[2].toUpperCase() !== 'I';
+        xInt = parseInt(m[3], 10);
+        xDec = parseInt(m[4], 10);
+        yInt = parseInt(m[5], 10);
+        yDec = parseInt(m[6], 10);
+      }
+    } else if (trimmed.startsWith('MOMM')) {
+      scale = 1.0;
+    } else if (trimmed.startsWith('MOIN')) {
+      scale = INCH_TO_MM;
+    } else if (trimmed.startsWith('LPD')) {
+      darkPolarity = true;
+    } else if (trimmed.startsWith('LPC')) {
+      darkPolarity = false;
+    } else if (trimmed.startsWith('AM')) {
+      const parts = trimmed.slice(2).split('*').map((p) => p.trim()).filter(Boolean);
+      if (parts.length >= 2) {
+        macros.set(parts[0], parts.slice(1));
+      }
+    } else if (trimmed.startsWith('ADD')) {
+      const m = trimmed.match(/^ADD(\d+)([A-Za-z_][A-Za-z0-9_.-]*)(?:,([^*]+))?/);
+      if (m) {
+        const dCode = parseInt(m[1], 10);
+        const typeName = m[2];
+        const rawParams = m[3] ? m[3].split(/[xX]/).map((v) => parseFloat(v)) : [];
+        let aper;
+        if (typeName === 'C') {
+          const d = roundNum(Math.abs(rawParams[0] || 0) * scale);
+          aper = { st: 0, w: d, h: d, isVia: nextAperIsVia };
+        } else if (typeName === 'R') {
+          const w = roundNum(Math.abs(rawParams[0] || 0) * scale);
+          const h = roundNum(Math.abs(rawParams[1] || rawParams[0] || 0) * scale);
+          aper = { st: 1, w, h, isVia: nextAperIsVia };
+        } else if (typeName === 'O') {
+          const w = roundNum(Math.abs(rawParams[0] || 0) * scale);
+          const h = roundNum(Math.abs(rawParams[1] || rawParams[0] || 0) * scale);
+          aper = { st: 2, w, h, isVia: nextAperIsVia };
+        } else if (typeName === 'P') {
+          const d = roundNum(Math.abs(rawParams[0] || 0) * scale);
+          aper = { st: 0, w: d, h: d, isVia: nextAperIsVia };
+        } else if (macros.has(typeName)) {
+          const ev = evaluateGerberMacro(macros.get(typeName), rawParams, scale);
+          aper = { st: ev.st, w: ev.w, h: ev.h, isVia: nextAperIsVia };
+        } else {
+          const d = roundNum(Math.max((rawParams[0] || 0.2) * scale, 0.05));
+          aper = { st: 0, w: d, h: d, isVia: nextAperIsVia };
+        }
+        apertures.set(dCode, aper);
+      }
+    } else if (/^(TF|TA|TO|TD)\b/.test(trimmed)) {
+      handleAttr(trimmed);
+    }
+  };
+
+  const flushRegion = () => {
+    if (regionPts.length >= 3 && darkPolarity) {
+      polys.push({ n: curNetIdx, c: [{ i: 1, pts: regionPts }] });
+    }
+    regionPts = [];
+  };
+
+  while (pos < n) {
+    while (pos < n && text.charCodeAt(pos) <= 32) pos++;
+    if (pos >= n) break;
+    if (text.charCodeAt(pos) === 37) { // '%'
+      const end = text.indexOf('%', pos + 1);
+      if (end < 0) break;
+      handleExtended(text.slice(pos + 1, end));
+      pos = end + 1;
+      continue;
+    }
+    const star = text.indexOf('*', pos);
+    if (star < 0) break;
+    const cmd = text.slice(pos, star).trim();
+    pos = star + 1;
+    if (!cmd) continue;
+
+    if (cmd.startsWith('G04')) {
+      const x2Idx = cmd.indexOf('#@!');
+      if (x2Idx >= 0) handleAttr(cmd.slice(x2Idx + 3).trim());
+      continue;
+    }
+    if (cmd === 'M02' || cmd === 'M00') break;
+    if (cmd === 'G36') { inRegion = true; regionPts = []; continue; }
+    if (cmd === 'G37') { flushRegion(); inRegion = false; continue; }
+    if (cmd === 'G74') { multiQuad = false; continue; }
+    if (cmd === 'G75') { multiQuad = true; continue; }
+    if (cmd === 'G70') { scale = INCH_TO_MM; continue; }
+    if (cmd === 'G71') { scale = 1.0; continue; }
+
+    let work = cmd;
+    // Strip leading G-codes that can prefix coordinate commands (G01, G02, G03, G54)
+    const gMatch = work.match(/^(G0?[123]|G54|G74|G75)/);
+    if (gMatch) {
+      const gc = gMatch[1];
+      if (gc === 'G01' || gc === 'G1') interpMode = 1;
+      else if (gc === 'G02' || gc === 'G2') interpMode = 2;
+      else if (gc === 'G03' || gc === 'G3') interpMode = 3;
+      else if (gc === 'G74') multiQuad = false;
+      else if (gc === 'G75') multiQuad = true;
+      work = work.slice(gc.length);
+    }
+    if (!work) continue;
+
+    // Aperture selection D10+
+    const dSel = work.match(/^D(\d+)$/);
+    if (dSel) {
+      const dc = parseInt(dSel[1], 10);
+      if (dc >= 10) curAper = apertures.get(dc) || curAper;
+      else lastD = dc;
+      continue;
+    }
+
+    // Coordinates X, Y, I, J and operation D01/D02/D03
+    const xm = work.match(/X([+-]?\d+)/);
+    const ym = work.match(/Y([+-]?\d+)/);
+    const im = work.match(/I([+-]?\d+)/);
+    const jm = work.match(/J([+-]?\d+)/);
+    const dm = work.match(/D0?([123])$/);
+
+    if (!xm && !ym && !im && !jm && !dm) continue;
+
+    const dx = xm ? parseGerberCoord(xm[1], xInt, xDec) : NaN;
+    const dy = ym ? parseGerberCoord(ym[1], yInt, yDec) : NaN;
+    const nx = Number.isFinite(dx) ? (absMode ? dx : curX + dx) : curX;
+    const ny = Number.isFinite(dy) ? (absMode ? dy : curY + dy) : curY;
+    const offI = im ? parseGerberCoord(im[1], xInt, xDec) : 0;
+    const offJ = jm ? parseGerberCoord(jm[1], yInt, yDec) : 0;
+    const op = dm ? parseInt(dm[1], 10) : lastD;
+    if (dm) lastD = op;
+
+    if (inRegion) {
+      if (op === 2) {
+        flushRegion();
+        regionPts.push([roundNum(nx), roundNum(ny)]);
+      } else if (op === 1) {
+        if (!regionPts.length) regionPts.push([roundNum(curX), roundNum(curY)]);
+        if (interpMode === 1 || (!im && !jm)) {
+          regionPts.push([roundNum(nx), roundNum(ny)]);
+        } else {
+          const xc = curX + offI;
+          const yc = curY + offJ;
+          const cw = interpMode === 2;
+          const aPts = interpolateArc(curX, curY, nx, ny, xc, yc, cw, 15.0);
+          for (let k = 1; k < aPts.length; k++) regionPts.push([roundNum(aPts[k][0]), roundNum(aPts[k][1])]);
+        }
+      }
+    } else if (darkPolarity) {
+      if (op === 1) {
+        const lw = curAper ? Math.max(curAper.w, 0.05) : 0.1;
+        if (interpMode === 1 || (!im && !jm)) {
+          const x1 = roundNum(curX), y1 = roundNum(curY), x2 = roundNum(nx), y2 = roundNum(ny);
+          segs.push([x1, y1, x2, y2, lw, curNetIdx]);
+          profileRaw.push([[x1, y1], [x2, y2]]);
+        } else {
+          const xc = curX + offI;
+          const yc = curY + offJ;
+          const cw = interpMode === 2 ? 1 : 0;
+          arcs.push([roundNum(curX), roundNum(curY), roundNum(nx), roundNum(ny), roundNum(xc), roundNum(yc), cw, lw, curNetIdx]);
+          profileRaw.push(interpolateArc(curX, curY, nx, ny, xc, yc, cw === 1, 15.0));
+        }
+      } else if (op === 3 && curAper) {
+        const px = roundNum(nx), py = roundNum(ny);
+        pads.push([px, py, curAper.st, curAper.w, curAper.h, 0, curNetIdx, curAper.isVia ? 1 : 0]);
+        if (x2CompMap && curObjComp) {
+          let cObj = x2CompMap.get(curObjComp);
+          if (!cObj) {
+            cObj = { refdes: curObjComp, pins: new Map(), nets: new Set(), minX: px, minY: py, maxX: px, maxY: py };
+            x2CompMap.set(curObjComp, cObj);
+          }
+          cObj.minX = Math.min(cObj.minX, px - curAper.w * 0.5);
+          cObj.maxX = Math.max(cObj.maxX, px + curAper.w * 0.5);
+          cObj.minY = Math.min(cObj.minY, py - curAper.h * 0.5);
+          cObj.maxY = Math.max(cObj.maxY, py + curAper.h * 0.5);
+          const netName = curNetIdx > 0 && netReg ? netReg.netNames[curNetIdx] : '';
+          if (netName) cObj.nets.add(netName);
+          if (curObjPin) {
+            cObj.pins.set(curObjPin, { pin: curObjPin, x: px, y: py, net: netName });
+          }
+        }
+      }
+    }
+
+    curX = nx;
+    curY = ny;
+  }
+
+  return { tfFunc, pads, lines: segs, arcs, polys, profileRaw };
+}
+
+function looksLikePnp(text, fileName = '') {
+  const low = String(fileName || '').toLowerCase();
+  if (/\.(pos|cpl|xy)$/i.test(low)) return true;
+  if (/\.csv$/i.test(low)) {
+    const head = text.slice(0, 600).toLowerCase();
+    return (head.includes('ref') || head.includes('designator')) && (head.includes('posx') || head.includes('mid x') || head.includes('center-x') || head.includes('x'));
+  }
+  return /###\s*Footprint positions/i.test(text.slice(0, 300));
+}
+
+function looksLikeIpcD356(text, fileName = '') {
+  const low = String(fileName || '').toLowerCase();
+  if (/\.(d356|356|ipc)$/i.test(low)) return true;
+  const head = text.slice(0, 2000);
+  return /^P\s+VER\s+IPC-D-356/im.test(head) || (/^P\s+UNITS\s+CUST/im.test(head) && /^(?:317|327)/m.test(head));
+}
+
+function parsePnpText(rawText) {
+  const text = String(rawText || '').replace(/^\uFEFF/, '');
+  const lines = text.split(/\r?\n/);
+  let unitScale = 1.0; // mm
+  for (const raw of lines.slice(0, 20)) {
+    if (/Unit\s*=\s*in/i.test(raw)) { unitScale = INCH_TO_MM; break; }
+    if (/Unit\s*=\s*mm/i.test(raw)) { unitScale = 1.0; break; }
+  }
+
+  const items = [];
+  let csvCols = null;
+
+  const parseCsvRow = (ln) => {
+    const out = [];
+    let cur = '';
+    let inQ = false;
+    for (let i = 0; i < ln.length; i++) {
+      const ch = ln[i];
+      if (ch === '"') {
+        if (inQ && ln[i + 1] === '"') { cur += '"'; i++; }
+        else inQ = !inQ;
+      } else if (ch === ',' && !inQ) {
+        out.push(cur.trim());
+        cur = '';
+      } else {
+        cur += ch;
+      }
+    }
+    out.push(cur.trim());
+    return out;
+  };
+
+  const parseNumUnit = (s) => {
+    const str = String(s || '').trim();
+    const m = str.match(/^([+-]?\d*\.?\d+)(mm|mil|in)?$/i);
+    if (!m) return parseFloat(str) * unitScale;
+    const v = parseFloat(m[1]);
+    const u = (m[2] || '').toLowerCase();
+    if (u === 'in') return v * INCH_TO_MM;
+    if (u === 'mil') return v * 0.0254;
+    if (u === 'mm') return v;
+    return v * unitScale;
+  };
+
+  for (const raw of lines) {
+    const ln = raw.trim();
+    if (!ln || ln.startsWith('##')) continue;
+    if (ln.startsWith('#')) {
+      // KiCad .pos header comment line — skip
+      continue;
+    }
+    // CSV detection on first non-comment line
+    if (!csvCols && ln.includes(',')) {
+      const hdr = parseCsvRow(ln).map((h) => h.toLowerCase().replace(/[^a-z0-9]/g, ''));
+      const refIdx = hdr.findIndex((h) => h === 'ref' || h === 'designator' || h === 'refdes' || h === 'reference');
+      const xIdx = hdr.findIndex((h) => h === 'posx' || h === 'midx' || h === 'centerx' || h === 'x');
+      const yIdx = hdr.findIndex((h) => h === 'posy' || h === 'midy' || h === 'centery' || h === 'y');
+      if (refIdx >= 0 && xIdx >= 0 && yIdx >= 0) {
+        csvCols = {
+          ref: refIdx,
+          val: hdr.findIndex((h) => h === 'val' || h === 'value' || h === 'comment'),
+          pkg: hdr.findIndex((h) => h === 'package' || h === 'footprint' || h === 'pkg'),
+          x: xIdx,
+          y: yIdx,
+          rot: hdr.findIndex((h) => h === 'rot' || h === 'rotation'),
+          side: hdr.findIndex((h) => h === 'side' || h === 'layer'),
+        };
+        continue;
+      }
+    }
+
+    if (csvCols) {
+      const cols = parseCsvRow(ln);
+      const refdes = cols[csvCols.ref] || '';
+      if (!refdes || isUnsafeKey(refdes)) continue;
+      const x = parseNumUnit(cols[csvCols.x]);
+      const y = parseNumUnit(cols[csvCols.y]);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      const rot = csvCols.rot >= 0 ? (parseFloat(cols[csvCols.rot]) || 0) : 0;
+      const rawSide = csvCols.side >= 0 ? String(cols[csvCols.side] || '').toLowerCase() : 'top';
+      const side = rawSide.startsWith('b') ? 'bot' : 'top';
+      items.push({
+        refdes,
+        val: csvCols.val >= 0 ? (cols[csvCols.val] || '') : '',
+        pkg: csvCols.pkg >= 0 ? (cols[csvCols.pkg] || '') : '',
+        x: roundNum(x),
+        y: roundNum(y),
+        rot: roundNum(rot, 2),
+        side,
+      });
+    } else {
+      // Whitespace-separated KiCad .pos format: Ref Val Package PosX PosY Rot Side
+      const toks = tokenizeQuotedLine(ln);
+      if (toks.length >= 7) {
+        const sideTok = toks[toks.length - 1].toLowerCase();
+        const rot = parseFloat(toks[toks.length - 2]);
+        const y = parseFloat(toks[toks.length - 3]) * unitScale;
+        const x = parseFloat(toks[toks.length - 4]) * unitScale;
+        const refdes = toks[0];
+        if (!refdes || isUnsafeKey(refdes) || !Number.isFinite(x) || !Number.isFinite(y)) continue;
+        const pkg = toks[toks.length - 5] || '';
+        const val = toks.slice(1, toks.length - 5).join(' ');
+        items.push({
+          refdes,
+          val,
+          pkg,
+          x: roundNum(x),
+          y: roundNum(y),
+          rot: Number.isFinite(rot) ? roundNum(rot, 2) : 0,
+          side: sideTok.startsWith('b') ? 'bot' : 'top',
+        });
+      }
+    }
+  }
+  return items;
+}
+
+function parseIpcD356Text(rawText) {
+  const text = String(rawText || '').replace(/^\uFEFF/, '');
+  const lines = text.split(/\r?\n/);
+  let coordScale = 0.00254; // CUST 0 = 0.0001 inch = 0.00254 mm
+  const nnameMap = new Map();
+  const ipc356Pads = [];
+  const partsMap = Object.create(null);
+  const pinIndexMap = new Map();
+  const netConnMap = new Map();
+
+  for (const raw of lines) {
+    if (!raw || raw.length < 3) continue;
+    if (raw.startsWith('999')) break;
+    if (raw.startsWith('P ')) {
+      const mUnits = raw.match(/^P\s+UNITS\s+CUST\s*(\d)?/i);
+      if (mUnits) {
+        const code = mUnits[1] || '0';
+        if (code === '1') coordScale = 0.001; // 0.001 mm
+        else if (code === '2') coordScale = 0.000254; // 0.00001 in
+        else coordScale = 0.00254; // 0.0001 in
+        continue;
+      }
+      if (/^P\s+UNITS\s+MM/i.test(raw)) { coordScale = 0.001; continue; }
+      if (/^P\s+UNITS\s+IN/i.test(raw)) { coordScale = 0.00254; continue; }
+      const mAlias = raw.match(/^P\s+NNAME(\S+)\s+(.+)$/i);
+      if (mAlias) {
+        nnameMap.set(mAlias[1].trim(), mAlias[2].trim());
+      }
+      continue;
+    }
+
+    const rec = raw.slice(0, 3);
+    if (rec !== '317' && rec !== '327' && rec !== '367') continue;
+
+    const rawNet = raw.slice(3, 17).trim();
+    let netName = nnameMap.get(rawNet) || rawNet;
+    if (!netName || netName === 'N/C' || netName === 'NC') netName = '';
+
+    const rawRef = raw.slice(20, 26).trim();
+    const rawPin = raw.slice(27, 31).trim();
+    const isVia = rawRef.toUpperCase() === 'VIA' || (!rawPin && rec === '317');
+
+    // Parse access code, X/Y coords, pad W/H, rotation from col 31 onward
+    const tail = raw.slice(31);
+    const mAcc = tail.match(/A(\d\d)/);
+    const access = mAcc ? parseInt(mAcc[1], 10) : (rec === '317' ? 0 : 1);
+    const mCoord = tail.match(/X([+-]?\d{5,7})Y([+-]?\d{5,7})/);
+    if (!mCoord) continue;
+    const x = roundNum(parseInt(mCoord[1], 10) * coordScale);
+    const y = roundNum(parseInt(mCoord[2], 10) * coordScale);
+
+    // Optional pad size after the coordinate match
+    const afterCoord = tail.slice(mCoord.index + mCoord[0].length);
+    const mSize = afterCoord.match(/X(\d{4})Y(\d{4})/);
+    const w = mSize ? roundNum(parseInt(mSize[1], 10) * coordScale) : 0;
+    const h = mSize ? roundNum(parseInt(mSize[2], 10) * coordScale) : 0;
+    const mRot = afterCoord.match(/R(\d{3})/);
+    const rot = mRot ? parseInt(mRot[1], 10) : 0;
+
+    ipc356Pads.push({
+      rec,
+      net: netName,
+      refdes: isVia ? 'VIA' : rawRef,
+      pin: rawPin,
+      isVia,
+      access,
+      x,
+      y,
+      w,
+      h,
+      rot,
+    });
+
+    if (!isVia && rawRef && !isUnsafeKey(rawRef) && rec !== '367') {
+      addNetlistPin(partsMap, pinIndexMap, netConnMap, rawRef, rawPin, netName, '');
+    }
+  }
+
+  const res = finalizeNetlistMaps(partsMap, netConnMap, 'ipcd356');
+  res.ipc356Pads = ipc356Pads;
+  return res;
+}
+
+function pointInPoly2D(px, py, pts) {
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const xi = pts[i][0], yi = pts[i][1];
+    const xj = pts[j][0], yj = pts[j][1];
+    const intersect = (yi > py) !== (yj > py) && px < ((xj - xi) * (py - yi)) / (yj - yi + 1e-12) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+function pointToSegDistSq(px, py, x1, y1, x2, y2) {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq < 1e-12) return (px - x1) * (px - x1) + (py - y1) * (py - y1);
+  let t = ((px - x1) * dx + (py - y1) * dy) / lenSq;
+  if (t < 0) t = 0;
+  else if (t > 1) t = 1;
+  const nx = x1 + t * dx;
+  const ny = y1 + t * dy;
+  return (px - nx) * (px - nx) + (py - ny) * (py - ny);
+}
+
+function propagateCopperLayerNets(copperLayers) {
+  if (!copperLayers || !copperLayers.length) return;
+  const CELL = 2.0; // 2 mm spatial hash cell
+  const cellKey = (cx, cy) => `${cx},${cy}`;
+
+  const addToGrid = (grid, minX, minY, maxX, maxY, idx) => {
+    const x0 = Math.floor(minX / CELL);
+    const x1 = Math.floor(maxX / CELL);
+    const y0 = Math.floor(minY / CELL);
+    const y1 = Math.floor(maxY / CELL);
+    for (let cx = x0; cx <= x1; cx++) {
+      for (let cy = y0; cy <= y1; cy++) {
+        const k = cellKey(cx, cy);
+        let arr = grid.get(k);
+        if (!arr) { arr = []; grid.set(k, arr); }
+        arr.push(idx);
+      }
+    }
+  };
+
+  // Build cross-layer via/pad net map so inner layers get nets from through-hole vias/pads
+  const viaGrid = new Map();
+  const viaPoints = [];
+  for (const lyr of copperLayers) {
+    for (const p of lyr.pads) {
+      if (p[6] > 0) {
+        const idx = viaPoints.length;
+        viaPoints.push([p[0], p[1], p[6]]);
+        addToGrid(viaGrid, p[0] - 0.1, p[1] - 0.1, p[0] + 0.1, p[1] + 0.1, idx);
+      }
+    }
+  }
+  for (const lyr of copperLayers) {
+    for (const p of lyr.pads) {
+      if (p[6] > 0) continue;
+      const cx = Math.floor(p[0] / CELL);
+      const cy = Math.floor(p[1] / CELL);
+      const cands = viaGrid.get(cellKey(cx, cy));
+      if (!cands) continue;
+      for (let i = 0; i < cands.length; i++) {
+        const vp = viaPoints[cands[i]];
+        if (Math.hypot(p[0] - vp[0], p[1] - vp[1]) <= 0.08) {
+          p[6] = vp[2];
+          break;
+        }
+      }
+    }
+  }
+
+  for (const lyr of copperLayers) {
+    const lineGrid = new Map();
+    const arcGrid = new Map();
+    const padGrid = new Map();
+
+    for (let i = 0; i < lyr.lines.length; i++) {
+      const s = lyr.lines[i];
+      const hw = s[4] * 0.5 + 0.05;
+      addToGrid(lineGrid, Math.min(s[0], s[2]) - hw, Math.min(s[1], s[3]) - hw, Math.max(s[0], s[2]) + hw, Math.max(s[1], s[3]) + hw, i);
+    }
+    for (let i = 0; i < lyr.arcs.length; i++) {
+      const a = lyr.arcs[i];
+      const hw = a[7] * 0.5 + 0.05;
+      addToGrid(arcGrid, Math.min(a[0], a[2]) - hw, Math.min(a[1], a[3]) - hw, Math.max(a[0], a[2]) + hw, Math.max(a[1], a[3]) + hw, i);
+    }
+    for (let i = 0; i < lyr.pads.length; i++) {
+      const p = lyr.pads[i];
+      const r = Math.max(p[3], p[4]) * 0.5 + 0.05;
+      addToGrid(padGrid, p[0] - r, p[1] - r, p[0] + r, p[1] + r, i);
+    }
+
+    // BFS queue of seed points [x, y, radius, netIdx]
+    const queue = [];
+    for (let i = 0; i < lyr.pads.length; i++) {
+      const p = lyr.pads[i];
+      if (p[6] > 0) queue.push([p[0], p[1], Math.max(p[3], p[4]) * 0.5 + 0.04, p[6]]);
+    }
+    for (let i = 0; i < lyr.lines.length; i++) {
+      const s = lyr.lines[i];
+      if (s[5] > 0) {
+        const r = s[4] * 0.5 + 0.04;
+        queue.push([s[0], s[1], r, s[5]]);
+        queue.push([s[2], s[3], r, s[5]]);
+      }
+    }
+    for (let i = 0; i < lyr.arcs.length; i++) {
+      const a = lyr.arcs[i];
+      if (a[8] > 0) {
+        const r = a[7] * 0.5 + 0.04;
+        queue.push([a[0], a[1], r, a[8]]);
+        queue.push([a[2], a[3], r, a[8]]);
+      }
+    }
+
+    let qHead = 0;
+    while (qHead < queue.length) {
+      const [qx, qy, qr, netIdx] = queue[qHead++];
+      const x0 = Math.floor((qx - qr) / CELL);
+      const x1 = Math.floor((qx + qr) / CELL);
+      const y0 = Math.floor((qy - qr) / CELL);
+      const y1 = Math.floor((qy + qr) / CELL);
+
+      for (let cx = x0; cx <= x1; cx++) {
+        for (let cy = y0; cy <= y1; cy++) {
+          const k = cellKey(cx, cy);
+          const lCands = lineGrid.get(k);
+          if (lCands) {
+            for (let j = 0; j < lCands.length; j++) {
+              const li = lCands[j];
+              const s = lyr.lines[li];
+              if (s[5] > 0) continue;
+              const tol = qr + s[4] * 0.5 + 0.03;
+              if (pointToSegDistSq(qx, qy, s[0], s[1], s[2], s[3]) <= tol * tol) {
+                s[5] = netIdx;
+                const sr = s[4] * 0.5 + 0.04;
+                queue.push([s[0], s[1], sr, netIdx]);
+                queue.push([s[2], s[3], sr, netIdx]);
+              }
+            }
+          }
+          const aCands = arcGrid.get(k);
+          if (aCands) {
+            for (let j = 0; j < aCands.length; j++) {
+              const ai = aCands[j];
+              const a = lyr.arcs[ai];
+              if (a[8] > 0) continue;
+              const tol = qr + a[7] * 0.5 + 0.04;
+              const d1 = (qx - a[0]) * (qx - a[0]) + (qy - a[1]) * (qy - a[1]);
+              const d2 = (qx - a[2]) * (qx - a[2]) + (qy - a[3]) * (qy - a[3]);
+              if (d1 <= tol * tol || d2 <= tol * tol) {
+                a[8] = netIdx;
+                const ar = a[7] * 0.5 + 0.04;
+                queue.push([a[0], a[1], ar, netIdx]);
+                queue.push([a[2], a[3], ar, netIdx]);
+              }
+            }
+          }
+          const pCands = padGrid.get(k);
+          if (pCands) {
+            for (let j = 0; j < pCands.length; j++) {
+              const pi = pCands[j];
+              const p = lyr.pads[pi];
+              if (p[6] > 0) continue;
+              const tol = qr + Math.max(p[3], p[4]) * 0.5 + 0.03;
+              const dSq = (qx - p[0]) * (qx - p[0]) + (qy - p[1]) * (qy - p[1]);
+              if (dSq <= tol * tol) {
+                p[6] = netIdx;
+                queue.push([p[0], p[1], Math.max(p[3], p[4]) * 0.5 + 0.04, netIdx]);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Assign unlabeled copper polygons (zones/pours) by checking labeled pads & trace endpoints inside them
+    if (lyr.polys.length) {
+      const labeledPts = [];
+      for (const p of lyr.pads) {
+        if (p[6] > 0) labeledPts.push([p[0], p[1], p[6]]);
+      }
+      for (const s of lyr.lines) {
+        if (s[5] > 0) labeledPts.push([(s[0] + s[2]) * 0.5, (s[1] + s[3]) * 0.5, s[5]]);
+      }
+      for (const poly of lyr.polys) {
+        if (poly.n > 0) continue;
+        const outer = poly.c.find((c) => c.i === 1 && c.pts && c.pts.length >= 3);
+        if (!outer) continue;
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        for (const [px, py] of outer.pts) {
+          if (px < minX) minX = px;
+          if (px > maxX) maxX = px;
+          if (py < minY) minY = py;
+          if (py > maxY) maxY = py;
+        }
+        const netVotes = new Map();
+        for (let k = 0; k < labeledPts.length; k++) {
+          const [lx, ly, nIdx] = labeledPts[k];
+          if (lx < minX || lx > maxX || ly < minY || ly > maxY) continue;
+          if (pointInPoly2D(lx, ly, outer.pts)) {
+            netVotes.set(nIdx, (netVotes.get(nIdx) || 0) + 1);
+          }
+        }
+        let bestNet = 0;
+        let bestCount = 0;
+        for (const [nIdx, cnt] of netVotes.entries()) {
+          if (cnt > bestCount) { bestCount = cnt; bestNet = nIdx; }
+        }
+        if (bestNet > 0) poly.n = bestNet;
+      }
+    }
+  }
+}
+
+function enrichGerberPcb(pcb, odbBom, pnpItems = [], ipc356Pads = [], edifPartsOut = null, edifNetPinsOut = null) {
+  if (!pcb) return;
+  const netToIdx = new Map();
+  if (!Array.isArray(pcb.nets) || !pcb.nets.length) pcb.nets = ['$NONE$'];
+  for (let i = 0; i < pcb.nets.length; i++) netToIdx.set(pcb.nets[i], i);
+  const getOrAddNet = (rawName) => {
+    const name = String(rawName || '').trim();
+    if (!name || name === '$NONE$') return 0;
+    const ex = netToIdx.get(name);
+    if (ex !== undefined) return ex;
+    const idx = pcb.nets.length;
+    pcb.nets.push(name);
+    netToIdx.set(name, idx);
+    return idx;
+  };
+
+  // Index PnP components for exact and 6-char truncated IPC-D-356 refdes resolution
+  const pnpByRef = new Map();
+  for (const item of pnpItems || []) {
+    if (item && item.refdes && !isUnsafeKey(item.refdes)) {
+      pnpByRef.set(item.refdes, item);
+    }
+  }
+
+  const resolveRefdes = (rawRef, px, py) => {
+    if (!rawRef) return '';
+    if (pnpByRef.has(rawRef)) return rawRef;
+    // IPC-D-356A truncates component refdes to 6 characters (e.g. "CAM/DI" -> "CAM/DISP0" / "CAM/DISP1")
+    if (rawRef.length === 6 && pnpItems && pnpItems.length) {
+      let bestRef = rawRef;
+      let bestDist = Infinity;
+      for (const item of pnpItems) {
+        if (item.refdes.startsWith(rawRef)) {
+          const d = Math.hypot(item.x - px, item.y - py);
+          if (d < bestDist) {
+            bestDist = d;
+            bestRef = item.refdes;
+          }
+        }
+      }
+      if (bestDist < Infinity) return bestRef;
+    }
+    return rawRef;
+  };
+
+  // Index existing components (e.g. from Gerber X2 TO.C/TO.P)
+  const compMap = new Map();
+  for (const c of pcb.components || []) {
+    compMap.set(c.refdes, c);
+  }
+
+  const ensureComp = (refdes, pnp = null) => {
+    let c = compMap.get(refdes);
+    if (!c) {
+      const side = pnp ? pnp.side : 'top';
+      const x = pnp ? pnp.x : 0;
+      const y = pnp ? pnp.y : 0;
+      const rot = pnp ? roundNum((-pnp.rot % 360 + 360) % 360, 2) : 0;
+      c = {
+        refdes,
+        side,
+        x,
+        y,
+        rot,
+        pkg: pnp ? pnp.pkg : '',
+        part: pnp ? pnp.val : '',
+        bbox: [roundNum(x - 0.5), roundNum(y - 0.5), roundNum(x + 0.5), roundNum(y + 0.5)],
+        poly: [
+          [roundNum(x - 0.5), roundNum(y - 0.5)],
+          [roundNum(x + 0.5), roundNum(y - 0.5)],
+          [roundNum(x + 0.5), roundNum(y + 0.5)],
+          [roundNum(x - 0.5), roundNum(y + 0.5)],
+        ],
+        pins: [],
+        nets: [],
+      };
+      pcb.components.push(c);
+      compMap.set(refdes, c);
+    } else if (pnp) {
+      if (!c.pkg && pnp.pkg) c.pkg = pnp.pkg;
+      if (!c.part && pnp.val) c.part = pnp.val;
+      if (pnp.side) c.side = pnp.side;
+      if (Number.isFinite(pnp.x) && Number.isFinite(pnp.y)) { c.x = pnp.x; c.y = pnp.y; }
+      if (Number.isFinite(pnp.rot)) c.rot = roundNum((-pnp.rot % 360 + 360) % 360, 2);
+    }
+    return c;
+  };
+
+  // Seed all PnP components & BOM metadata
+  for (const item of pnpItems || []) {
+    ensureComp(item.refdes, item);
+    if (odbBom && !isUnsafeKey(item.refdes)) {
+      const prev = Object.prototype.hasOwnProperty.call(odbBom, item.refdes) ? odbBom[item.refdes] : null;
+      odbBom[item.refdes] = {
+        mpn: prev?.mpn || item.val || '',
+        mfg: prev?.mfg || '',
+        value: prev?.value || item.val || '',
+        tolerance: prev?.tolerance || '',
+        voltage: prev?.voltage || '',
+        dielectric: prev?.dielectric || '',
+        package: prev?.package || item.pkg || '',
+        desc: prev?.desc || '',
+        status: prev?.status || 'POPULATED',
+        block: prev?.block || '',
+        library: prev?.library || '',
+        cell: prev?.cell || item.pkg || '',
+        dxdb_lib: prev?.dxdb_lib || '',
+        in_bom: prev?.in_bom || false,
+        in_odb: true,
+        pin_count: prev?.pin_count || 0,
+      };
+    }
+  }
+
+  // Apply IPC-D-356 pads: attach pins to components, map nets to Gerber copper & drill pads
+  if (ipc356Pads && ipc356Pads.length) {
+    const copperLayers = pcb.layers.filter((l) => l.group === 'copper');
+    const drillLayers = pcb.layers.filter((l) => l.group === 'drill');
+    const topLyr = copperLayers.find((l) => l.side === 'top') || copperLayers[0] || null;
+    const botLyr = copperLayers.find((l) => l.side === 'bot') || (copperLayers.length >= 2 ? copperLayers[copperLayers.length - 1] : null);
+    let maxAccess = 1;
+    for (const p of ipc356Pads) {
+      if (p.access > maxAccess) maxAccess = p.access;
+    }
+
+    // Build spatial hash for Gerber copper & drill pads for O(1) matching
+    const PCELL = 1.0;
+    const padGrids = new Map();
+    for (const lyr of [...copperLayers, ...drillLayers]) {
+      const g = new Map();
+      for (let i = 0; i < lyr.pads.length; i++) {
+        const p = lyr.pads[i];
+        const k = `${Math.floor(p[0] / PCELL)},${Math.floor(p[1] / PCELL)}`;
+        let arr = g.get(k);
+        if (!arr) { arr = []; g.set(k, arr); }
+        arr.push(i);
+      }
+      padGrids.set(lyr, g);
+    }
+
+    const assignPadNetOnLayers = (targetLayers, px, py, netIdx) => {
+      if (!netIdx) return;
+      const cx = Math.floor(px / PCELL);
+      const cy = Math.floor(py / PCELL);
+      for (const lyr of targetLayers) {
+        if (!lyr) continue;
+        const g = padGrids.get(lyr);
+        if (!g) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          for (let dy = -1; dy <= 1; dy++) {
+            const cands = g.get(`${cx + dx},${cy + dy}`);
+            if (!cands) continue;
+            for (let i = 0; i < cands.length; i++) {
+              const gp = lyr.pads[cands[i]];
+              if (gp[6] === 0 && Math.hypot(gp[0] - px, gp[1] - py) <= 0.12) {
+                gp[6] = netIdx;
+              }
+            }
+          }
+        }
+      }
+    };
+
+    const compBounds = new Map(); // refdes -> { minX, minY, maxX, maxY, pinMap }
+    for (const c of pcb.components) {
+      const pm = new Map();
+      for (const pin of c.pins || []) pm.set(String(pin.pin), pin);
+      compBounds.set(c.refdes, { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity, pinMap: pm });
+    }
+
+    // Also rebuild resolved netlist maps if requested (fixes 6-char truncated refdes like CAM/DI -> CAM/DISP0)
+    const rebuildNetlist = Boolean(edifPartsOut && edifNetPinsOut);
+    const resolvedParts = rebuildNetlist ? Object.create(null) : null;
+    const resolvedPinIdx = rebuildNetlist ? new Map() : null;
+    const resolvedNetConn = rebuildNetlist ? new Map() : null;
+
+    for (const ip of ipc356Pads) {
+      const netIdx = ip.net ? getOrAddNet(ip.net) : 0;
+
+      // Determine target copper layers from IPC-D-356 access code
+      let targetLayers;
+      if (ip.access === 0 || ip.rec === '317') {
+        targetLayers = [...copperLayers, ...drillLayers];
+      } else if (ip.access === 1) {
+        targetLayers = topLyr ? [topLyr] : copperLayers;
+      } else if (ip.access === maxAccess && maxAccess > 1 && botLyr) {
+        targetLayers = [botLyr];
+      } else {
+        targetLayers = copperLayers;
+      }
+      if (netIdx > 0) assignPadNetOnLayers(targetLayers, ip.x, ip.y, netIdx);
+
+      if (!ip.isVia && ip.refdes && ip.rec !== '367') {
+        const fullRef = resolveRefdes(ip.refdes, ip.x, ip.y);
+        if (!fullRef || isUnsafeKey(fullRef)) continue;
+        const pnp = pnpByRef.get(fullRef) || null;
+        const comp = ensureComp(fullRef, pnp);
+        if (!pnp && ip.access === maxAccess && maxAccess > 1) comp.side = 'bot';
+
+        let cb = compBounds.get(fullRef);
+        if (!cb) {
+          cb = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity, pinMap: new Map() };
+          compBounds.set(fullRef, cb);
+        }
+        const hw = Math.max(ip.w * 0.5, 0.25);
+        const hh = Math.max(ip.h * 0.5, 0.25);
+        cb.minX = Math.min(cb.minX, ip.x - hw);
+        cb.maxX = Math.max(cb.maxX, ip.x + hw);
+        cb.minY = Math.min(cb.minY, ip.y - hh);
+        cb.maxY = Math.max(cb.maxY, ip.y + hh);
+
+        if (ip.pin) {
+          const exPin = cb.pinMap.get(ip.pin);
+          if (!exPin) {
+            const pObj = { pin: ip.pin, x: ip.x, y: ip.y, net: ip.net || '' };
+            cb.pinMap.set(ip.pin, pObj);
+            comp.pins.push(pObj);
+          } else if (!exPin.net && ip.net) {
+            exPin.net = ip.net;
+          }
+        }
+        if (ip.net && !comp.nets.includes(ip.net)) comp.nets.push(ip.net);
+        if (rebuildNetlist) {
+          addNetlistPin(resolvedParts, resolvedPinIdx, resolvedNetConn, fullRef, ip.pin, ip.net, '');
+          if (pnp && resolvedParts[fullRef]) {
+            if (pnp.val && !resolvedParts[fullRef].value) resolvedParts[fullRef].value = pnp.val;
+            if (pnp.pkg && !resolvedParts[fullRef].package) resolvedParts[fullRef].package = pnp.pkg;
+          }
+        }
+      }
+    }
+
+    // Update component bounding boxes & polygons from their pins (and center if no PnP)
+    for (const c of pcb.components) {
+      const cb = compBounds.get(c.refdes);
+      if (cb && Number.isFinite(cb.minX)) {
+        const pad = 0.2;
+        const x0 = roundNum(cb.minX - pad);
+        const y0 = roundNum(cb.minY - pad);
+        const x1 = roundNum(cb.maxX + pad);
+        const y1 = roundNum(cb.maxY + pad);
+        c.bbox = [x0, y0, x1, y1];
+        c.poly = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+        if (!pnpByRef.has(c.refdes)) {
+          c.x = roundNum((x0 + x1) * 0.5);
+          c.y = roundNum((y0 + y1) * 0.5);
+        }
+      }
+      if (odbBom && !isUnsafeKey(c.refdes)) {
+        if (!Object.prototype.hasOwnProperty.call(odbBom, c.refdes)) {
+          odbBom[c.refdes] = {
+            mpn: c.part || '', mfg: '', value: c.part || '', tolerance: '', voltage: '', dielectric: '',
+            package: c.pkg || '', desc: '', status: 'POPULATED', block: '', library: '', cell: c.pkg || '',
+            dxdb_lib: '', in_bom: false, in_odb: true, pin_count: c.pins.length,
+          };
+        } else {
+          odbBom[c.refdes].pin_count = c.pins.length || odbBom[c.refdes].pin_count;
+        }
+      }
+    }
+
+    if (rebuildNetlist) {
+      const fin = finalizeNetlistMaps(resolvedParts, resolvedNetConn, 'ipcd356');
+      for (const k of Object.keys(edifPartsOut)) delete edifPartsOut[k];
+      Object.assign(edifPartsOut, fin.edifParts);
+      for (const k of Object.keys(edifNetPinsOut)) delete edifNetPinsOut[k];
+      Object.assign(edifNetPinsOut, fin.edifNetPins);
+    }
+
+    // Propagate pad/via nets across connected Gerber copper traces, arcs, and polygon pours!
+    propagateCopperLayerNets(copperLayers);
+  }
+}
+
+async function parseGerberFile(file) {
+  const rawItems = []; // { name, text }
+  const pnpItems = [];
+  const ipc356Pads = [];
+  const lowName = String(file.name || '').toLowerCase();
+
+  const classifyEntry = (name, txt) => {
+    if (looksLikeIpcD356(txt, name)) {
+      const parsed = parseIpcD356Text(txt);
+      if (parsed.ipc356Pads && parsed.ipc356Pads.length) ipc356Pads.push(...parsed.ipc356Pads);
+    } else if (looksLikePnp(txt, name)) {
+      pnpItems.push(...parsePnpText(txt));
+    } else if (looksLikeExcellon(txt, name) || looksLikeGerber(txt, name)) {
+      rawItems.push({ name, text: txt });
+    }
+  };
+
+  if (file.isGerberSet && Array.isArray(file.files)) {
+    for (const f of file.files) {
+      const txt = typeof f.text === 'function' ? await f.text() : new TextDecoder('latin1').decode(await f.arrayBuffer());
+      classifyEntry(f.name, txt);
+    }
+  } else if (lowName.endsWith('.zip')) {
+    const buf = await file.arrayBuffer();
+    const z = await parseZip(buf);
+    for (const k of z.names) {
+      if (k.includes('__MACOSX') || k.endsWith('/')) continue;
+      const base = k.split('/').pop();
+      if (!base || base.startsWith('.')) continue;
+      const bytes = await z.readBytes(k);
+      if (!bytes) continue;
+      const txt = new TextDecoder('latin1').decode(bytes);
+      classifyEntry(base, txt);
+    }
+  } else {
+    const txt = typeof file.text === 'function' ? await file.text() : new TextDecoder('latin1').decode(await file.arrayBuffer());
+    classifyEntry(file.name, txt);
+  }
+
+  if (!rawItems.length) {
+    throw new Error(`No Gerber or Excellon drill files found in "${file.name}".`);
+  }
+
+  const netReg = createNetRegistry();
+  const x2CompMap = new Map();
+  const parsedLayers = [];
+  const profileSegments = [];
+
+  for (const item of rawItems) {
+    const isDrill = looksLikeExcellon(item.text, item.name);
+    const geom = isDrill ? parseExcellonDrill(item.text) : parseSingleGerber(item.text, netReg, x2CompMap);
+    const cls = classifyGerberLayer(item.name, geom.tfFunc);
+    if (cls.isProfile && geom.profileRaw && geom.profileRaw.length) {
+      profileSegments.push(...geom.profileRaw);
+    }
+    if (!geom.pads.length && !geom.lines.length && !geom.arcs.length && !geom.polys.length) continue;
+    const cleanName = item.name.replace(/\.[^.]+$/, '');
+    parsedLayers.push({ name: cleanName, cls, geom });
+  }
+
+  parsedLayers.sort((a, b) => a.cls.order - b.cls.order || a.name.localeCompare(b.name));
+
+  const copperList = parsedLayers.filter((p) => p.cls.group === 'copper');
+  const topCopperName = copperList.find((p) => p.cls.side === 'top')?.name || copperList[0]?.name || '';
+  const botCopperName = copperList.find((p) => p.cls.side === 'bot')?.name || (copperList.length >= 2 ? copperList[copperList.length - 1].name : '');
+
+  const layersOut = [];
+  let copperIdx = 0;
+  let drillIdx = 0;
+  let docColorIdx = 0;
+
+  for (const item of parsedLayers) {
+    const { cls, geom } = item;
+    let color, label;
+    if (cls.group === 'copper') {
+      color = COPPER_COLORS[copperIdx % COPPER_COLORS.length];
+      copperIdx++;
+      label = `${item.name} (Copper L${copperIdx})`;
+    } else if (cls.group === 'drill') {
+      color = DRILL_COLORS[drillIdx % DRILL_COLORS.length];
+      drillIdx++;
+      label = `${item.name} (Drill)`;
+    } else {
+      const low = item.name.toLowerCase();
+      if (cls.group === 'silk_screen') color = cls.side === 'bot' ? (MISC_LAYER_COLORS.silk_bottom || '#94a3b8') : (MISC_LAYER_COLORS.silk_top || '#e2e8f0');
+      else if (cls.group === 'solder_mask') color = cls.side === 'bot' ? '#15803d' : '#22c55e';
+      else if (cls.group === 'solder_paste') color = '#a855f7';
+      else if (Object.prototype.hasOwnProperty.call(MISC_LAYER_COLORS, low)) color = MISC_LAYER_COLORS[low];
+      else {
+        color = DOC_LAYER_PALETTE[docColorIdx % DOC_LAYER_PALETTE.length];
+        docColorIdx++;
+      }
+      const pretty = cls.type.replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
+      label = `${item.name} (${pretty})`;
+    }
+    layersOut.push({
+      name: item.name,
+      label,
+      type: cls.type,
+      group: cls.group,
+      side: cls.side,
+      color,
+      start_layer: '',
+      end_layer: '',
+      pads: geom.pads,
+      lines: geom.lines,
+      arcs: geom.arcs,
+      polys: geom.polys,
+    });
+  }
+
+  // Convert optional Gerber X2 TO.C/TO.P components if present
+  const components = [];
+  const odbBom = Object.create(null);
+  for (const c of x2CompMap.values()) {
+    const cx = roundNum((c.minX + c.maxX) * 0.5);
+    const cy = roundNum((c.minY + c.maxY) * 0.5);
+    const poly = [
+      [roundNum(c.minX), roundNum(c.minY)],
+      [roundNum(c.maxX), roundNum(c.minY)],
+      [roundNum(c.maxX), roundNum(c.maxY)],
+      [roundNum(c.minX), roundNum(c.maxY)],
+    ];
+    components.push({
+      refdes: c.refdes,
+      side: 'top',
+      x: cx,
+      y: cy,
+      rot: 0,
+      pkg: '',
+      part: '',
+      bbox: [roundNum(c.minX), roundNum(c.minY), roundNum(c.maxX), roundNum(c.maxY)],
+      poly,
+      pins: Array.from(c.pins.values()),
+      nets: Array.from(c.nets),
+    });
+  }
+
+  const profileContours = chainProfileSegments(profileSegments, 0.08);
+  const bbox = computePcbBbox(profileContours, layersOut);
+  const boardStep = String(file.name || 'gerber').replace(/\.[^.]+$/, '');
+
+  const pcb = {
+    source: file.name,
+    step: boardStep,
+    bbox,
+    top_copper: topCopperName,
+    bot_copper: botCopperName,
+    profile: profileContours,
+    nets: netReg.netNames,
+    layers: layersOut,
+    components,
+  };
+
+  // Enrich with bundled Pick & Place and/or IPC-D-356 (works alongside or without Gerber X2 TO.* attributes)
+  if (pnpItems.length || ipc356Pads.length) {
+    enrichGerberPcb(pcb, odbBom, pnpItems, ipc356Pads);
+  }
+
+  return { pcb, odbBom, _isGerber: true, _pnpItems: pnpItems };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 3f. Unified Fabrication Output Dispatcher (ODB++, GenCAD, IPC-2581, Gerber)
+// ─────────────────────────────────────────────────────────────────────────────
+
+async function detectFabricationFormat(file) {
+  if (!file) return null;
+  if (file.isGerberSet) return 'gerber';
+  const low = String(file.name || '').toLowerCase();
+  if (/\.(tgz|tar\.gz|tar|odb)$/.test(low)) return 'odb';
+  if (isGencadFileName(low)) return 'gencad';
+  if (isIpc2581FileName(low)) {
+    if (await isIpc2581File(file)) return 'ipc2581';
+    return null;
+  }
+  if (isGerberFileName(low)) return 'gerber';
+  if (low.endsWith('.zip')) {
+    if (await isOdbZipFile(file)) return 'odb';
+    if (await isGerberZipFile(file)) return 'gerber';
+    // Check if zip contains an IPC-2581 XML
+    try {
+      const z = await parseZip(await file.arrayBuffer());
+      for (const k of z.names) {
+        if (/\.(xml|cvg)$/i.test(k) && !k.includes('__MACOSX')) {
+          const bytes = await z.readBytes(k);
+          const head = bytes ? new TextDecoder('utf-8').decode(bytes.subarray(0, 1024)) : '';
+          if (/<IPC-2581\b/i.test(head)) return 'ipc2581';
+        }
+      }
+    } catch (_) { /* ignore */ }
+    return null;
+  }
+  // Sniff unknown extensions
+  if (await isIpc2581File(file)) return 'ipc2581';
+  if (await isGencadFile(file)) return 'gencad';
+  return null;
+}
+
+async function parseFabricationFile(file) {
+  const fmt = await detectFabricationFormat(file);
+  if (fmt === 'gencad') return await parseGencadFile(file);
+  if (fmt === 'ipc2581') return await parseIpc2581File(file);
+  if (fmt === 'gerber') return await parseGerberFile(file);
+  return await parseOdbFile(file);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 4. EDIF 2.0.0 Parser (JS port of scripts/toolkit/edif_parser.py)
+// ─────────────────────────────────────────────────────────────────────────────
+
+function decodeEdifString(val) {
+  return val.replace(/%(\d+)%/g, (_, code) => String.fromCharCode(parseInt(code, 10)));
+}
+
+function parseSexpr(text) {
+  const stack = [[]];
+  let i = 0;
+  const n = text.length;
+  while (i < n) {
+    const ch = text[i];
+    if (ch <= ' ') {
+      i++;
+    } else if (ch === '(') {
+      if (stack.length >= MAX_SEXPR_DEPTH) {
+        throw new Error('EDIF nesting depth exceeds limit');
+      }
+      const node = [];
+      stack[stack.length - 1].push(node);
+      stack.push(node);
+      i++;
+    } else if (ch === ')') {
+      if (stack.length === 1) throw new Error('Unmatched closing parenthesis in EDIF');
+      stack.pop();
+      i++;
+    } else if (ch === '"') {
+      let j = i + 1;
+      while (j < n && text[j] !== '"') j++;
+      stack[stack.length - 1].push(decodeEdifString(text.slice(i + 1, j)));
+      i = j + 1;
+    } else {
+      let j = i;
+      while (j < n && text[j] > ' ' && text[j] !== '(' && text[j] !== ')' && text[j] !== '"') j++;
+      stack[stack.length - 1].push(text.slice(i, j));
+      i = j;
+    }
+  }
+  if (stack.length !== 1 || stack[0].length !== 1) {
+    throw new Error('Malformed EDIF top-level structure');
+  }
+  return stack[0][0];
+}
+
+function resolveEdifName(node) {
+  if (Array.isArray(node) && node.length >= 3 && node[0] === 'rename') {
+    return [String(node[2]), String(node[1])];
+  }
+  const id = String(node ?? '');
+  return [id, id];
+}
+
+function parseEdifProperty(propNode) {
+  const [name] = resolveEdifName(propNode[1]);
+  const valNode = propNode[2];
+  if (Array.isArray(valNode) && valNode.length >= 2) {
+    const kind = valNode[0];
+    const raw = valNode[1];
+    if (kind === 'string') return [name, String(raw)];
+    if (kind === 'integer') return [name, parseInt(raw, 10)];
+    if (kind === 'boolean') {
+      if (Array.isArray(raw) && raw.length) return [name, raw[0] === 'true'];
+      return [name, String(raw).toLowerCase() === 'true'];
+    }
+    return [name, raw];
+  }
+  return [name, valNode];
+}
+
+async function parseEdifText(text, fileName = 'netlist.edn') {
+  const tree = parseSexpr(text);
+  if (!Array.isArray(tree) || tree[0] !== 'edif') {
+    throw new Error(`Invalid EDIF netlist: ${fileName}`);
+  }
+
+  const libPorts = new Map();
+  const libCellNames = new Map();
+  const libraries = new Map();
+  let designCellRef = null;
+
+  for (let idx = 2; idx < tree.length; idx++) {
+    const item = tree[idx];
+    if (!Array.isArray(item) || !item.length) continue;
+    if (item[0] === 'library') {
+      const [, libId] = resolveEdifName(item[1]);
+      libraries.set(libId, item);
+      for (let j = 2; j < item.length; j++) {
+        const sub = item[j];
+        if (!Array.isArray(sub) || sub[0] !== 'cell') continue;
+        const [cellName, cellId] = resolveEdifName(sub[1]);
+        libCellNames.set(`${libId}|${cellId}`, cellName);
+        for (let k = 2; k < sub.length; k++) {
+          const v = sub[k];
+          if (!Array.isArray(v) || v[0] !== 'view') continue;
+          const [, viewId] = resolveEdifName(v[1]);
+          const portsMap = new Map();
+          for (let m = 2; m < v.length; m++) {
+            const vsub = v[m];
+            if (Array.isArray(vsub) && vsub[0] === 'interface') {
+              for (let p = 1; p < vsub.length; p++) {
+                const isub = vsub[p];
+                if (Array.isArray(isub) && isub[0] === 'port') {
+                  const [portName] = resolveEdifName(isub[1]);
+                  const pinfo = {};
+                  for (let q = 2; q < isub.length; q++) {
+                    const psub = isub[q];
+                    if (Array.isArray(psub) && psub.length >= 2) {
+                      if (psub[0] === 'designator') pinfo.pin = String(psub[1]);
+                      else if (psub[0] === 'direction') pinfo.direction = String(psub[1]);
+                    }
+                  }
+                  portsMap.set(portName, pinfo);
+                }
+              }
+            }
+          }
+          libPorts.set(`${libId}|${cellId}|${viewId}`, portsMap);
+        }
+      }
+    } else if (item[0] === 'design') {
+      for (let j = 2; j < item.length; j++) {
+        const sub = item[j];
+        if (Array.isArray(sub) && sub[0] === 'cellRef') {
+          const [, cellId] = resolveEdifName(sub[1]);
+          let libId = '';
+          for (let k = 2; k < sub.length; k++) {
+            const csub = sub[k];
+            if (Array.isArray(csub) && csub[0] === 'libraryRef') {
+              [, libId] = resolveEdifName(csub[1]);
+            }
+          }
+          designCellRef = [libId, cellId];
+        }
+      }
+    }
+  }
+
+  if (!designCellRef) throw new Error('No (design ...) block found in EDIF');
+  const [designLibId, designCellId] = designCellRef;
+  const designLib = libraries.get(designLibId);
+  let contentsNode = null;
+  const viewMaps = [];
+  if (designLib) {
+    for (let j = 2; j < designLib.length; j++) {
+      const sub = designLib[j];
+      if (Array.isArray(sub) && sub[0] === 'cell') {
+        const [, cid] = resolveEdifName(sub[1]);
+        if (cid === designCellId) {
+          for (let k = 2; k < sub.length; k++) {
+            const v = sub[k];
+            if (!Array.isArray(v)) continue;
+            if (v[0] === 'viewMap') {
+              viewMaps.push(v);
+            } else if (v[0] === 'view') {
+              for (let m = 2; m < v.length; m++) {
+                const vsub = v[m];
+                if (Array.isArray(vsub) && vsub[0] === 'contents') {
+                  contentsNode = vsub;
+                } else if (Array.isArray(vsub) && vsub[0] === 'viewMap') {
+                  viewMaps.push(vsub);
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  if (!contentsNode) throw new Error('No (contents ...) block found in EDIF');
+
+  const partsByEdifId = new Map();
+  const partsList = [];
+  const rawNets = [];
+
+  for (let idx = 1; idx < contentsNode.length; idx++) {
+    const node = contentsNode[idx];
+    if (!Array.isArray(node) || !node.length) continue;
+    if (node[0] === 'instance') {
+      const [instName, instEdifId] = resolveEdifName(node[1]);
+      let designator = '', libName = '', libId = '', cellName = '', cellId = '', viewName = '', viewId = '';
+      const properties = Object.create(null);
+      const pinMap = new Map();
+
+      for (let j = 2; j < node.length; j++) {
+        const sub = node[j];
+        if (!Array.isArray(sub) || !sub.length) continue;
+        const tag = sub[0];
+        if (tag === 'viewRef') {
+          [viewName, viewId] = resolveEdifName(sub[1]);
+          for (let k = 2; k < sub.length; k++) {
+            const vsub = sub[k];
+            if (Array.isArray(vsub) && vsub[0] === 'cellRef') {
+              [cellName, cellId] = resolveEdifName(vsub[1]);
+              for (let m = 2; m < vsub.length; m++) {
+                const csub = vsub[m];
+                if (Array.isArray(csub) && csub[0] === 'libraryRef') {
+                  [libName, libId] = resolveEdifName(csub[1]);
+                }
+              }
+              const mappedCell = libCellNames.get(`${libId}|${cellId}`);
+              if (mappedCell) cellName = mappedCell;
+            }
+          }
+        } else if (tag === 'designator') {
+          designator = String(sub[1] ?? '');
+        } else if (tag === 'property') {
+          const [pname, pval] = parseEdifProperty(sub);
+          if (!isUnsafeKey(pname)) properties[pname] = pval;
+        } else if (tag === 'portInstance') {
+          const [portName] = resolveEdifName(sub[1]);
+          let pinNum = '';
+          for (let k = 2; k < sub.length; k++) {
+            const psub = sub[k];
+            if (Array.isArray(psub) && psub[0] === 'designator') pinNum = String(psub[1] ?? '');
+          }
+          pinMap.set(portName, { port: portName, pin: pinNum, net: '' });
+        }
+      }
+
+      const cellPortMeta = libPorts.get(`${libId}|${cellId}|${viewId}`);
+      if (cellPortMeta) {
+        for (const [portName, meta] of cellPortMeta.entries()) {
+          if (!pinMap.has(portName)) {
+            pinMap.set(portName, { port: portName, pin: meta.pin || '', net: '' });
+          } else if (!pinMap.get(portName).pin && meta.pin) {
+            pinMap.get(portName).pin = meta.pin;
+          }
+        }
+      }
+
+      const partEntry = {
+        id: instName,
+        edif_id: instEdifId,
+        designator,
+        library: libName,
+        cell: cellName,
+        view: viewName,
+        properties,
+        pins: Array.from(pinMap.values()),
+        _pinIndex: pinMap,
+      };
+      partsByEdifId.set(instEdifId, partEntry);
+      partsList.push(partEntry);
+    } else if (node[0] === 'net') {
+      rawNets.push(node);
+    }
+  }
+
+  // Apply viewMap instanceBackAnnotate (e.g. Siemens Xpedition back-annotated designators)
+  for (const vmNode of viewMaps) {
+    for (let i = 1; i < vmNode.length; i++) {
+      const ba = vmNode[i];
+      if (!Array.isArray(ba) || ba[0] !== 'instanceBackAnnotate') continue;
+      let instId = '';
+      let newDes = '';
+      const baProps = [];
+      for (let j = 1; j < ba.length; j++) {
+        const s = ba[j];
+        if (!Array.isArray(s) || !s.length) continue;
+        if (s[0] === 'instanceRef') {
+          [, instId] = resolveEdifName(s[1]);
+        } else if (s[0] === 'designator') {
+          newDes = String(s[1] ?? '');
+        } else if (s[0] === 'property') {
+          baProps.push(parseEdifProperty(s));
+        }
+      }
+      const target = instId ? partsByEdifId.get(instId) : null;
+      if (target) {
+        if (newDes) target.designator = newDes;
+        for (const [pname, pval] of baProps) {
+          if (!isUnsafeKey(pname) && target.properties[pname] === undefined) {
+            target.properties[pname] = pval;
+          }
+        }
+      }
+    }
+  }
+
+  const edifNetPins = Object.create(null);
+  for (const node of rawNets) {
+    const [netName] = resolveEdifName(node[1]);
+    if (!netName || isUnsafeKey(netName)) continue;
+    const connSet = new Set();
+    for (let j = 2; j < node.length; j++) {
+      const sub = node[j];
+      if (!Array.isArray(sub) || sub[0] !== 'joined') continue;
+      for (let k = 1; k < sub.length; k++) {
+        const pref = sub[k];
+        if (!Array.isArray(pref) || pref[0] !== 'portRef') continue;
+        const [portName] = resolveEdifName(pref[1]);
+        let instEdifId = '';
+        for (let m = 2; m < pref.length; m++) {
+          const psub = pref[m];
+          if (Array.isArray(psub) && psub[0] === 'instanceRef') {
+            [, instEdifId] = resolveEdifName(psub[1]);
+          }
+        }
+        const part = partsByEdifId.get(instEdifId);
+        if (part) {
+          const pinEntry = part._pinIndex.get(portName);
+          const pinNum = pinEntry ? pinEntry.pin : '';
+          if (pinEntry) pinEntry.net = netName;
+          if (part.designator && !part.designator.includes('?')) {
+            connSet.add(pinNum ? `${part.designator}.${pinNum}` : part.designator);
+          }
+        }
+      }
+    }
+    if (connSet.size) {
+      edifNetPins[netName] = Array.from(connSet).sort();
+    }
+  }
+
+  const edifParts = Object.create(null);
+  for (const p of partsList) {
+    const ref = p.designator;
+    if (!ref || ref.includes('?') || isUnsafeKey(ref)) continue;
+    const props = p.properties || {};
+    const dxdb = props.DXDB_LIBNAME || '';
+    const kwParts = [dxdb, props['Part Category'] || '', props['Cap Case Size'] || '', props.Capacitance || ''];
+    const newPins = p.pins.map((pn) => ({
+      pin: String(pn.pin || ''),
+      port: String(pn.port || ''),
+      net: String(pn.net || ''),
+    }));
+    const mpn = String(
+      props['Generic Part Number'] || props.MPN || props['Part Number'] || props.PARTNUMBER || props.PARTNO || ''
+    ).trim();
+    const value = String(
+      props.Value || props.Resistance || props.Capacitance || props['Nom Inductance'] || props['Nom Freq'] || ''
+    ).trim();
+    const tolerance = String(props.Tolerance || props['Pos Tolerance'] || '').trim();
+    const voltage = String(props['Max Voltage'] || props['Max. Supply Voltage (V)'] || '').trim();
+    const pkgName = String(props['Cell Name'] || props.PKG_TYPE || '').trim();
+    const desc = String(props['Engineering Description'] || '').trim();
+    if (!Object.prototype.hasOwnProperty.call(edifParts, ref)) {
+      edifParts[ref] = {
+        view: p.view || '',
+        library: p.library || '',
+        cell: p.cell || '',
+        dxdb_lib: dxdb,
+        mpn,
+        value,
+        tolerance,
+        voltage,
+        package: pkgName,
+        desc,
+        keywords: kwParts.filter(Boolean).join(', '),
+        edif_pins: newPins,
+      };
+    } else {
+      // Merge multi-part schematic symbols (e.g. U7 1/3..3/3, Q1 A/B)
+      const existing = edifParts[ref];
+      const byKey = new Map();
+      for (const ep of existing.edif_pins) byKey.set(ep.pin || ep.port, ep);
+      for (const np of newPins) {
+        const k = np.pin || np.port;
+        if (!k) continue;
+        if (!byKey.has(k)) {
+          byKey.set(k, np);
+          existing.edif_pins.push(np);
+        } else {
+          const cur = byKey.get(k);
+          if (!cur.net && np.net) cur.net = np.net;
+          if (!cur.port && np.port) cur.port = np.port;
+        }
+      }
+    }
+  }
+
+  return { edifParts, edifNetPins, format: 'edif' };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 4b. Multi-Format Netlist Parsers (KiCad, OrcadPCB2, Allegro, CadStar, PADS)
+// ─────────────────────────────────────────────────────────────────────────────
+
+function createEmptyNetlistPart() {
+  return {
+    view: '',
+    library: '',
+    cell: '',
+    dxdb_lib: '',
+    mpn: '',
+    value: '',
+    tolerance: '',
+    voltage: '',
+    package: '',
+    desc: '',
+    keywords: '',
+    edif_pins: [],
+  };
+}
+
+function splitFootprintLib(fp) {
+  const raw = String(fp || '').trim();
+  if (!raw) return { library: '', pkg: '', cell: '' };
+  const colonIdx = raw.indexOf(':');
+  if (colonIdx > 0) {
+    return {
+      library: raw.slice(0, colonIdx).trim(),
+      pkg: raw.slice(colonIdx + 1).trim(),
+      cell: '',
+    };
+  }
+  const atIdx = raw.indexOf('@');
+  if (atIdx > 0) {
+    return {
+      library: '',
+      cell: raw.slice(0, atIdx).trim(),
+      pkg: raw.slice(atIdx + 1).trim(),
+    };
+  }
+  return { library: '', pkg: raw, cell: '' };
+}
+
+function addNetlistPin(partsMap, pinIndexMap, netConnMap, ref, pin, net, port = '') {
+  const r = String(ref || '').trim();
+  const p = String(pin || '').trim();
+  const n = String(net || '').trim();
+  if (!r || r.includes('?') || isUnsafeKey(r)) return;
+  if (!Object.prototype.hasOwnProperty.call(partsMap, r)) {
+    partsMap[r] = createEmptyNetlistPart();
+  }
+  let pIdx = pinIndexMap.get(r);
+  if (!pIdx) {
+    pIdx = new Map();
+    pinIndexMap.set(r, pIdx);
+  }
+  const cleanNet = n && n !== '?' && n !== '$NONE$' && !isUnsafeKey(n) ? n : '';
+  const pinKey = p || port;
+  if (pinKey) {
+    const existing = pIdx.get(pinKey);
+    if (!existing) {
+      const entry = { pin: p, port: String(port || '').trim(), net: cleanNet };
+      pIdx.set(pinKey, entry);
+      partsMap[r].edif_pins.push(entry);
+    } else {
+      if (cleanNet && !existing.net) existing.net = cleanNet;
+      if (port && !existing.port) existing.port = String(port).trim();
+    }
+  }
+  if (cleanNet) {
+    let connSet = netConnMap.get(cleanNet);
+    if (!connSet) {
+      connSet = new Set();
+      netConnMap.set(cleanNet, connSet);
+    }
+    connSet.add(p ? `${r}.${p}` : r);
+  }
+}
+
+function finalizeNetlistMaps(partsMap, netConnMap, format) {
+  const edifNetPins = Object.create(null);
+  for (const [netName, connSet] of netConnMap.entries()) {
+    if (!netName || isUnsafeKey(netName) || !connSet.size) continue;
+    edifNetPins[netName] = Array.from(connSet).sort();
+  }
+  return { edifParts: partsMap, edifNetPins, format };
+}
+
+function unquoteToken(s) {
+  const t = String(s || '').trim();
+  if (t.length >= 2) {
+    const first = t[0];
+    const last = t[t.length - 1];
+    if ((first === '"' && last === '"') || (first === "'" && last === "'")) {
+      return t.slice(1, -1);
+    }
+  }
+  return t;
+}
+
+function tokenizeQuotedLine(line) {
+  const tokens = [];
+  let i = 0;
+  const n = line.length;
+  while (i < n) {
+    while (i < n && line[i] <= ' ') i++;
+    if (i >= n) break;
+    if (line[i] === '"' || line[i] === "'") {
+      const q = line[i];
+      let j = i + 1;
+      let val = '';
+      while (j < n && line[j] !== q) {
+        if (line[j] === '\\' && j + 1 < n) {
+          val += line[j + 1];
+          j += 2;
+        } else {
+          val += line[j++];
+        }
+      }
+      tokens.push(val);
+      i = j < n ? j + 1 : n;
+    } else {
+      let j = i;
+      while (j < n && line[j] > ' ') j++;
+      tokens.push(line.slice(i, j));
+      i = j;
+    }
+  }
+  return tokens;
+}
+
+function detectNetlistFormat(rawText) {
+  const text = String(rawText || '').replace(/^\uFEFF/, '');
+  const trimmed = text.trimStart();
+  if (!trimmed) return null;
+  if (/^\(\s*edif\b/i.test(trimmed)) return 'edif';
+  if (/^\(\s*export\b/i.test(trimmed)) return 'kicad';
+  if (/^\*PADS-PCB\*/im.test(trimmed) || (/^\*PART\*/im.test(trimmed) && /^\*NET\*/im.test(trimmed))) {
+    return 'pads';
+  }
+  if (/^\.HEA\b/m.test(trimmed) || (/^\.ADD_COM\b/m.test(trimmed) && /^\.ADD_TER\b/m.test(trimmed))) {
+    return 'cadstar';
+  }
+  if (/^\$PACKAGES\b/m.test(trimmed) || /^\$NETS\b/m.test(trimmed)) {
+    return 'allegro';
+  }
+  if (/^P\s+VER\s+IPC-D-356/im.test(trimmed) || (/^P\s+UNITS\s+CUST/im.test(trimmed) && /^(?:317|327)/m.test(trimmed))) {
+    return 'ipcd356';
+  }
+  if (/^\(\s*(?:\{[^}]*\}\s*)?\(/s.test(trimmed)) {
+    return 'orcadpcb2';
+  }
+  return null;
+}
+
+function parseKicadSexprTree(text) {
+  const stack = [[]];
+  let i = 0;
+  const n = text.length;
+  while (i < n) {
+    const ch = text[i];
+    if (ch <= ' ') {
+      i++;
+    } else if (ch === '(') {
+      if (stack.length >= MAX_SEXPR_DEPTH) {
+        throw new Error('KiCad netlist nesting depth exceeds limit');
+      }
+      const node = [];
+      stack[stack.length - 1].push(node);
+      stack.push(node);
+      i++;
+    } else if (ch === ')') {
+      if (stack.length === 1) throw new Error('Unmatched closing parenthesis in KiCad netlist');
+      stack.pop();
+      i++;
+    } else if (ch === '"') {
+      let j = i + 1;
+      let val = '';
+      while (j < n && text[j] !== '"') {
+        if (text[j] === '\\' && j + 1 < n) {
+          val += text[j + 1];
+          j += 2;
+        } else {
+          val += text[j++];
+        }
+      }
+      stack[stack.length - 1].push(val);
+      i = j < n ? j + 1 : n;
+    } else {
+      let j = i;
+      while (j < n && text[j] > ' ' && text[j] !== '(' && text[j] !== ')' && text[j] !== '"') j++;
+      stack[stack.length - 1].push(text.slice(i, j));
+      i = j;
+    }
+  }
+  if (stack.length !== 1 || !stack[0].length) {
+    throw new Error('Malformed KiCad S-expression netlist');
+  }
+  return stack[0][0];
+}
+
+function parseKicadSexprNetlist(text) {
+  const tree = parseKicadSexprTree(text.replace(/^\uFEFF/, ''));
+  if (!Array.isArray(tree) || String(tree[0]).toLowerCase() !== 'export') {
+    throw new Error('Invalid KiCad netlist: expected (export ...) root');
+  }
+
+  const partsMap = Object.create(null);
+  const pinIndexMap = new Map();
+  const netConnMap = new Map();
+
+  const findChild = (node, tag) => {
+    for (let i = 1; i < node.length; i++) {
+      if (Array.isArray(node[i]) && node[i][0] === tag) return node[i];
+    }
+    return null;
+  };
+  const findChildren = (node, tag) => {
+    const res = [];
+    for (let i = 1; i < node.length; i++) {
+      if (Array.isArray(node[i]) && node[i][0] === tag) res.push(node[i]);
+    }
+    return res;
+  };
+  const childStr = (node, tag) => {
+    const c = findChild(node, tag);
+    return c && c.length >= 2 && typeof c[1] === 'string' ? c[1].trim() : '';
+  };
+
+  const compsNode = findChild(tree, 'components');
+  if (compsNode) {
+    for (const comp of findChildren(compsNode, 'comp')) {
+      const ref = childStr(comp, 'ref');
+      if (!ref || ref.includes('?') || isUnsafeKey(ref)) continue;
+      const entry = Object.prototype.hasOwnProperty.call(partsMap, ref)
+        ? partsMap[ref]
+        : (partsMap[ref] = createEmptyNetlistPart());
+
+      const val = childStr(comp, 'value');
+      if (val && !entry.value) entry.value = val;
+
+      const fp = childStr(comp, 'footprint');
+      if (fp) {
+        const { library, pkg, cell } = splitFootprintLib(fp);
+        if (library && !entry.library) entry.library = library;
+        if (pkg && !entry.package) entry.package = pkg;
+        if (cell && !entry.cell) entry.cell = cell;
+      }
+
+      const desc = childStr(comp, 'description');
+      if (desc && !entry.desc) entry.desc = desc;
+
+      const libsrc = findChild(comp, 'libsource');
+      if (libsrc) {
+        const llib = childStr(libsrc, 'lib');
+        const lpart = childStr(libsrc, 'part');
+        const ldesc = childStr(libsrc, 'description');
+        if (llib && !entry.library) entry.library = llib;
+        if (lpart && !entry.cell) entry.cell = lpart;
+        if (ldesc && !entry.desc) entry.desc = ldesc;
+      }
+
+      const applyProp = (pname, pval) => {
+        const k = String(pname || '').trim().toLowerCase();
+        const v = String(pval || '').trim();
+        if (!k || !v || v === '~') return;
+        if ((k === 'mpn' || k === 'part number' || k === 'part_number' || k === 'partnumber' || k === 'partno' || k === 'mfr part #' || k === 'manufacturer part number') && !entry.mpn) {
+          entry.mpn = v;
+        } else if ((k === 'tolerance' || k === 'tol') && !entry.tolerance) {
+          entry.tolerance = v;
+        } else if ((k === 'voltage' || k === 'max voltage' || k === 'voltage rating') && !entry.voltage) {
+          entry.voltage = v;
+        } else if ((k === 'description' || k === 'desc') && !entry.desc) {
+          entry.desc = v;
+        }
+      };
+
+      const fieldsNode = findChild(comp, 'fields');
+      if (fieldsNode) {
+        for (const fld of findChildren(fieldsNode, 'field')) {
+          const fname = childStr(fld, 'name');
+          const fval = fld.length >= 3 && typeof fld[2] === 'string' ? fld[2] : '';
+          applyProp(fname, fval);
+        }
+      }
+      for (const prop of findChildren(comp, 'property')) {
+        applyProp(childStr(prop, 'name'), childStr(prop, 'value'));
+      }
+    }
+  }
+
+  const netsNode = findChild(tree, 'nets');
+  if (netsNode) {
+    for (const netNode of findChildren(netsNode, 'net')) {
+      const netName = childStr(netNode, 'name');
+      if (!netName || isUnsafeKey(netName)) continue;
+      for (const nd of findChildren(netNode, 'node')) {
+        const ref = childStr(nd, 'ref');
+        const pin = childStr(nd, 'pin');
+        const pinFn = childStr(nd, 'pinfunction');
+        addNetlistPin(partsMap, pinIndexMap, netConnMap, ref, pin, netName, pinFn);
+      }
+    }
+  }
+
+  return finalizeNetlistMaps(partsMap, netConnMap, 'kicad');
+}
+
+function stripOrcadComments(text) {
+  let out = '';
+  let inQuote = false;
+  let inComment = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inComment) {
+      if (ch === '}') inComment = false;
+      continue;
+    }
+    if (ch === '"') {
+      inQuote = !inQuote;
+      out += ch;
+    } else if (!inQuote && ch === '{') {
+      inComment = true;
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+function parseOrcadPcb2Netlist(rawText) {
+  const cleaned = stripOrcadComments(String(rawText || '').replace(/^\uFEFF/, ''));
+  const partsMap = Object.create(null);
+  const pinIndexMap = new Map();
+  const netConnMap = new Map();
+
+  const lines = cleaned.split(/\r?\n/);
+  let currentRef = null;
+  let inRoot = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    let line = lines[i].trim();
+    if (!line || line === '*') continue;
+
+    if (!inRoot) {
+      if (line.startsWith('(')) {
+        inRoot = true;
+        line = line.slice(1).trim();
+        if (!line) continue;
+      } else {
+        continue;
+      }
+    }
+
+    if (currentRef === null) {
+      if (line === ')' || line === ')*') {
+        break;
+      }
+      if (line.startsWith('(')) {
+        const inner = line.slice(1).replace(/\)\s*$/, '').trim();
+        const tokens = tokenizeQuotedLine(inner);
+        // OrcadPCB2 component header: ( /timestamp footprint refdes value
+        // Classic OrCAD PCB II may omit timestamp: ( footprint refdes value
+        let fp = '';
+        let ref = '';
+        let val = '';
+        if (tokens.length >= 4) {
+          fp = tokens[1];
+          ref = tokens[2];
+          val = tokens.slice(3).join(' ');
+        } else if (tokens.length === 3) {
+          fp = tokens[0];
+          ref = tokens[1];
+          val = tokens[2];
+        } else if (tokens.length === 2) {
+          fp = tokens[0];
+          ref = tokens[1];
+        }
+        if (ref && !ref.includes('?') && !isUnsafeKey(ref)) {
+          const entry = Object.prototype.hasOwnProperty.call(partsMap, ref)
+            ? partsMap[ref]
+            : (partsMap[ref] = createEmptyNetlistPart());
+          const { library, pkg, cell } = splitFootprintLib(fp);
+          if (library && !entry.library) entry.library = library;
+          if (pkg && !entry.package) entry.package = pkg;
+          if (cell && !entry.cell) entry.cell = cell;
+          if (val && !entry.value) entry.value = val;
+          currentRef = ref;
+        } else {
+          currentRef = '__SKIP__';
+        }
+        if (line.endsWith(')') && !line.startsWith('((')) {
+          // Single-line empty component block ( ... )
+          // Check balanced parens on this line
+          let depth = 0;
+          for (const ch of line) {
+            if (ch === '(') depth++;
+            else if (ch === ')') depth--;
+          }
+          if (depth <= 0) currentRef = null;
+        }
+      }
+    } else {
+      if (line === ')' || line === ')*') {
+        currentRef = null;
+        continue;
+      }
+      if (line.startsWith('(') && line.endsWith(')')) {
+        const pinBody = line.slice(1, -1).trim();
+        if (pinBody && currentRef !== '__SKIP__') {
+          let pin = '';
+          let net = '';
+          if (pinBody[0] === '"' || pinBody[0] === "'") {
+            const q = pinBody[0];
+            const endQ = pinBody.indexOf(q, 1);
+            if (endQ > 0) {
+              pin = pinBody.slice(1, endQ).trim();
+              net = unquoteToken(pinBody.slice(endQ + 1));
+            }
+          } else {
+            const spIdx = pinBody.search(/\s/);
+            if (spIdx > 0) {
+              pin = pinBody.slice(0, spIdx).trim();
+              net = unquoteToken(pinBody.slice(spIdx + 1));
+            } else {
+              pin = pinBody.trim();
+            }
+          }
+          if (pin) {
+            addNetlistPin(partsMap, pinIndexMap, netConnMap, currentRef, pin, net, '');
+          }
+        }
+      }
+    }
+  }
+
+  return finalizeNetlistMaps(partsMap, netConnMap, 'orcadpcb2');
+}
+
+function parseAllegroDeviceFile(text) {
+  const meta = { pkg: '', value: '', tolerance: '', mpn: '', desc: '', pins: [] };
+  const lines = String(text || '').split(/\r?\n/);
+  let inFunction = false;
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    const line = raw.trim();
+    if (!line) continue;
+    if (/^END\b/i.test(line)) {
+      inFunction = false;
+      continue;
+    }
+    if (/^PACKAGE\s+/i.test(line)) {
+      inFunction = false;
+      meta.pkg = unquoteToken(line.replace(/^PACKAGE\s+/i, ''));
+      continue;
+    }
+    if (/^PACKAGEPROP\s+/i.test(line)) {
+      inFunction = false;
+      const rest = line.replace(/^PACKAGEPROP\s+/i, '').trim();
+      const sp = rest.search(/\s/);
+      if (sp > 0) {
+        const key = rest.slice(0, sp).trim().toUpperCase();
+        const val = unquoteToken(rest.slice(sp + 1));
+        if (key === 'VALUE' && val && !meta.value) meta.value = val;
+        else if ((key === 'TOL' || key === 'TOLERANCE') && val && !meta.tolerance) meta.tolerance = val;
+        else if ((key === 'PART_NUMBER' || key === 'MPN' || key === 'PARTNUMBER' || key === 'PARTNO') && val && !meta.mpn) meta.mpn = val;
+        else if ((key === 'DESCRIPTION' || key === 'DESC') && val && !meta.desc) meta.desc = val;
+      }
+      continue;
+    }
+    if (/^FUNCTION\s+/i.test(line)) {
+      inFunction = true;
+      continue;
+    }
+    if (/^(CLASS|PINCOUNT|PINORDER|PINUSE)\b/i.test(line)) {
+      inFunction = false;
+      continue;
+    }
+    if (inFunction) {
+      const toks = line.split(/[,\s]+/).map((s) => unquoteToken(s)).filter(Boolean);
+      for (const tok of toks) meta.pins.push(tok);
+    }
+  }
+  return meta;
+}
+
+function parseAllegroNetlist(rawText, deviceFilesMap = null) {
+  const text = String(rawText || '').replace(/^\uFEFF/, '');
+  const partsMap = Object.create(null);
+  const pinIndexMap = new Map();
+  const netConnMap = new Map();
+
+  const devMeta = new Map();
+  if (deviceFilesMap) {
+    for (const [k, v] of deviceFilesMap.entries()) {
+      devMeta.set(k.toLowerCase(), parseAllegroDeviceFile(v));
+    }
+  }
+
+  const lines = text.split(/\r?\n/);
+  let section = '';
+  const pkgStmts = [];
+  const netStmts = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    if (trimmed.startsWith('$')) {
+      section = trimmed.split(/\s+/)[0].toUpperCase();
+      if (section === '$END') break;
+      continue;
+    }
+    if (section === '$PACKAGES') {
+      const isCont = (/^\s+/.test(raw) && !trimmed.startsWith('!')) || (pkgStmts.length > 0 && /,\s*$/.test(pkgStmts[pkgStmts.length - 1]));
+      if (isCont && pkgStmts.length > 0 && !trimmed.includes(';')) {
+        pkgStmts[pkgStmts.length - 1] += ' ' + trimmed;
+      } else {
+        pkgStmts.push(trimmed);
+      }
+    } else if (section === '$NETS') {
+      const isCont = !trimmed.includes(';') && netStmts.length > 0;
+      if (isCont) {
+        netStmts[netStmts.length - 1] += ' ' + trimmed;
+      } else {
+        netStmts.push(trimmed);
+      }
+    }
+  }
+
+  for (const stmt of pkgStmts) {
+    const semiIdx = stmt.indexOf(';');
+    if (semiIdx < 0) continue;
+    const left = stmt.slice(0, semiIdx);
+    const right = stmt.slice(semiIdx + 1);
+    const fields = left.split('!').map((f) => unquoteToken(f));
+    let pkg = '';
+    let devName = '';
+    let value = '';
+    let tol = '';
+    if (fields[0] === '') {
+      // KiCad Allegro export: ! 'device' ! 'value' ! 'tol' ; R1, R2
+      devName = fields[1] || '';
+      value = fields[2] || '';
+      tol = fields[3] || '';
+    } else {
+      // Classic OrCAD/Allegro: footprint ! device ! value ; R1, R2
+      pkg = fields[0] || '';
+      devName = fields[1] || '';
+      value = fields[2] || '';
+      tol = fields[3] || '';
+    }
+    const dm = devName ? devMeta.get(devName.toLowerCase()) : null;
+    const refs = right.split(/[,\s]+/).map((r) => unquoteToken(r)).filter(Boolean);
+    for (const ref of refs) {
+      if (!ref || ref.includes('?') || isUnsafeKey(ref)) continue;
+      const entry = Object.prototype.hasOwnProperty.call(partsMap, ref)
+        ? partsMap[ref]
+        : (partsMap[ref] = createEmptyNetlistPart());
+      const resolvedPkg = pkg || dm?.pkg || devName;
+      if (resolvedPkg && !entry.package) entry.package = resolvedPkg;
+      if ((value || dm?.value) && !entry.value) entry.value = value || dm.value;
+      if ((tol || dm?.tolerance) && !entry.tolerance) entry.tolerance = tol || dm.tolerance;
+      if (dm?.mpn && !entry.mpn) entry.mpn = dm.mpn;
+      if (dm?.desc && !entry.desc) entry.desc = dm.desc;
+      if (dm?.pins && dm.pins.length) {
+        for (const pin of dm.pins) {
+          addNetlistPin(partsMap, pinIndexMap, netConnMap, ref, pin, '', '');
+        }
+      }
+    }
+  }
+
+  for (const stmt of netStmts) {
+    const semiIdx = stmt.indexOf(';');
+    if (semiIdx < 0) continue;
+    const netName = unquoteToken(stmt.slice(0, semiIdx));
+    if (!netName || isUnsafeKey(netName)) continue;
+    const right = stmt.slice(semiIdx + 1);
+    const nodes = right.split(/[,\s]+/).map((s) => unquoteToken(s)).filter(Boolean);
+    for (const node of nodes) {
+      const dotIdx = node.indexOf('.');
+      if (dotIdx <= 0) continue;
+      const ref = node.slice(0, dotIdx).trim();
+      const pin = node.slice(dotIdx + 1).trim();
+      if (ref && pin) {
+        addNetlistPin(partsMap, pinIndexMap, netConnMap, ref, pin, netName, '');
+      }
+    }
+  }
+
+  return finalizeNetlistMaps(partsMap, netConnMap, 'allegro');
+}
+
+function parseCadstarNetlist(rawText) {
+  const text = String(rawText || '').replace(/^\uFEFF/, '');
+  const partsMap = Object.create(null);
+  const pinIndexMap = new Map();
+  const netConnMap = new Map();
+
+  const lines = text.split(/\r?\n/);
+  let currentNet = '';
+
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      currentNet = '';
+      continue;
+    }
+    if (trimmed.startsWith('.END')) break;
+
+    if (trimmed.startsWith('.ADD_COM')) {
+      currentNet = '';
+      const toks = tokenizeQuotedLine(trimmed);
+      // .ADD_COM <ref> "<value>" "<footprint>"
+      const ref = toks[1] || '';
+      const val = toks[2] || '';
+      const fp = toks[3] || '';
+      if (ref && !ref.includes('?') && !isUnsafeKey(ref)) {
+        const entry = Object.prototype.hasOwnProperty.call(partsMap, ref)
+          ? partsMap[ref]
+          : (partsMap[ref] = createEmptyNetlistPart());
+        if (val && !entry.value) entry.value = val;
+        const { library, pkg, cell } = splitFootprintLib(fp);
+        if (library && !entry.library) entry.library = library;
+        if (pkg && !entry.package) entry.package = pkg;
+        if (cell && !entry.cell) entry.cell = cell;
+      }
+      continue;
+    }
+
+    if (trimmed.startsWith('.ADD_TER')) {
+      const toks = tokenizeQuotedLine(trimmed);
+      // .ADD_TER <ref> <pin> "<netName>"
+      const ref = toks[1] || '';
+      const pin = toks[2] || '';
+      const netName = toks[3] || '';
+      currentNet = netName;
+      if (ref && pin && currentNet) {
+        addNetlistPin(partsMap, pinIndexMap, netConnMap, ref, pin, currentNet, '');
+      }
+      continue;
+    }
+
+    if (trimmed.startsWith('.TER')) {
+      const toks = tokenizeQuotedLine(trimmed);
+      const ref = toks[1] || '';
+      const pin = toks[2] || '';
+      if (ref && pin && currentNet) {
+        addNetlistPin(partsMap, pinIndexMap, netConnMap, ref, pin, currentNet, '');
+      }
+      continue;
+    }
+
+    if (trimmed.startsWith('.')) {
+      currentNet = '';
+      continue;
+    }
+
+    if (currentNet) {
+      const toks = tokenizeQuotedLine(trimmed);
+      if (toks.length >= 2) {
+        addNetlistPin(partsMap, pinIndexMap, netConnMap, toks[0], toks[1], currentNet, '');
+      }
+    }
+  }
+
+  return finalizeNetlistMaps(partsMap, netConnMap, 'cadstar');
+}
+
+function parsePadsNetlist(rawText) {
+  const text = String(rawText || '').replace(/^\uFEFF/, '');
+  const partsMap = Object.create(null);
+  const pinIndexMap = new Map();
+  const netConnMap = new Map();
+
+  const lines = text.split(/\r?\n/);
+  let section = '';
+  let currentNet = '';
+
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) continue;
+
+    if (trimmed.startsWith('*')) {
+      const upper = trimmed.toUpperCase();
+      if (upper.startsWith('*END*')) break;
+      if (upper.startsWith('*PART*')) {
+        section = 'PART';
+        currentNet = '';
+      } else if (upper.startsWith('*NET*')) {
+        section = 'NET';
+        currentNet = '';
+      } else if (upper.startsWith('*SIGNAL*')) {
+        section = 'NET';
+        currentNet = trimmed.slice(8).trim();
+      } else if (upper.startsWith('*PADS-PCB*')) {
+        // Header line
+      } else {
+        section = 'OTHER';
+        currentNet = '';
+      }
+      continue;
+    }
+
+    if (section === 'PART') {
+      const toks = tokenizeQuotedLine(trimmed);
+      const ref = toks[0] || '';
+      const fp = toks[1] || '';
+      if (ref && !ref.includes('?') && !isUnsafeKey(ref)) {
+        const entry = Object.prototype.hasOwnProperty.call(partsMap, ref)
+          ? partsMap[ref]
+          : (partsMap[ref] = createEmptyNetlistPart());
+        const { library, pkg, cell } = splitFootprintLib(fp);
+        if (library && !entry.library) entry.library = library;
+        if (pkg && !entry.package) entry.package = pkg;
+        if (cell && !entry.cell) entry.cell = cell;
+      }
+    } else if (section === 'NET' && currentNet) {
+      const toks = trimmed.split(/\s+/).filter(Boolean);
+      for (const tok of toks) {
+        const dotIdx = tok.indexOf('.');
+        if (dotIdx <= 0) continue;
+        const ref = tok.slice(0, dotIdx).trim();
+        const pin = tok.slice(dotIdx + 1).trim();
+        if (ref && pin) {
+          addNetlistPin(partsMap, pinIndexMap, netConnMap, ref, pin, currentNet, '');
+        }
+      }
+    }
+  }
+
+  return finalizeNetlistMaps(partsMap, netConnMap, 'pads');
+}
+
+async function inspectNetlistZip(buf) {
+  const bytes = new Uint8Array(buf);
+  if (bytes.length < 4 || bytes[0] !== 0x50 || bytes[1] !== 0x4b || bytes[2] !== 0x03 || bytes[3] !== 0x04) {
+    return null;
+  }
+  const zip = await parseZip(buf);
+  const validNames = zip.names.filter(
+    (n) => n && !n.endsWith('/') && !n.startsWith('__MACOSX/') && !n.includes('/._') && !n.startsWith('._')
+  );
+  // Skip ODB++ archives
+  if (validNames.some((n) => n.toLowerCase() === 'matrix/matrix' || n.toLowerCase().endsWith('/matrix/matrix'))) {
+    return null;
+  }
+  // Prefer top-level text/netlist files outside devices/
+  const candidates = validNames.filter((n) => {
+    const low = n.toLowerCase();
+    if (low.includes('devices/')) return false;
+    return /\.(txt|tel|edn|edf|net|frp|asc|d356|356|ipc)$/i.test(low);
+  });
+  for (const name of candidates) {
+    const text = await zip.readText(name);
+    const fmt = detectNetlistFormat(text);
+    if (fmt) {
+      let deviceFilesMap = null;
+      if (fmt === 'allegro') {
+        deviceFilesMap = new Map();
+        for (const dn of validNames) {
+          const low = dn.toLowerCase();
+          if (low.includes('devices/') && low.endsWith('.txt')) {
+            const base = dn.split('/').pop().replace(/\.txt$/i, '').toLowerCase();
+            if (base) {
+              const dtext = await zip.readText(dn);
+              if (dtext) deviceFilesMap.set(base, dtext);
+            }
+          }
+        }
+      }
+      return { format: fmt, text, entryName: name, deviceFilesMap };
+    }
+  }
+  return null;
+}
+
+async function isNetlistFile(file) {
+  if (!file || !file.name) return false;
+  try {
+    const low = file.name.toLowerCase();
+    if (low.endsWith('.zip')) {
+      const buf = await file.arrayBuffer();
+      return Boolean(await inspectNetlistZip(buf));
+    }
+    if (/\.(edn|edf|net|frp|asc|tel|d356|356|ipc)$/i.test(low)) return true;
+    if (low.endsWith('.txt')) {
+      const text = await file.text();
+      return detectNetlistFormat(text) !== null;
+    }
+    return false;
+  } catch (_) {
+    return false;
+  }
+}
+
+async function parseNetlistFile(file) {
+  const fileName = file?.name || 'netlist';
+  const low = fileName.toLowerCase();
+  if (low.endsWith('.zip')) {
+    const buf = await file.arrayBuffer();
+    const inspected = await inspectNetlistZip(buf);
+    if (!inspected) {
+      throw new Error(`No supported netlist found in archive: ${fileName}`);
+    }
+    if (inspected.format === 'allegro') {
+      return parseAllegroNetlist(inspected.text, inspected.deviceFilesMap);
+    }
+    if (inspected.format === 'edif') return await parseEdifText(inspected.text, inspected.entryName);
+    if (inspected.format === 'kicad') return parseKicadSexprNetlist(inspected.text);
+    if (inspected.format === 'orcadpcb2') return parseOrcadPcb2Netlist(inspected.text);
+    if (inspected.format === 'cadstar') return parseCadstarNetlist(inspected.text);
+    if (inspected.format === 'pads') return parsePadsNetlist(inspected.text);
+    if (inspected.format === 'ipcd356') return parseIpcD356Text(inspected.text);
+  }
+
+  const text = await file.text();
+  const fmt = detectNetlistFormat(text);
+  if (fmt === 'edif') return await parseEdifText(text, fileName);
+  if (fmt === 'kicad') return parseKicadSexprNetlist(text);
+  if (fmt === 'orcadpcb2') return parseOrcadPcb2Netlist(text);
+  if (fmt === 'allegro') return parseAllegroNetlist(text, null);
+  if (fmt === 'cadstar') return parseCadstarNetlist(text);
+  if (fmt === 'pads') return parsePadsNetlist(text);
+  if (fmt === 'ipcd356') return parseIpcD356Text(text);
+  throw new Error(`Unsupported or unrecognized netlist format: ${fileName}`);
+}
+
+const parseEdifFile = parseNetlistFile;
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 5. BOM XLSX Parser (JS port of load_bom_from_xlsx in crossprobe.py)
+// ─────────────────────────────────────────────────────────────────────────────
+
+function expandRefdesList(spec) {
+  const out = [];
+  for (const part of String(spec || '').split(/[,;\s]+/)) {
+    const token = part.trim();
+    if (!token) continue;
+    const m = token.match(/^([A-Za-z_]+)(\d+)-([A-Za-z_]+)?(\d+)$/);
+    if (m) {
+      const p1 = m[1];
+      const p2 = m[3] || p1;
+      if (p1 === p2) {
+        const n1 = parseInt(m[2], 10);
+        const n2 = parseInt(m[4], 10);
+        const lo = Math.min(n1, n2);
+        const hi = Math.max(n1, n2);
+        if (hi - lo > MAX_REFDES_RANGE) {
+          throw new Error(`BOM RefDes range exceeds safety limit (${MAX_REFDES_RANGE}).`);
+        }
+        if (out.length + (hi - lo + 1) > MAX_TOTAL_REFDES) {
+          throw new Error(`BOM RefDes count exceeds safety limit (${MAX_TOTAL_REFDES}).`);
+        }
+        for (let idx = lo; idx <= hi; idx++) out.push(`${p1}${idx}`);
+        continue;
+      }
+    }
+    if (out.length + 1 > MAX_TOTAL_REFDES) {
+      throw new Error(`BOM RefDes count exceeds safety limit (${MAX_TOTAL_REFDES}).`);
+    }
+    out.push(token);
+  }
+  return out;
+}
+
+function colIdxFromRef(cellRef) {
+  const m = String(cellRef || '').match(/^([A-Za-z]+)/);
+  if (!m) return 0;
+  let acc = 0;
+  for (const ch of m[1].toUpperCase()) {
+    acc = acc * 26 + (ch.charCodeAt(0) - 64);
+  }
+  return acc - 1;
+}
+
+async function parseBomXlsxFile(file) {
+  const buf = await file.arrayBuffer();
+  const zip = await parseZip(buf);
+  const parser = new DOMParser();
+
+  const shared = [];
+  const ssXml = await zip.readText('xl/sharedStrings.xml');
+  if (ssXml) {
+    const doc = parser.parseFromString(ssXml, 'application/xml');
+    const sis = doc.getElementsByTagName('si');
+    for (let i = 0; i < sis.length; i++) {
+      const ts = sis[i].getElementsByTagName('t');
+      let txt = '';
+      for (let j = 0; j < ts.length; j++) txt += ts[j].textContent || '';
+      shared.push(txt);
+    }
+  }
+
+  const sheetName = zip.names
+    .filter((n) => n.startsWith('xl/worksheets/sheet') && n.endsWith('.xml'))
+    .sort()[0];
+  if (!sheetName) return {};
+
+  const sheetXml = await zip.readText(sheetName);
+  const sdoc = parser.parseFromString(sheetXml, 'application/xml');
+  const rowEls = sdoc.getElementsByTagName('row');
+  const rows = [];
+
+  for (let i = 0; i < rowEls.length; i++) {
+    const rowMap = new Map();
+    let maxC = 0;
+    const cEls = rowEls[i].getElementsByTagName('c');
+    for (let j = 0; j < cEls.length; j++) {
+      const c = cEls[j];
+      const idx = colIdxFromRef(c.getAttribute('r') || '');
+      if (idx > maxC) maxC = idx;
+      const t = c.getAttribute('t');
+      const vEl = c.getElementsByTagName('v')[0];
+      const isEl = c.getElementsByTagName('is')[0];
+      let val = '';
+      if (vEl && vEl.textContent !== null) {
+        val = t === 's' ? (shared[parseInt(vEl.textContent, 10)] || '') : vEl.textContent;
+      } else if (isEl) {
+        const ts = isEl.getElementsByTagName('t');
+        for (let k = 0; k < ts.length; k++) val += ts[k].textContent || '';
+      }
+      rowMap.set(idx, val.trim());
+    }
+    if (rowMap.size) {
+      const arr = [];
+      for (let c = 0; c <= maxC; c++) arr.push(rowMap.get(c) || '');
+      rows.push(arr);
+    }
+  }
+
+  let headerIdx = -1;
+  const colMap = {};
+  for (let i = 0; i < rows.length; i++) {
+    const norm = rows[i].map((c) => c.toLowerCase());
+    if (norm.some((c) => c.includes('designator') || c.includes('refdes'))) {
+      headerIdx = i;
+      norm.forEach((cname, ci) => {
+        if (cname.includes('designator') || cname.includes('refdes')) colMap.refdes = ci;
+        else if (cname.includes('generic') || cname.includes('mpn')) colMap.mpn = ci;
+        else if (cname.includes('part number') && !cname.includes('generic') && colMap.partNum === undefined) colMap.partNum = ci;
+        else if (cname.includes('manufacturer') || cname.includes('mfg')) colMap.mfg = ci;
+        else if (cname.includes('description')) colMap.desc = ci;
+        else if (cname.includes('value')) colMap.value = ci;
+      });
+      break;
+    }
+  }
+  if (headerIdx < 0 || colMap.refdes === undefined) return {};
+
+  const out = Object.create(null);
+  for (let i = headerIdx + 1; i < rows.length; i++) {
+    const row = rows[i];
+    if (colMap.refdes >= row.length) continue;
+    const refs = expandRefdesList(row[colMap.refdes]);
+    if (!refs.length) continue;
+    const partNum = colMap.partNum !== undefined && colMap.partNum < row.length ? row[colMap.partNum] : '';
+    let mpn = colMap.mpn !== undefined && colMap.mpn < row.length ? row[colMap.mpn] : '';
+    if (!mpn && partNum) mpn = partNum;
+    const val = colMap.value !== undefined && colMap.value < row.length ? row[colMap.value] : '';
+    const desc = colMap.desc !== undefined && colMap.desc < row.length ? row[colMap.desc] : '';
+    const mfg = colMap.mfg !== undefined && colMap.mfg < row.length ? row[colMap.mfg] : '';
+    const tolM = desc.match(/\b(\d+(?:\.\d+)?%)\b/);
+    const voltM = desc.match(/\b(\d+(?:\.\d+)?V)\b/i);
+    const pkgM = desc.match(/\b(0201|0402|0603|0805|1206|SOT\d+|WSON-\d+|SC\d+)\b/i);
+
+    for (const ref of refs) {
+      if (isUnsafeKey(ref)) continue;
+      out[ref] = {
+        mpn,
+        mfg,
+        value: val,
+        tolerance: tolM ? tolM[1] : '',
+        voltage: voltM ? voltM[1].toUpperCase() : '',
+        dielectric: '',
+        package: pkgM ? pkgM[1].toUpperCase() : '',
+        desc,
+        status: 'POPULATED',
+        block: '',
+        library: '',
+        cell: '',
+        in_bom: true,
+        in_edif: false,
+        pin_count: 0,
+      };
+    }
+  }
+  return out;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 6. Schematic PDF Renderer & Hotspot Extractor (vendored offline pdf.js)
+// ─────────────────────────────────────────────────────────────────────────────
+
+function normalizeNetKey(name) {
+  return String(name || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+}
+
+function loadClassicScript(src) {
+  return new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = src;
+    s.async = true;
+    s.onload = () => resolve();
+    s.onerror = () => reject(new Error(`Failed to load script: ${src}`));
+    document.head.appendChild(s);
+  });
+}
+
+let pdfjsPromise = null;
+async function loadPdfJs() {
+  if (!pdfjsPromise) {
+    const isEmbeddedOrFile =
+      (global.__PDFJS_LIB_SRC__ && global.__PDFJS_WORKER_SRC__) ||
+      (typeof location !== 'undefined' &&
+        (location.protocol === 'file:' || location.protocol === 'data:' || location.protocol === 'blob:'));
+    if (isEmbeddedOrFile) {
+      pdfjsPromise = (async () => {
+        if (!global.__PDFJS_LIB_SRC__ || !global.__PDFJS_WORKER_SRC__) {
+          await loadClassicScript('./vendor/pdf.filemode.js');
+        }
+        const workerBlobUrl = URL.createObjectURL(
+          new Blob([global.__PDFJS_WORKER_SRC__], { type: 'text/javascript' })
+        );
+        const workerMod = await import(workerBlobUrl);
+        globalThis.pdfjsWorker = workerMod;
+        const libBlobUrl = URL.createObjectURL(
+          new Blob([global.__PDFJS_LIB_SRC__], { type: 'text/javascript' })
+        );
+        const mod = await import(libBlobUrl);
+        mod.GlobalWorkerOptions.workerSrc = workerBlobUrl;
+        return mod;
+      })();
+    } else {
+      const baseUrl = typeof location !== 'undefined' ? location.href : '';
+      const libUrl = new URL('./vendor/pdf.min.mjs', baseUrl).href;
+      const workerUrl = new URL('./vendor/pdf.worker.min.mjs', baseUrl).href;
+      pdfjsPromise = import(libUrl).then((mod) => {
+        mod.GlobalWorkerOptions.workerSrc = workerUrl;
+        return mod;
+      });
+    }
+  }
+  return pdfjsPromise;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 6b. Offline Vector Schematic Analyzer (Wires, Hidden Nets & Component Pins)
+// ─────────────────────────────────────────────────────────────────────────────
+
+function mulPdfMat(m1, m2) {
+  return [
+    m1[0] * m2[0] + m1[2] * m2[1],
+    m1[1] * m2[0] + m1[3] * m2[1],
+    m1[0] * m2[2] + m1[2] * m2[3],
+    m1[1] * m2[2] + m1[3] * m2[3],
+    m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
+    m1[1] * m2[4] + m1[3] * m2[5] + m1[5],
+  ];
+}
+
+function applyPdfMat(m, x, y) {
+  return [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+}
+
+function schPointToSegDist(px, py, x1, y1, x2, y2) {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const l2 = dx * dx + dy * dy;
+  if (l2 < 1e-9) return Math.hypot(px - x1, py - y1);
+  const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / l2));
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+}
+
+function isPowerNetToken(tok) {
+  return /^(?:[AP]?[AD]?GND|VSS|VCC|VDD|VEE|VBAT|VBUS|VIN|VOUT|VSYS|\d+V\d*(?:_[A-Z0-9_]+)?)$/i.test(String(tok || '').trim());
+}
+
+function resolveCompRefToken(rawTok, compUpper) {
+  const ru = String(rawTok || '').toUpperCase();
+  if (!ru) return null;
+  if (compUpper.has(ru)) return compUpper.get(ru);
+  const m = ru.match(/^([A-Z]{1,5}\d+(?:_\d+)?)[._-]?([A-Z])$/);
+  if (m && compUpper.has(m[1])) return compUpper.get(m[1]);
+  return null;
+}
+
+function classifySchToken(raw, compUpper, netExact, netUpper, netNorm, singlePinComps) {
+  const ru = raw.toUpperCase();
+  const exactComp = compUpper.has(ru) ? compUpper.get(ru) : null;
+  const exactNet = netExact.has(raw) ? netExact.get(raw) : (netUpper.has(ru) ? netUpper.get(ru) : null);
+
+  if (exactComp && exactNet) {
+    if (isPowerNetToken(raw) && (!singlePinComps || singlePinComps.has(exactComp))) {
+      return { kind: 'net', canonical: exactNet };
+    }
+    return { kind: 'comp', canonical: exactComp };
+  }
+  if (exactComp) return { kind: 'comp', canonical: exactComp };
+  if (exactNet) return { kind: 'net', canonical: exactNet };
+
+  const unitComp = resolveCompRefToken(raw, compUpper);
+  if (unitComp) return { kind: 'comp', canonical: unitComp };
+
+  const rn = normalizeNetKey(raw);
+  if (rn.length >= 4 && netNorm.has(rn)) {
+    return { kind: 'net', canonical: netNorm.get(rn) };
+  }
+  return null;
+}
+
+function buildSchLookupMaps(validComponents, validNets, compPinsMap) {
+  const compUpper = new Map();
+  for (const c of validComponents || []) {
+    if (c) compUpper.set(c.toUpperCase(), c);
+  }
+  const singlePinComps = new Set();
+  if (compPinsMap) {
+    for (const [ref, pins] of compPinsMap.entries()) {
+      if (!pins || pins.length <= 1) singlePinComps.add(ref);
+    }
+  }
+  const netExact = new Map();
+  const netUpper = new Map();
+  const netNorm = new Map();
+  const validNetSet = new Set();
+  for (const n of validNets || []) {
+    if (n && n !== '$NONE$') {
+      validNetSet.add(n);
+      netExact.set(n, n);
+      netUpper.set(n.toUpperCase(), n);
+      if (n.startsWith('/') && n.length > 1) {
+        const stripped = n.replace(/^\/+/, '');
+        if (stripped) {
+          if (!netExact.has(stripped)) netExact.set(stripped, n);
+          if (!netUpper.has(stripped.toUpperCase())) netUpper.set(stripped.toUpperCase(), n);
+        }
+      }
+      if (n.length >= 4) {
+        const nk = normalizeNetKey(n);
+        if (nk.length >= 4 && !netNorm.has(nk)) netNorm.set(nk, n);
+      }
+    }
+  }
+  return { compUpper, netExact, netUpper, netNorm, validNetSet, singlePinComps };
+}
+
+function extractStandalonePdfCandidates(pagesTexts, pageDims) {
+  const rawRefCounts = new Map();
+  const baseUnitSets = new Map();
+  const refCandidates = new Set();
+  const netCandidates = new Set();
+  const refRe = /^(?:[RCLUQJDFKYH]|TP|IC|SW|FB|RN|JP|CON|LED|OSC|XTAL)\d+[A-Z]?$/;
+  const unitRe = /^([A-Z]+\d+)[A-Z]$/;
+  const skipValueRe = /^(?:\d+(?:\.\d+)?(?:[pnumkMGT]?[ΩRHFVAW%]|mW|uF|nF|pF|kHz|MHz|GHz)?|0[xX][0-9A-Fa-f]+)$/;
+
+  for (let p = 1; p < pagesTexts.length; p++) {
+    const tc = pagesTexts[p];
+    const dims = pageDims[p];
+    if (!tc || !dims) continue;
+    const { pw, ph } = dims;
+    const margin = Math.min(32, Math.min(pw, ph) * 0.02);
+
+    for (const item of tc.items || []) {
+      const str = (item.str || '').trim();
+      if (!str || !item.transform) continue;
+      const tx = item.transform;
+      const cx = tx[4];
+      const cy = tx[5];
+      if (cx < margin || cx > pw - margin || cy < margin || cy > ph - margin) continue;
+      // Skip standard schematic title-block region (bottom-right)
+      if (cx > pw * 0.72 && cy < ph * 0.14) continue;
+
+      const rawTokens = str.split(/[\s,()[\]{}:="'<>]+/).filter(Boolean);
+      if (rawTokens.length >= 4) continue;
+
+      for (const rt of rawTokens) {
+        const raw = rt.replace(/^[.,;:]+|[.,;:]+$/g, '');
+        if (!raw || raw.length > 48) continue;
+        if (refRe.test(raw)) {
+          rawRefCounts.set(raw, (rawRefCounts.get(raw) || 0) + 1);
+          const um = raw.match(unitRe);
+          if (um) {
+            if (!baseUnitSets.has(um[1])) baseUnitSets.set(um[1], new Set());
+            baseUnitSets.get(um[1]).add(raw);
+          }
+          continue;
+        }
+        if (skipValueRe.test(raw)) continue;
+        if (
+          isPowerNetToken(raw) ||
+          (/^[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+$/.test(raw) && !/^MountingHole/i.test(raw))
+        ) {
+          netCandidates.add(raw);
+        }
+      }
+    }
+  }
+
+  for (const ref of rawRefCounts.keys()) {
+    const um = ref.match(unitRe);
+    if (um && (baseUnitSets.get(um[1])?.size || 0) >= 2) {
+      refCandidates.add(um[1]);
+    } else {
+      refCandidates.add(ref);
+    }
+  }
+  return { refCandidates, netCandidates };
+}
+
+function extractSchematicVectorGeometry(opList, OPS, pw, ph) {
+  const ctmStack = [[1, 0, 0, 1, 0, 0]];
+  let ctm = [1, 0, 0, 1, 0, 0];
+
+  const rawSegs = [];
+  const rawDiagSegs = [];
+  const rects = [];
+  const smallRects = [];
+  const junctions = [];
+  const seenSeg = new Set();
+
+  const addSeg = (x1, y1, x2, y2) => {
+    const len = Math.hypot(x2 - x1, y2 - y1);
+    if (len < 0.8) return;
+    const margin = Math.min(32, Math.min(pw, ph) * 0.02);
+    if (
+      (x1 < margin && x2 < margin) || (x1 > pw - margin && x2 > pw - margin) ||
+      (y1 < margin && y2 < margin) || (y1 > ph - margin && y2 > ph - margin)
+    ) return;
+    if (x1 > pw * 0.85 && x2 > pw * 0.85 && y1 < ph * 0.08 && y2 < ph * 0.08) return;
+
+    let ax = x1, ay = y1, bx = x2, by = y2;
+    if (ax > bx + 1e-3 || (Math.abs(ax - bx) <= 1e-3 && ay > by)) {
+      ax = x2; ay = y2; bx = x1; by = y1;
+    }
+    const key = `${Math.round(ax * 2)},${Math.round(ay * 2)},${Math.round(bx * 2)},${Math.round(by * 2)}`;
+    if (seenSeg.has(key)) return;
+    seenSeg.add(key);
+
+    const dx = Math.abs(bx - ax);
+    const dy = Math.abs(by - ay);
+    const isH = dy < 0.6 && dx >= 1.5;
+    const isV = dx < 0.6 && dy >= 1.5;
+    if (isH || isV) {
+      rawSegs.push({ x1: ax, y1: ay, x2: bx, y2: by, isH, isV, len });
+    } else {
+      rawDiagSegs.push({ x1: ax, y1: ay, x2: bx, y2: by, len });
+    }
+  };
+
+  for (let i = 0; i < opList.fnArray.length; i++) {
+    const fn = opList.fnArray[i];
+    if (fn === OPS.save) {
+      ctmStack.push(ctm.slice());
+    } else if (fn === OPS.restore) {
+      ctm = ctmStack.pop() || [1, 0, 0, 1, 0, 0];
+    } else if (fn === OPS.transform) {
+      ctm = mulPdfMat(ctm, opList.argsArray[i]);
+    } else if (fn === OPS.constructPath) {
+      const ops = opList.argsArray[i][0];
+      const coords = opList.argsArray[i][1];
+      const nextFn = opList.fnArray[i + 1];
+      const isPaint = (
+        nextFn === OPS.stroke || nextFn === OPS.closeStroke ||
+        nextFn === OPS.fill || nextFn === OPS.eoFill ||
+        nextFn === OPS.fillStroke || nextFn === OPS.eoFillStroke ||
+        nextFn === OPS.closeFillStroke || nextFn === OPS.closeEOFillStroke
+      );
+      if (!isPaint) continue;
+      const isFilled = (
+        nextFn === OPS.fill || nextFn === OPS.eoFill ||
+        nextFn === OPS.fillStroke || nextFn === OPS.eoFillStroke ||
+        nextFn === OPS.closeFillStroke || nextFn === OPS.closeEOFillStroke
+      );
+
+      let ci = 0, cx = 0, cy = 0, sx = 0, sy = 0;
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      let nCurves = 0;
+      const localSegs = [];
+      const track = (x, y) => {
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
+      };
+
+      for (let j = 0; j < ops.length; j++) {
+        const op = ops[j];
+        if (op === OPS.moveTo) {
+          [cx, cy] = applyPdfMat(ctm, coords[ci++], coords[ci++]);
+          sx = cx; sy = cy; track(cx, cy);
+        } else if (op === OPS.lineTo) {
+          const [nx, ny] = applyPdfMat(ctm, coords[ci++], coords[ci++]);
+          localSegs.push([cx, cy, nx, ny]);
+          cx = nx; cy = ny; track(cx, cy);
+        } else if (op === OPS.curveTo) {
+          const [x1, y1] = applyPdfMat(ctm, coords[ci++], coords[ci++]);
+          const [x2, y2] = applyPdfMat(ctm, coords[ci++], coords[ci++]);
+          const [x3, y3] = applyPdfMat(ctm, coords[ci++], coords[ci++]);
+          track(x1, y1); track(x2, y2); track(x3, y3);
+          nCurves++; cx = x3; cy = y3;
+        } else if (op === OPS.curveTo2 || op === OPS.curveTo3) {
+          const [x1, y1] = applyPdfMat(ctm, coords[ci++], coords[ci++]);
+          const [x2, y2] = applyPdfMat(ctm, coords[ci++], coords[ci++]);
+          track(x1, y1); track(x2, y2);
+          nCurves++; cx = x2; cy = y2;
+        } else if (op === OPS.rectangle) {
+          const rx = coords[ci++], ry = coords[ci++], rw = coords[ci++], rh = coords[ci++];
+          const [p1x, p1y] = applyPdfMat(ctm, rx, ry);
+          const [p2x, p2y] = applyPdfMat(ctm, rx + rw, ry + rh);
+          const x0 = Math.min(p1x, p2x), x1 = Math.max(p1x, p2x);
+          const y0 = Math.min(p1y, p2y), y1 = Math.max(p1y, p2y);
+          const w = x1 - x0, h = y1 - y0;
+          const minDim = Math.min(w, h), maxDim = Math.max(w, h);
+          const inTitleBlock = x0 > pw * 0.70 && y1 < ph * 0.18;
+          if (!inTitleBlock && w < pw * 0.8 && h < ph * 0.8) {
+            if ((w >= 12 && h >= 12) || (maxDim >= 24 && minDim >= 6.5)) {
+              rects.push({ x0, y0, x1, y1, w, h });
+            } else if (minDim >= 4.0 && minDim <= 12.0 && maxDim >= 10.0 && maxDim <= 28.0 && maxDim / minDim >= 1.5) {
+              smallRects.push({ x0, y0, x1, y1, w, h });
+            }
+          }
+        } else if (op === OPS.closePath) {
+          if (Math.hypot(cx - sx, cy - sy) > 0.5) localSegs.push([cx, cy, sx, sy]);
+          cx = sx; cy = sy;
+        }
+      }
+
+      if (nCurves > 0 && minX < Infinity) {
+        const bw = maxX - minX, bh = maxY - minY;
+        const bcx = (minX + maxX) * 0.5, bcy = (minY + maxY) * 0.5;
+        if (isFilled && bw >= 1.5 && bw <= 9.0 && bh >= 1.5 && bh <= 9.0 && bw / bh > 0.6 && bw / bh < 1.67) {
+          junctions.push({ x: bcx, y: bcy, r: Math.max(bw, bh) * 0.5 });
+        }
+      }
+      for (const [ax, ay, bx, by] of localSegs) addSeg(ax, ay, bx, by);
+    }
+  }
+
+  // Detect 4-line rectangles (symbols drawn with 4 individual lineTo segments)
+  // Indexed by quantized X span & X coordinate to avoid O(H^2 * V) blowup on dense sheets
+  const hSegs = rawSegs.filter((s) => s.isH && s.len >= 12 && s.len < pw * 0.6);
+  const vSegs = rawSegs.filter((s) => s.isV && s.len >= 12 && s.len < ph * 0.6);
+  const TOL_R = 2.0;
+  const hBuckets = new Map();
+  for (let i = 0; i < hSegs.length; i++) {
+    const s = hSegs[i];
+    const bx1 = Math.floor(s.x1 / TOL_R);
+    const bx2 = Math.floor(s.x2 / TOL_R);
+    const key = bx1 * 65536 + bx2;
+    let list = hBuckets.get(key);
+    if (!list) { list = []; hBuckets.set(key, list); }
+    list.push(i);
+  }
+  const vBuckets = new Map();
+  for (let i = 0; i < vSegs.length; i++) {
+    const v = vSegs[i];
+    const bx = Math.floor(v.x1 / TOL_R);
+    let list = vBuckets.get(bx);
+    if (!list) { list = []; vBuckets.set(bx, list); }
+    list.push(v);
+  }
+  const hasVertSide = (xTarget, y0, y1) => {
+    const bx = Math.floor(xTarget / TOL_R);
+    for (let dx = -1; dx <= 1; dx++) {
+      const list = vBuckets.get(bx + dx);
+      if (!list) continue;
+      for (let k = 0; k < list.length; k++) {
+        const v = list[k];
+        if (Math.abs(v.x1 - xTarget) <= TOL_R && Math.abs(v.y1 - y0) <= TOL_R && Math.abs(v.y2 - y1) <= TOL_R) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+  for (let i = 0; i < hSegs.length; i++) {
+    const bot = hSegs[i];
+    const bx1 = Math.floor(bot.x1 / TOL_R);
+    const bx2 = Math.floor(bot.x2 / TOL_R);
+    for (let d1 = -1; d1 <= 1; d1++) {
+      for (let d2 = -1; d2 <= 1; d2++) {
+        const cand = hBuckets.get((bx1 + d1) * 65536 + (bx2 + d2));
+        if (!cand) continue;
+        for (let ci = 0; ci < cand.length; ci++) {
+          const j = cand[ci];
+          if (j <= i) continue;
+          const top = hSegs[j];
+          if (Math.abs(bot.x1 - top.x1) > TOL_R || Math.abs(bot.x2 - top.x2) > TOL_R) continue;
+          const y0 = Math.min(bot.y1, top.y1);
+          const y1 = Math.max(bot.y1, top.y1);
+          const h = y1 - y0;
+          if (h < 12 || h > ph * 0.6) continue;
+          const x0 = (bot.x1 + top.x1) * 0.5;
+          const x1 = (bot.x2 + top.x2) * 0.5;
+          if (hasVertSide(x0, y0, y1) && hasVertSide(x1, y0, y1)) {
+            rects.push({ x0, y0, x1, y1, w: x1 - x0, h });
+          }
+        }
+      }
+    }
+  }
+
+  const uniqRects = [];
+  const seenR = new Set();
+  for (const r of rects) {
+    const k = `${Math.round(r.x0 / 2)},${Math.round(r.y0 / 2)},${Math.round(r.x1 / 2)},${Math.round(r.y1 / 2)}`;
+    if (!seenR.has(k)) { seenR.add(k); uniqRects.push(r); }
+  }
+  const uniqSmallRects = [];
+  const seenSR = new Set();
+  for (const r of smallRects) {
+    const k = `${Math.round(r.x0 * 2)},${Math.round(r.y0 * 2)},${Math.round(r.x1 * 2)},${Math.round(r.y1 * 2)}`;
+    if (!seenSR.has(k)) { seenSR.add(k); uniqSmallRects.push(r); }
+  }
+  const uniqJunc = [];
+  const seenJ = new Set();
+  for (const j of junctions) {
+    const k = `${Math.round(j.x)},${Math.round(j.y)}`;
+    if (!seenJ.has(k)) { seenJ.add(k); uniqJunc.push(j); }
+  }
+
+  return { rawSegs, rawDiagSegs, rects: uniqRects, smallRects: uniqSmallRects, junctions: uniqJunc };
+}
+
+function analyzeSchematicPage(opList, OPS, textContent, pw, ph, compPins, compUpper, netExact, netUpper, netNorm, validNets, singlePinComps = null) {
+  const { rawSegs, rawDiagSegs, rects, smallRects, junctions } = extractSchematicVectorGeometry(opList, OPS, pw, ph);
+
+  const allTextItems = [];
+  const compTexts = [];
+  const netTexts = [];
+  const margin = Math.min(32, Math.min(pw, ph) * 0.02);
+
+  for (const item of textContent.items) {
+    const str = (item.str || '').trim();
+    if (!str || !item.transform) continue;
+    const tx = item.transform;
+    const fontH = Math.hypot(tx[2], tx[3]) || Math.abs(item.height) || 8;
+    const itemW = Math.abs(item.width) || fontH * str.length * 0.55;
+    const isVertical = Math.abs(tx[1]) > Math.abs(tx[0]);
+    let l, b, r, t;
+    if (!isVertical) {
+      l = tx[4]; b = tx[5]; r = l + itemW; t = b + fontH;
+    } else {
+      const dirY = tx[1] >= 0 ? 1 : -1;
+      l = tx[4] - fontH; r = tx[4] + fontH * 0.25;
+      b = dirY > 0 ? tx[5] : tx[5] - itemW;
+      t = dirY > 0 ? tx[5] + itemW : tx[5];
+    }
+    const cx = (l + r) * 0.5;
+    const cy = (b + t) * 0.5;
+    if (cx < margin || cx > pw - margin || cy < margin || cy > ph - margin) continue;
+    if (cx > pw * 0.85 && cy < ph * 0.08) continue;
+
+    const rawTokens = str.split(/[\s,()[\]{}:="'<>]+/).filter(Boolean);
+    const totalChars = Math.max(1, str.length);
+    const isSentence = rawTokens.length >= 4;
+    let sFrom = 0;
+
+    for (const rt of rawTokens) {
+      const pos = str.indexOf(rt, sFrom);
+      sFrom = pos >= 0 ? pos + rt.length : sFrom;
+      let tl = l, tb = b, tr = r, tt = t;
+      if (rawTokens.length > 1 && pos >= 0) {
+        const f0 = pos / totalChars;
+        const f1 = (pos + rt.length) / totalChars;
+        if (!isVertical) {
+          tl = l + (r - l) * f0; tr = l + (r - l) * f1;
+        } else {
+          tb = b + (t - b) * f0; tt = b + (t - b) * f1;
+        }
+      }
+      const tcx = (tl + tr) * 0.5;
+      const tcy = (tb + tt) * 0.5;
+      const raw = rt.replace(/^[.,;:]+|[.,;:]+$/g, '');
+      if (!raw) continue;
+      allTextItems.push({ str: raw, l: tl, b: tb, r: tr, t: tt, cx: tcx, cy: tcy, fontH, isVertical });
+
+      const hit = classifySchToken(raw, compUpper, netExact, netUpper, netNorm, singlePinComps);
+      if (hit) {
+        if (hit.kind === 'comp' && !isSentence) {
+          compTexts.push({ refdes: hit.canonical, str: raw, l: tl, b: tb, r: tr, t: tt, cx: tcx, cy: tcy, fontH });
+        } else if (hit.kind === 'net') {
+          netTexts.push({ net: hit.canonical, str: raw, l: tl, b: tb, r: tr, t: tt, cx: tcx, cy: tcy, fontH });
+        }
+      }
+    }
+  }
+
+  if (compTexts.length === 0 && netTexts.length === 0) {
+    return { wires: [], pins: [], ignoredCompBoxes: [] };
+  }
+
+  // Lightweight 2D uniform spatial grid helper (zero string allocations, generation-stamped dedup)
+  const createGrid = (cellSize, maxItems) => {
+    const cells = new Map();
+    const stamp = new Int32Array(Math.max(1, maxItems));
+    let gen = 0;
+    const inv = 1 / cellSize;
+    const insertBox = (idx, x0, y0, x1, y1) => {
+      const cx0 = Math.floor(x0 * inv), cx1 = Math.floor(x1 * inv);
+      const cy0 = Math.floor(y0 * inv), cy1 = Math.floor(y1 * inv);
+      for (let cx = cx0; cx <= cx1; cx++) {
+        const rowOff = (cx + 32768) * 65536;
+        for (let cy = cy0; cy <= cy1; cy++) {
+          const k = rowOff + (cy + 32768);
+          let arr = cells.get(k);
+          if (!arr) { arr = []; cells.set(k, arr); }
+          arr.push(idx);
+        }
+      }
+    };
+    const forEachInBox = (x0, y0, x1, y1, cb) => {
+      gen++;
+      const cx0 = Math.floor(x0 * inv), cx1 = Math.floor(x1 * inv);
+      const cy0 = Math.floor(y0 * inv), cy1 = Math.floor(y1 * inv);
+      for (let cx = cx0; cx <= cx1; cx++) {
+        const rowOff = (cx + 32768) * 65536;
+        for (let cy = cy0; cy <= cy1; cy++) {
+          const arr = cells.get(rowOff + (cy + 32768));
+          if (!arr) continue;
+          for (let k = 0; k < arr.length; k++) {
+            const idx = arr[k];
+            if (stamp[idx] === gen) continue;
+            stamp[idx] = gen;
+            if (cb(idx) === false) return;
+          }
+        }
+      }
+    };
+    return { insertBox, forEachInBox };
+  };
+
+  // Index rawSegs & allTextItems in spatial grids
+  const rawSegGrid = createGrid(32, rawSegs.length);
+  for (let i = 0; i < rawSegs.length; i++) {
+    const s = rawSegs[i];
+    rawSegGrid.insertBox(i, Math.min(s.x1, s.x2), Math.min(s.y1, s.y2), Math.max(s.x1, s.x2), Math.max(s.y1, s.y2));
+  }
+  const textGrid = createGrid(32, allTextItems.length);
+  for (let i = 0; i < allTextItems.length; i++) {
+    const ti = allTextItems[i];
+    textGrid.insertBox(i, ti.cx, ti.cy, ti.cx, ti.cy);
+  }
+
+  // 1. Detect GND symbols (3 stacked decreasing bars OR KiCad GND triangles) via spatial grid
+  const gndAnchors = [];
+  const gndSegIndices = new Set();
+  const gndDiagIndices = new Set();
+  for (let i = 0; i < rawSegs.length; i++) {
+    const s = rawSegs[i];
+    if (!s.isH || s.len < 8 || s.len > 22) continue;
+    const mx = (s.x1 + s.x2) * 0.5;
+    let bar2 = -1, bar3 = -1;
+    rawSegGrid.forEachInBox(mx - 12, s.y1 - 13, mx + 12, s.y1 + 1, (j) => {
+      if (j === i) return;
+      const o = rawSegs[j];
+      if (!o.isH || o.len >= s.len - 1.0) return;
+      const omx = (o.x1 + o.x2) * 0.5;
+      if (Math.abs(omx - mx) > 2.0) return;
+      const dy = s.y1 - o.y1;
+      if (dy > 1.5 && dy < 6.0 && bar2 < 0) bar2 = j;
+      else if (dy >= 5.0 && dy < 12.0 && bar3 < 0) bar3 = j;
+    });
+    if (bar2 >= 0 && bar3 >= 0) {
+      gndSegIndices.add(i); gndSegIndices.add(bar2); gndSegIndices.add(bar3);
+      let stemTop = s.y1;
+      rawSegGrid.forEachInBox(mx - 2, s.y1 - 2, mx + 2, s.y1 + 22, (k) => {
+        const st = rawSegs[k];
+        if (!st.isV || st.len > 20) return;
+        if (Math.abs(st.x1 - mx) < 1.5 && Math.abs(st.y1 - s.y1) < 1.5) {
+          gndSegIndices.add(k); stemTop = st.y2; return false;
+        }
+      });
+      gndAnchors.push({ x: mx, y: stemTop });
+    }
+  }
+
+  // 1b. Detect KiCad triangle GND symbols (horizontal bar + 2 diagonals meeting at apex + stem)
+  const diagGridPre = createGrid(16, rawDiagSegs.length);
+  for (let i = 0; i < rawDiagSegs.length; i++) {
+    const ds = rawDiagSegs[i];
+    if (ds.len > 16) continue;
+    diagGridPre.insertBox(i, Math.min(ds.x1, ds.x2), Math.min(ds.y1, ds.y2), Math.max(ds.x1, ds.x2), Math.max(ds.y1, ds.y2));
+  }
+  for (let i = 0; i < rawSegs.length; i++) {
+    if (gndSegIndices.has(i)) continue;
+    const s = rawSegs[i];
+    if (!s.isH || s.len < 2.5 || s.len > 16) continue;
+    // KiCad often splits the GND top bar into two halves meeting at center; merge collinear touching partner
+    let xL = s.x1, xR = s.x2, barPartner = -1;
+    if (s.len < 5.5) {
+      rawSegGrid.forEachInBox(s.x2 - 1.2, s.y1 - 1.2, s.x2 + 1.2, s.y1 + 1.2, (j) => {
+        if (j <= i || gndSegIndices.has(j)) return;
+        const o = rawSegs[j];
+        if (o.isH && Math.abs(o.y1 - s.y1) < 0.8 && Math.abs(o.x1 - s.x2) < 1.2 && Math.abs(o.len - s.len) < 1.5) {
+          barPartner = j; xR = o.x2; return false;
+        }
+      });
+      if (barPartner < 0) continue;
+    }
+    const barW = xR - xL;
+    if (barW < 5.0 || barW > 16.0) continue;
+    const mx = (xL + xR) * 0.5;
+    const yb = s.y1;
+    let leftDiag = -1, rightDiag = -1;
+    let apexX = mx, apexY = yb;
+    const candDiags = [];
+    diagGridPre.forEachInBox(xL - 2, yb - 12, xR + 2, yb + 12, (di) => {
+      if (gndDiagIndices.has(di)) return;
+      const d = rawDiagSegs[di];
+      if (d.len < 3.0 || d.len > 14.0) return;
+      candDiags.push(di);
+    });
+    for (let a = 0; a < candDiags.length && leftDiag < 0; a++) {
+      const da = rawDiagSegs[candDiags[a]];
+      const aL = Math.hypot(da.x1 - xL, da.y1 - yb) < 1.2 ? [da.x2, da.y2] : (Math.hypot(da.x2 - xL, da.y2 - yb) < 1.2 ? [da.x1, da.y1] : null);
+      if (!aL) continue;
+      const dy = aL[1] - yb;
+      if (Math.abs(dy) < 2.5 || Math.abs(dy) > 12.0 || Math.abs(aL[0] - mx) > 1.5) continue;
+      for (let b = 0; b < candDiags.length; b++) {
+        if (b === a) continue;
+        const db = rawDiagSegs[candDiags[b]];
+        const bR = Math.hypot(db.x1 - xR, db.y1 - yb) < 1.2 ? [db.x2, db.y2] : (Math.hypot(db.x2 - xR, db.y2 - yb) < 1.2 ? [db.x1, db.y1] : null);
+        if (!bR) continue;
+        if (Math.hypot(aL[0] - bR[0], aL[1] - bR[1]) < 1.2) {
+          leftDiag = candDiags[a];
+          rightDiag = candDiags[b];
+          apexX = (aL[0] + bR[0]) * 0.5;
+          apexY = (aL[1] + bR[1]) * 0.5;
+          break;
+        }
+      }
+    }
+    if (leftDiag >= 0 && rightDiag >= 0) {
+      gndSegIndices.add(i);
+      if (barPartner >= 0) gndSegIndices.add(barPartner);
+      gndDiagIndices.add(leftDiag);
+      gndDiagIndices.add(rightDiag);
+      let stemTop = yb;
+      const pointingDown = apexY < yb;
+      rawSegGrid.forEachInBox(mx - 2, pointingDown ? yb - 2 : yb - 22, mx + 2, pointingDown ? yb + 22 : yb + 2, (k) => {
+        const st = rawSegs[k];
+        if (!st.isV || st.len > 20) return;
+        if (Math.abs(st.x1 - mx) < 1.5) {
+          if (pointingDown && Math.abs(st.y1 - yb) < 1.5) { gndSegIndices.add(k); stemTop = st.y2; return false; }
+          if (!pointingDown && Math.abs(st.y2 - yb) < 1.5) { gndSegIndices.add(k); stemTop = st.y1; return false; }
+        }
+      });
+      gndAnchors.push({ x: mx, y: stemTop });
+    }
+  }
+
+  // 2. Match Symbol Boxes to Multi-Pin Components BEFORE capacitor plate detection
+  // (so adjacent IC/connector pin stubs spaced 7.2pt apart are not misclassified as capacitor plates!)
+  const findStubsForRect = (r) => {
+    const stubs = [];
+    const tol = 2.0;
+    rawSegGrid.forEachInBox(r.x0 - tol, r.y0 - tol, r.x1 + tol, r.y1 + tol, (si) => {
+      if (gndSegIndices.has(si)) return;
+      const s = rawSegs[si];
+      let side = null, boxPt = null, tipPt = null;
+      if (s.isH && s.y1 >= r.y0 - tol && s.y1 <= r.y1 + tol && s.len >= 3.2 && s.len <= 55) {
+        if (Math.abs(s.x2 - r.x0) < tol && s.x1 < r.x0 - 3) { side = 'L'; boxPt = [r.x0, s.y1]; tipPt = [s.x1, s.y1]; }
+        else if (Math.abs(s.x1 - r.x1) < tol && s.x2 > r.x1 + 3) { side = 'R'; boxPt = [r.x1, s.y1]; tipPt = [s.x2, s.y1]; }
+      } else if (s.isV && s.x1 >= r.x0 - tol && s.x1 <= r.x1 + tol && s.len >= 3.2 && s.len <= 55) {
+        if (Math.abs(s.y2 - r.y0) < tol && s.y1 < r.y0 - 3) { side = 'B'; boxPt = [s.x1, r.y0]; tipPt = [s.x1, s.y1]; }
+        else if (Math.abs(s.y1 - r.y1) < tol && s.y2 > r.y1 + 3) { side = 'T'; boxPt = [s.x1, r.y1]; tipPt = [s.x1, s.y2]; }
+      }
+      if (side) stubs.push({ segIdx: si, side, boxPt, tipPt, seg: s, pin: null, port: null, net: null });
+    });
+    return stubs;
+  };
+
+  const symbolBoxes = [];
+  for (const rect of rects) {
+    if (!((rect.w >= 12 && rect.h >= 12) || (Math.max(rect.w, rect.h) >= 24 && Math.min(rect.w, rect.h) >= 6.5))) continue;
+    const stubs = findStubsForRect(rect);
+    if (stubs.length < 2) continue;
+    const nearTokens = new Set();
+    for (const st of stubs) {
+      const mx = (st.boxPt[0] + st.tipPt[0]) * 0.5;
+      const my = (st.boxPt[1] + st.tipPt[1]) * 0.5;
+      textGrid.forEachInBox(mx - 22, my - 22, mx + 22, my + 22, (tiIdx) => {
+        const ti = allTextItems[tiIdx];
+        if (Math.hypot(ti.cx - mx, ti.cy - my) < 22) nearTokens.add(ti.str.toUpperCase());
+      });
+    }
+    let bestComp = null, bestScore = -Infinity;
+    for (const ct of compTexts) {
+      const pins = compPins.get(ct.refdes) || [];
+      if (pins.length < 3 || pins.length + 2 < stubs.length) continue;
+      const dx = Math.max(rect.x0 - ct.cx, 0, ct.cx - rect.x1);
+      const dy = Math.max(rect.y0 - ct.cy, 0, ct.cy - rect.y1);
+      const d = Math.hypot(dx, dy);
+      if (d > 85) continue;
+      let pinHits = 0;
+      for (const kp of pins) {
+        if (kp.pin && nearTokens.has(kp.pin.toUpperCase())) pinHits++;
+      }
+      const score = pinHits * 50 + (ct.fontH >= 11 ? 30 : 0) - d;
+      if (score > bestScore) { bestScore = score; bestComp = ct; }
+    }
+    if (bestComp) symbolBoxes.push({ rect, refdes: bestComp.refdes, compText: bestComp, stubs });
+  }
+
+  // Filter out false compTexts that are actually pin numbers sitting on a symbol box's stub (e.g. "J1" on U7)
+  const stubPinTextSet = new Set();
+  const ignoredCompBoxes = [];
+  for (const sb of symbolBoxes) {
+    const sbPinNames = new Set((compPins.get(sb.refdes) || []).map((kp) => String(kp.pin || '').toUpperCase()).filter(Boolean));
+    for (const st of sb.stubs) {
+      const mx = (st.boxPt[0] + st.tipPt[0]) * 0.5;
+      const my = (st.boxPt[1] + st.tipPt[1]) * 0.5;
+      for (const ct of compTexts) {
+        if (ct === sb.compText) continue;
+        if (!sbPinNames.has(ct.str.toUpperCase())) continue;
+        if (Math.hypot(ct.cx - mx, ct.cy - my) < 16 && ct.fontH < 12) {
+          stubPinTextSet.add(ct);
+          ignoredCompBoxes.push({ refdes: ct.refdes, cx: ct.cx, cy: ct.cy });
+        }
+      }
+    }
+  }
+  const cleanCompTexts = compTexts.filter((ct) => !stubPinTextSet.has(ct));
+
+  // Mark internal box segments & perimeter segments & stubs
+  const internalSegIndices = new Set();
+  const stubSegMap = new Map();
+  for (const sb of symbolBoxes) {
+    for (const st of sb.stubs) { st.sb = sb; stubSegMap.set(st.segIdx, st); }
+  }
+  for (let si = 0; si < rawSegs.length; si++) {
+    if (gndSegIndices.has(si) || stubSegMap.has(si)) continue;
+    const s = rawSegs[si];
+    const mx = (s.x1 + s.x2) * 0.5, my = (s.y1 + s.y2) * 0.5;
+    for (const sb of symbolBoxes) {
+      const r = sb.rect;
+      if (mx > r.x0 + 1.5 && mx < r.x1 - 1.5 && my > r.y0 + 1.5 && my < r.y1 - 1.5) {
+        internalSegIndices.add(si); break;
+      }
+      const onLeft = s.isV && Math.abs(s.x1 - r.x0) < 1.5 && s.y1 >= r.y0 - 1.5 && s.y2 <= r.y1 + 1.5;
+      const onRight = s.isV && Math.abs(s.x1 - r.x1) < 1.5 && s.y1 >= r.y0 - 1.5 && s.y2 <= r.y1 + 1.5;
+      const onBot = s.isH && Math.abs(s.y1 - r.y0) < 1.5 && s.x1 >= r.x0 - 1.5 && s.x2 <= r.x1 + 1.5;
+      const onTop = s.isH && Math.abs(s.y1 - r.y1) < 1.5 && s.x1 >= r.x0 - 1.5 && s.x2 <= r.x1 + 1.5;
+      if (onLeft || onRight || onBot || onTop) { internalSegIndices.add(si); break; }
+    }
+  }
+
+  // 3. Detect Capacitor parallel plates via spatial grid (excluding GND & symbol box stubs/internals)
+  const capPlateIndices = new Set();
+  const capBodies = [];
+  for (let i = 0; i < rawSegs.length; i++) {
+    if (gndSegIndices.has(i) || stubSegMap.has(i) || internalSegIndices.has(i) || capPlateIndices.has(i)) continue;
+    const s1 = rawSegs[i];
+    if (s1.len < 5.5 || s1.len > 28) continue;
+    rawSegGrid.forEachInBox(
+      Math.min(s1.x1, s1.x2) - 13,
+      Math.min(s1.y1, s1.y2) - 13,
+      Math.max(s1.x1, s1.x2) + 13,
+      Math.max(s1.y1, s1.y2) + 13,
+      (j) => {
+        if (j <= i || gndSegIndices.has(j) || stubSegMap.has(j) || internalSegIndices.has(j) || capPlateIndices.has(j)) return;
+        const s2 = rawSegs[j];
+        if (s1.isH !== s2.isH || Math.abs(s1.len - s2.len) > 1.5) return;
+        if (s1.isH) {
+          const gap = Math.abs(s1.y1 - s2.y1);
+          const mx1 = (s1.x1 + s1.x2) * 0.5, mx2 = (s2.x1 + s2.x2) * 0.5;
+          if (gap >= 1.5 && gap <= 12.0 && Math.abs(mx1 - mx2) < 1.5) {
+            capPlateIndices.add(i); capPlateIndices.add(j);
+            capBodies.push({
+              cx: mx1, cy: (s1.y1 + s2.y1) * 0.5, orient: 'V',
+              p1: [mx1, Math.max(s1.y1, s2.y1)], p2: [mx1, Math.min(s1.y1, s2.y1)],
+            });
+            return false;
+          }
+        } else {
+          const gap = Math.abs(s1.x1 - s2.x1);
+          const my1 = (s1.y1 + s1.y2) * 0.5, my2 = (s2.y1 + s2.y2) * 0.5;
+          if (gap >= 1.5 && gap <= 12.0 && Math.abs(my1 - my2) < 1.5) {
+            capPlateIndices.add(i); capPlateIndices.add(j);
+            capBodies.push({
+              cx: (s1.x1 + s2.x1) * 0.5, cy: my1, orient: 'H',
+              p1: [Math.min(s1.x1, s2.x1), my1], p2: [Math.max(s1.x1, s2.x1), my1],
+            });
+            return false;
+          }
+        }
+      }
+    );
+  }
+
+  // 4. 1-to-1 greedy bipartite matching between symbol box stubs and pin numbers / port names
+  const detectedPins = [];
+  const unresolvedStubs = [];
+  for (const sb of symbolBoxes) {
+    const knownPins = compPins.get(sb.refdes) || [];
+    const pinByNum = new Map();
+    const pinByPort = new Map();
+    for (const kp of knownPins) {
+      if (kp.pin) pinByNum.set(kp.pin.toUpperCase(), kp);
+      if (kp.port) pinByPort.set(kp.port.toUpperCase(), kp);
+    }
+
+    const pairs = [];
+    for (let si = 0; si < sb.stubs.length; si++) {
+      const stub = sb.stubs[si];
+      const [bx, by] = stub.boxPt;
+      const [tx, ty] = stub.tipPt;
+      const mx = (bx + tx) * 0.5, my = (by + ty) * 0.5;
+      const qx0 = Math.min(bx, tx) - 42, qx1 = Math.max(bx, tx) + 42;
+      const qy0 = Math.min(by, ty) - 42, qy1 = Math.max(by, ty) + 42;
+      textGrid.forEachInBox(qx0, qy0, qx1, qy1, (tiIdx) => {
+        const ti = allTextItems[tiIdx];
+        const tok = ti.str.toUpperCase();
+        if (pinByNum.has(tok)) {
+          let aligned = false, dx = 0, dy = 0;
+          if (stub.side === 'L' || stub.side === 'R') {
+            dy = ti.cy - by;
+            if (dy >= -4.5 && dy <= 10.5) {
+              const xOk = stub.side === 'L' ? (ti.cx <= bx + 6 && ti.cx >= tx - 10) : (ti.cx >= bx - 6 && ti.cx <= tx + 10);
+              if (xOk) { aligned = true; dx = ti.cx - mx; }
+            }
+          } else {
+            dx = ti.cx - bx;
+            if (Math.abs(dx) <= 10.5) {
+              const yOk = stub.side === 'B' ? (ti.cy <= by + 6 && ti.cy >= ty - 10) : (ti.cy >= by - 6 && ti.cy <= ty + 10);
+              if (yOk) { aligned = true; dy = ti.cy - my; }
+            }
+          }
+          if (aligned) {
+            const perp = (stub.side === 'L' || stub.side === 'R') ? Math.abs(ti.b - by) : Math.abs(ti.cx - bx);
+            const along = (stub.side === 'L' || stub.side === 'R') ? Math.abs(dx) : Math.abs(dy);
+            const score = perp * 3.0 + along * 0.4;
+            if (score < 30) pairs.push({ si, tiIdx, kp: pinByNum.get(tok), score, tier: 0 });
+          }
+        } else if (pinByPort.has(tok)) {
+          let aligned = false;
+          if (stub.side === 'L' || stub.side === 'R') {
+            if (Math.abs(ti.cy - by) <= 7.5) {
+              const inside = stub.side === 'L' ? (ti.l >= bx - 3 && ti.l <= bx + 35) : (ti.r <= bx + 3 && ti.r >= bx - 35);
+              if (inside) aligned = true;
+            }
+          } else if (Math.abs(ti.cx - bx) <= 7.5) {
+            aligned = true;
+          }
+          if (aligned) {
+            const perp = (stub.side === 'L' || stub.side === 'R') ? Math.abs(ti.cy - by) : Math.abs(ti.cx - bx);
+            const d = Math.hypot(ti.cx - bx, ti.cy - by);
+            pairs.push({ si, tiIdx, kp: pinByPort.get(tok), score: perp * 3.0 + d * 0.3, tier: 1 });
+          }
+        }
+      });
+    }
+    pairs.sort((a, b) => (a.tier - b.tier) || (a.score - b.score));
+    const usedStub = new Set();
+    const usedTi = new Set();
+    const usedPinNum = new Set();
+    for (const pr of pairs) {
+      if (usedStub.has(pr.si) || usedTi.has(pr.tiIdx) || usedPinNum.has(pr.kp.pin)) continue;
+      usedStub.add(pr.si);
+      usedTi.add(pr.tiIdx);
+      usedPinNum.add(pr.kp.pin);
+      const stub = sb.stubs[pr.si];
+      stub.pin = pr.kp.pin; stub.port = pr.kp.port; stub.net = pr.kp.net;
+      detectedPins.push({
+        ref: sb.refdes, pin: pr.kp.pin, port: pr.kp.port || '', net: pr.kp.net || '',
+        tip: stub.tipPt, boxPt: stub.boxPt,
+      });
+    }
+    for (let si = 0; si < sb.stubs.length; si++) {
+      if (!usedStub.has(si)) unresolvedStubs.push(sb.stubs[si]);
+    }
+  }
+
+  // 5. Build Wire Connected-Components Graph (Union-Find + spatial grids)
+  const wireSegs = [];
+  for (let si = 0; si < rawSegs.length; si++) {
+    if (gndSegIndices.has(si) || capPlateIndices.has(si) || internalSegIndices.has(si) || stubSegMap.has(si)) continue;
+    wireSegs.push(rawSegs[si]);
+  }
+  const N = wireSegs.length;
+  const parent = new Int32Array(N);
+  for (let i = 0; i < N; i++) parent[i] = i;
+  const find = (a) => { while (parent[a] !== a) { parent[a] = parent[parent[a]]; a = parent[a]; } return a; };
+  const union = (a, b) => { const ra = find(a), rb = find(b); if (ra !== rb) parent[ra] = rb; };
+
+  const juncGrid = createGrid(16, junctions.length);
+  for (let i = 0; i < junctions.length; i++) {
+    const j = junctions[i];
+    juncGrid.insertBox(i, j.x - j.r - 3, j.y - j.r - 3, j.x + j.r + 3, j.y + j.r + 3);
+  }
+  const hasJunctionNear = (x, y) => {
+    let hit = false;
+    juncGrid.forEachInBox(x, y, x, y, (ji) => {
+      const j = junctions[ji];
+      if (Math.hypot(j.x - x, j.y - y) <= j.r + 2.8) { hit = true; return false; }
+    });
+    return hit;
+  };
+
+  const EPS = 1.6;
+  const wireGrid = createGrid(32, N);
+  for (let i = 0; i < N; i++) {
+    const s = wireSegs[i];
+    wireGrid.insertBox(i, Math.min(s.x1, s.x2), Math.min(s.y1, s.y2), Math.max(s.x1, s.x2), Math.max(s.y1, s.y2));
+  }
+  for (let i = 0; i < N; i++) {
+    const a = wireSegs[i];
+    wireGrid.forEachInBox(
+      Math.min(a.x1, a.x2) - EPS,
+      Math.min(a.y1, a.y2) - EPS,
+      Math.max(a.x1, a.x2) + EPS,
+      Math.max(a.y1, a.y2) + EPS,
+      (j) => {
+        if (j <= i) return;
+        const b = wireSegs[j];
+        if (a.isH && b.isH) {
+          if (Math.abs(a.y1 - b.y1) <= EPS && a.x1 <= b.x2 + EPS && b.x1 <= a.x2 + EPS) union(i, j);
+        } else if (a.isV && b.isV) {
+          if (Math.abs(a.x1 - b.x1) <= EPS && a.y1 <= b.y2 + EPS && b.y1 <= a.y2 + EPS) union(i, j);
+        } else {
+          const h = a.isH ? a : b;
+          const v = a.isV ? a : b;
+          const ix = v.x1, iy = h.y1;
+          if (ix >= h.x1 - EPS && ix <= h.x2 + EPS && iy >= v.y1 - EPS && iy <= v.y2 + EPS) {
+            const atHEnd = Math.abs(ix - h.x1) <= EPS || Math.abs(ix - h.x2) <= EPS;
+            const atVEnd = Math.abs(iy - v.y1) <= EPS || Math.abs(iy - v.y2) <= EPS;
+            if (atHEnd || atVEnd || hasJunctionNear(ix, iy)) union(i, j);
+          }
+        }
+      }
+    );
+  }
+
+  const ccMap = new Map();
+  const segToCC = new Array(N);
+  for (let i = 0; i < N; i++) {
+    const r = find(i);
+    let cc = ccMap.get(r);
+    if (!cc) { cc = { segs: [], votes: new Map(), net: null, touchesComps: new Set() }; ccMap.set(r, cc); }
+    cc.segs.push(wireSegs[i]);
+    segToCC[i] = cc;
+  }
+  const ccs = Array.from(ccMap.values());
+
+  const findCCNearPoint = (px, py, maxDist = 2.5) => {
+    let bestCC = null, bestD = maxDist;
+    wireGrid.forEachInBox(px - maxDist, py - maxDist, px + maxDist, py + maxDist, (si) => {
+      const s = wireSegs[si];
+      const d = schPointToSegDist(px, py, s.x1, s.y1, s.x2, s.y2);
+      if (d < bestD) { bestD = d; bestCC = segToCC[si]; }
+    });
+    return bestCC;
+  };
+
+  const addVote = (cc, net, weight) => {
+    if (!cc || !net || !validNets.has(net)) return;
+    cc.votes.set(net, (cc.votes.get(net) || 0) + weight);
+  };
+
+  // Seed votes from resolved IC pin tips, GND symbols, and visible net labels
+  for (const pin of detectedPins) {
+    const cc = findCCNearPoint(pin.tip[0], pin.tip[1], 3.0);
+    if (cc && pin.net) { addVote(cc, pin.net, 10); cc.touchesComps.add(pin.ref); }
+  }
+  for (const stub of unresolvedStubs) {
+    const cc = findCCNearPoint(stub.tipPt[0], stub.tipPt[1], 3.0);
+    if (cc) { stub.cc = cc; cc.touchesComps.add(stub.sb.refdes); }
+  }
+  const gndNetName = validNets.has('GND') ? 'GND' : Array.from(validNets).find((n) => /^\/?[AP]?[AD]?GND$/i.test(n));
+  if (gndNetName) {
+    for (const g of gndAnchors) {
+      const cc = findCCNearPoint(g.x, g.y, 4.0);
+      if (cc) addVote(cc, gndNetName, 8);
+    }
+  }
+  for (const nt of netTexts) {
+    let bestCC = null, bestD = 48;
+    const qx0 = Math.min(nt.l, nt.r, nt.cx) - 48;
+    const qx1 = Math.max(nt.l, nt.r, nt.cx) + 48;
+    const qy0 = Math.min(nt.b, nt.cy) - 48;
+    const qy1 = Math.max(nt.b, nt.cy) + 48;
+    wireGrid.forEachInBox(qx0, qy0, qx1, qy1, (si) => {
+      const s = wireSegs[si];
+      // Prefer left/right/bottom of text label (labels sit above or beside wires, not below)
+      const d = Math.min(
+        schPointToSegDist(nt.l, nt.cy, s.x1, s.y1, s.x2, s.y2),
+        schPointToSegDist(nt.r, nt.cy, s.x1, s.y1, s.x2, s.y2),
+        schPointToSegDist(nt.cx, nt.b, s.x1, s.y1, s.x2, s.y2)
+      );
+      if (d < bestD) { bestD = d; bestCC = segToCC[si]; }
+    });
+    if (bestCC) addVote(bestCC, nt.net, bestD < 15 ? 12 : 6);
+  }
+
+  // 6. Detect resistor zigzag bodies + 1-pin testpoints + 2-pin passives
+  const diagGrid = createGrid(16, rawDiagSegs.length);
+  for (let i = 0; i < rawDiagSegs.length; i++) {
+    const ds = rawDiagSegs[i];
+    if (ds.len > 16) continue;
+    diagGrid.insertBox(i, Math.min(ds.x1, ds.x2), Math.min(ds.y1, ds.y2), Math.max(ds.x1, ds.x2), Math.max(ds.y1, ds.y2));
+  }
+  const diagBodies = [];
+  const usedDiag = new Set(gndDiagIndices);
+  for (let i = 0; i < rawDiagSegs.length; i++) {
+    if (usedDiag.has(i) || rawDiagSegs[i].len > 16) continue;
+    const d0 = rawDiagSegs[i];
+    const dmx = (d0.x1 + d0.x2) * 0.5, dmy = (d0.y1 + d0.y2) * 0.5;
+    if (symbolBoxes.some((sb) => dmx > sb.rect.x0 && dmx < sb.rect.x1 && dmy > sb.rect.y0 && dmy < sb.rect.y1)) continue;
+    const q = [i]; usedDiag.add(i);
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, cnt = 0;
+    while (q.length) {
+      const cur = rawDiagSegs[q.pop()];
+      cnt++;
+      x0 = Math.min(x0, cur.x1, cur.x2); x1 = Math.max(x1, cur.x1, cur.x2);
+      y0 = Math.min(y0, cur.y1, cur.y2); y1 = Math.max(y1, cur.y1, cur.y2);
+      diagGrid.forEachInBox(
+        Math.min(cur.x1, cur.x2) - 3,
+        Math.min(cur.y1, cur.y2) - 3,
+        Math.max(cur.x1, cur.x2) + 3,
+        Math.max(cur.y1, cur.y2) + 3,
+        (j) => {
+          if (usedDiag.has(j) || rawDiagSegs[j].len > 16) return;
+          const o = rawDiagSegs[j];
+          if (
+            Math.hypot(cur.x1 - o.x1, cur.y1 - o.y1) < 3 || Math.hypot(cur.x1 - o.x2, cur.y1 - o.y2) < 3 ||
+            Math.hypot(cur.x2 - o.x1, cur.y2 - o.y1) < 3 || Math.hypot(cur.x2 - o.x2, cur.y2 - o.y2) < 3
+          ) { usedDiag.add(j); q.push(j); }
+        }
+      );
+    }
+    if (cnt >= 5 && (x1 - x0) < 60 && (y1 - y0) < 60) {
+      const orient = (y1 - y0) > (x1 - x0) ? 'V' : 'H';
+      const cx = (x0 + x1) * 0.5, cy = (y0 + y1) * 0.5;
+      diagBodies.push({
+        cx, cy, orient,
+        p1: orient === 'V' ? [cx, y1] : [x0, cy],
+        p2: orient === 'V' ? [cx, y0] : [x1, cy],
+      });
+    }
+  }
+
+  const iecBodies = [];
+  for (const sr of smallRects || []) {
+    const rcx = (sr.x0 + sr.x1) * 0.5;
+    const rcy = (sr.y0 + sr.y1) * 0.5;
+    if (symbolBoxes.some((sb) => rcx > sb.rect.x0 && rcx < sb.rect.x1 && rcy > sb.rect.y0 && rcy < sb.rect.y1)) continue;
+    const orient = sr.w >= sr.h ? 'H' : 'V';
+    iecBodies.push({
+      cx: rcx,
+      cy: rcy,
+      orient,
+      p1: orient === 'H' ? [sr.x0, rcy] : [rcx, sr.y1],
+      p2: orient === 'H' ? [sr.x1, rcy] : [rcx, sr.y0],
+    });
+  }
+
+  const passiveBodies = [...capBodies, ...diagBodies, ...iecBodies];
+  const passiveLinks = [];
+  const tpComps = [];
+
+  for (const ct of cleanCompTexts) {
+    const pins = compPins.get(ct.refdes) || [];
+    if (pins.length === 1) {
+      tpComps.push({ ct, pin: pins[0] });
+    } else if (pins.length === 2) {
+      let bestBody = null, bestBD = 65;
+      for (const pb of passiveBodies) {
+        const d = Math.hypot(pb.cx - ct.cx, pb.cy - ct.cy);
+        if (d < bestBD) { bestBD = d; bestBody = pb; }
+      }
+      let cc1 = null, cc2 = null, pt1 = null, pt2 = null;
+      if (bestBody) {
+        pt1 = bestBody.p1; pt2 = bestBody.p2;
+        cc1 = findCCNearPoint(pt1[0], pt1[1], 10.0);
+        cc2 = findCCNearPoint(pt2[0], pt2[1], 10.0);
+      } else {
+        const candMap = new Map();
+        wireGrid.forEachInBox(ct.cx - 55, ct.cy - 55, ct.cx + 55, ct.cy + 55, (si) => {
+          const s = wireSegs[si];
+          const d = schPointToSegDist(ct.cx, ct.cy, s.x1, s.y1, s.x2, s.y2);
+          if (d >= 55) return;
+          const cc = segToCC[si];
+          const prev = candMap.get(cc);
+          if (!prev || d < prev.d) {
+            const bPt = Math.hypot(ct.cx - s.x1, ct.cy - s.y1) < Math.hypot(ct.cx - s.x2, ct.cy - s.y2) ? [s.x1, s.y1] : [s.x2, s.y2];
+            candMap.set(cc, { cc, d, pt: bPt });
+          }
+        });
+        const cand = Array.from(candMap.values()).sort((a, b) => a.d - b.d);
+        if (cand.length >= 2) { cc1 = cand[0].cc; pt1 = cand[0].pt; cc2 = cand[1].cc; pt2 = cand[1].pt; }
+      }
+      if (cc1 || cc2) {
+        if (cc1) cc1.touchesComps.add(ct.refdes);
+        if (cc2) cc2.touchesComps.add(ct.refdes);
+        passiveLinks.push({ refdes: ct.refdes, pins, pt1, pt2, cc1, cc2 });
+      }
+    }
+  }
+
+  // Initial vote resolution before attaching 1-pin testpoints (so TPs prefer their net-matching wire!)
+  for (const cc of ccs) {
+    let bestNet = null, bestW = 0;
+    for (const [n, w] of cc.votes.entries()) if (w > bestW) { bestW = w; bestNet = n; }
+    if (bestNet && bestW >= 6) cc.net = bestNet;
+  }
+
+  // Attach 1-pin testpoints (prefer wire already matching TP's net, else closest wire below/near TP text)
+  for (const { ct, pin } of tpComps) {
+    let bestCC = null, bestScore = 36, bestPt = [ct.cx, ct.cy];
+    wireGrid.forEachInBox(ct.cx - 35, ct.b - 35, ct.cx + 35, ct.b + 35, (si) => {
+      const s = wireSegs[si];
+      const d = schPointToSegDist(ct.cx, ct.b, s.x1, s.y1, s.x2, s.y2);
+      if (d > 35) return;
+      const cc = segToCC[si];
+      const netBonus = (pin.net && cc.net === pin.net) ? -14 : 0;
+      const sc = d + netBonus;
+      if (sc < bestScore) {
+        bestScore = sc;
+        bestCC = cc;
+        bestPt = Math.hypot(ct.cx - s.x1, ct.cy - s.y1) < Math.hypot(ct.cx - s.x2, ct.cy - s.y2) ? [s.x1, s.y1] : [s.x2, s.y2];
+      }
+    });
+    if (bestCC) {
+      if (pin.net && !bestCC.net) { addVote(bestCC, pin.net, 9); bestCC.net = pin.net; }
+      bestCC.touchesComps.add(ct.refdes);
+      detectedPins.push({ ref: ct.refdes, pin: pin.pin, port: pin.port || '', net: pin.net || '', tip: bestPt, boxPt: bestPt });
+    }
+  }
+
+  // 7. Iterative Netlist Constraint Propagation (Hidden Nets!)
+  for (let iter = 0; iter < 8; iter++) {
+    let changed = false;
+    // Rule A: 2-pin passive with one known side resolves the opposite side
+    for (const pl of passiveLinks) {
+      const n0 = pl.pins[0].net, n1 = pl.pins[1].net;
+      if (!n0 || !n1 || n0 === n1) continue;
+      if (pl.cc1 && pl.cc2 && pl.cc1 !== pl.cc2) {
+        if (pl.cc1.net && !pl.cc2.net) {
+          const other = pl.cc1.net === n0 ? n1 : (pl.cc1.net === n1 ? n0 : null);
+          if (other) { pl.cc2.net = other; changed = true; }
+        } else if (pl.cc2.net && !pl.cc1.net) {
+          const other = pl.cc2.net === n0 ? n1 : (pl.cc2.net === n1 ? n0 : null);
+          if (other) { pl.cc1.net = other; changed = true; }
+        }
+      }
+    }
+    // Rule B: Unresolved CC touched by >= 2 components -> unique net intersection
+    for (const cc of ccs) {
+      if (cc.net || cc.touchesComps.size < 2) continue;
+      let inter = null;
+      for (const ref of cc.touchesComps) {
+        const netsOfRef = new Set((compPins.get(ref) || []).map((p) => p.net).filter(Boolean));
+        if (inter === null) inter = netsOfRef;
+        else inter = new Set([...inter].filter((x) => netsOfRef.has(x)));
+      }
+      if (inter && inter.size === 1) { cc.net = [...inter][0]; changed = true; }
+    }
+    // Rule C: Pigeonhole deduction for multi-pin symbols with 1 remaining unassigned net & 1 unresolved CC
+    const stubsByRef = new Map();
+    for (const sb of symbolBoxes) {
+      if (!stubsByRef.has(sb.refdes)) stubsByRef.set(sb.refdes, []);
+      for (const st of sb.stubs) stubsByRef.get(sb.refdes).push(st);
+    }
+    for (const [ref, stList] of stubsByRef.entries()) {
+      const unresolvedCCSet = new Set();
+      const assignedNets = new Set();
+      for (const st of stList) {
+        if (st.net) assignedNets.add(st.net);
+        else if (st.cc?.net) assignedNets.add(st.cc.net);
+        else if (st.cc) unresolvedCCSet.add(st.cc);
+      }
+      if (unresolvedCCSet.size === 1) {
+        const allNetsOfRef = new Set((compPins.get(ref) || []).map((p) => p.net).filter(Boolean));
+        const remNets = [...allNetsOfRef].filter((n) => !assignedNets.has(n));
+        if (remNets.length === 1) {
+          const [onlyCC] = unresolvedCCSet;
+          onlyCC.net = remNets[0];
+          changed = true;
+        }
+      }
+    }
+    if (!changed) break;
+  }
+
+  // 8. Resolve unnumbered symbol stubs (e.g. transistors without printed pin numbers) via resolved CC nets
+  const usedPinsByRef = new Map();
+  for (const dp of detectedPins) {
+    if (!usedPinsByRef.has(dp.ref)) usedPinsByRef.set(dp.ref, new Set());
+    usedPinsByRef.get(dp.ref).add(dp.pin);
+  }
+  for (const stub of unresolvedStubs) {
+    const net = stub.cc?.net;
+    if (!net) continue;
+    const known = compPins.get(stub.sb.refdes) || [];
+    const used = usedPinsByRef.get(stub.sb.refdes) || new Set();
+    const match = known.find((kp) => kp.net === net && !used.has(kp.pin)) || known.find((kp) => kp.net === net);
+    if (match) {
+      used.add(match.pin);
+      usedPinsByRef.set(stub.sb.refdes, used);
+      detectedPins.push({
+        ref: stub.sb.refdes, pin: match.pin, port: match.port || '', net: match.net || '',
+        tip: stub.tipPt, boxPt: stub.boxPt,
+      });
+    }
+  }
+
+  // 9. Emit 2-pin passive pins aligned with resolved CC nets
+  for (const pl of passiveLinks) {
+    const [p0, p1] = pl.pins;
+    let pinFor1 = p0, pinFor2 = p1;
+    if (pl.cc1?.net && pl.cc1.net === p1.net && pl.cc1.net !== p0.net) { pinFor1 = p1; pinFor2 = p0; }
+    else if (pl.cc2?.net && pl.cc2.net === p0.net && pl.cc2.net !== p1.net) { pinFor1 = p1; pinFor2 = p0; }
+    if (pl.pt1) detectedPins.push({ ref: pl.refdes, pin: pinFor1.pin, port: pinFor1.port || '', net: pinFor1.net || '', tip: pl.pt1, boxPt: pl.pt1 });
+    if (pl.pt2) detectedPins.push({ ref: pl.refdes, pin: pinFor2.pin, port: pinFor2.port || '', net: pinFor2.net || '', tip: pl.pt2, boxPt: pl.pt2 });
+  }
+
+  // 10. Normalize wires (grouped by net) & pins into 0..1 top-left canvas coordinates
+  const normX = (x) => roundNum(Math.max(0, Math.min(1, x / pw)), 5);
+  const normY = (y) => roundNum(Math.max(0, Math.min(1, 1.0 - y / ph)), 5);
+
+  const wireByNet = new Map();
+  for (const cc of ccs) {
+    if (!cc.net || isUnsafeKey(cc.net)) continue;
+    if (!wireByNet.has(cc.net)) wireByNet.set(cc.net, []);
+    const arr = wireByNet.get(cc.net);
+    for (const s of cc.segs) {
+      arr.push([normX(s.x1), normY(s.y1), normX(s.x2), normY(s.y2)]);
+    }
+  }
+  const wiresOut = [];
+  for (const [net, segs] of wireByNet.entries()) {
+    wiresOut.push({ net, segs });
+  }
+
+  const pinsOut = [];
+  const seenPinKey = new Set();
+  for (const dp of detectedPins) {
+    if (!dp.ref || !dp.pin || isUnsafeKey(dp.ref)) continue;
+    const tx = normX(dp.tip[0]), ty = normY(dp.tip[1]);
+    const bx = normX(dp.boxPt[0]), by = normY(dp.boxPt[1]);
+    const pk = `${dp.ref}|${dp.pin}|${Math.round(tx * 200)}|${Math.round(ty * 200)}`;
+    if (seenPinKey.has(pk)) continue;
+    seenPinKey.add(pk);
+    const padX = Math.max(4.5 / pw, 0.0022);
+    const padY = Math.max(4.5 / ph, 0.003);
+    const x0 = roundNum(Math.max(0, Math.min(tx, bx) - padX), 5);
+    const y0 = roundNum(Math.max(0, Math.min(ty, by) - padY), 5);
+    const x1 = roundNum(Math.min(1, Math.max(tx, bx) + padX), 5);
+    const y1 = roundNum(Math.min(1, Math.max(ty, by) + padY), 5);
+    pinsOut.push({
+      ref: dp.ref,
+      pin: dp.pin,
+      port: dp.port || '',
+      net: dp.net || '',
+      x: tx,
+      y: ty,
+      bx,
+      by,
+      b: [x0, y0, x1, y1],
+    });
+  }
+
+  return { wires: wiresOut, pins: pinsOut, ignoredCompBoxes };
+}
+
+function canUseProcessorWorker() {
+  return (
+    typeof Worker !== 'undefined' &&
+    typeof location !== 'undefined' &&
+    (location.protocol === 'http:' || location.protocol === 'https:')
+  );
+}
+
+function createProcessorWorkerClient() {
+  if (!canUseProcessorWorker()) return null;
+  let worker = null;
+  try {
+    const workerUrl = new URL('./processor.js', location.href).href;
+    worker = new Worker(workerUrl);
+  } catch (_) {
+    return null;
+  }
+  let nextId = 1;
+  const pending = new Map();
+  let dead = false;
+
+  worker.onmessage = (ev) => {
+    const data = ev.data;
+    if (!data || !data.id) return;
+    const entry = pending.get(data.id);
+    if (!entry) return;
+    pending.delete(data.id);
+    if (data.ok) entry.resolve(data.result);
+    else entry.reject(new Error(data.error || 'Worker task failed'));
+  };
+  worker.onerror = (err) => {
+    dead = true;
+    const e = new Error(err?.message || 'Processor worker error');
+    for (const entry of pending.values()) entry.reject(e);
+    pending.clear();
+  };
+
+  return {
+    call(cmd, payload, transfer = []) {
+      if (dead) return Promise.reject(new Error('Worker terminated'));
+      return new Promise((resolve, reject) => {
+        const id = nextId++;
+        pending.set(id, { resolve, reject });
+        try {
+          worker.postMessage({ id, cmd, ...payload }, transfer);
+        } catch (err) {
+          pending.delete(id);
+          reject(err);
+        }
+      });
+    },
+    terminate() {
+      dead = true;
+      for (const entry of pending.values()) entry.reject(new Error('Worker terminated'));
+      pending.clear();
+      try { worker.terminate(); } catch (_) {}
+    },
+  };
+}
+
+function extractTextHotspots(textContent, pw, ph, compUpper, netExact, netUpper, netNorm, ignoredCompBoxes, singlePinComps = null) {
+  const hotspots = [];
+  const seenBoxes = new Set();
+  const isIgnoredCompText = (canonical, tl, tb, tr, tt) => {
+    if (!ignoredCompBoxes || !ignoredCompBoxes.length) return false;
+    const tcx = (tl + tr) * 0.5;
+    const tcy = (tb + tt) * 0.5;
+    return ignoredCompBoxes.some(
+      (ig) => ig.refdes === canonical && Math.hypot(ig.cx - tcx, ig.cy - tcy) < 10
+    );
+  };
+
+  for (const item of textContent.items) {
+    const str = (item.str || '').trim();
+    if (!str || !item.transform) continue;
+
+    const tx = item.transform;
+    const fontH = Math.hypot(tx[2], tx[3]) || Math.abs(item.height) || 8;
+    const itemW = Math.abs(item.width) || fontH * str.length * 0.55;
+    const isVertical = Math.abs(tx[1]) > Math.abs(tx[0]);
+
+    let l, b, r, t;
+    if (!isVertical) {
+      l = tx[4];
+      b = tx[5];
+      r = l + itemW;
+      t = b + fontH;
+    } else {
+      const dirY = tx[1] >= 0 ? 1 : -1;
+      l = tx[4] - fontH;
+      r = tx[4] + fontH * 0.25;
+      b = dirY > 0 ? tx[5] : tx[5] - itemW;
+      t = dirY > 0 ? tx[5] + itemW : tx[5];
+    }
+
+    const rawTokens = str.split(/[\s,()[\]{}:="'<>]+/).filter(Boolean);
+    const totalChars = Math.max(1, str.length);
+    let searchFrom = 0;
+
+    for (const rawTok of rawTokens) {
+      const raw = rawTok.replace(/^[.,;:]+|[.,;:]+$/g, '');
+      if (!raw) continue;
+      const pos = str.indexOf(rawTok, searchFrom);
+      searchFrom = pos >= 0 ? pos + rawTok.length : searchFrom;
+
+      let tl = l, tb = b, tr = r, tt = t;
+      if (rawTokens.length > 1 && pos >= 0) {
+        const f0 = pos / totalChars;
+        const f1 = (pos + rawTok.length) / totalChars;
+        if (!isVertical) {
+          tl = l + (r - l) * f0;
+          tr = l + (r - l) * f1;
+        } else {
+          tb = b + (t - b) * f0;
+          tt = b + (t - b) * f1;
+        }
+      }
+
+      const padX = Math.max((tr - tl) * 0.08, 2.5);
+      const padY = Math.max((tt - tb) * 0.14, 2.5);
+      const x0 = Math.max(0.0, (tl - padX) / pw);
+      const x1 = Math.min(1.0, (tr + padX) / pw);
+      const y0 = Math.max(0.0, 1.0 - (tt + padY) / ph);
+      const y1 = Math.min(1.0, 1.0 - (tb - padY) / ph);
+
+      if (x1 - x0 > 0.35 || y1 - y0 > 0.2) continue;
+
+      const hit = classifySchToken(raw, compUpper, netExact, netUpper, netNorm, singlePinComps);
+      const kind = hit ? hit.kind : null;
+      const canonical = hit ? hit.canonical : null;
+
+      if (kind === 'comp' && isIgnoredCompText(canonical, tl, tb, tr, tt)) {
+        continue;
+      }
+
+      if (kind && canonical && !isUnsafeKey(canonical)) {
+        const dedupKey = `${kind}|${canonical}|${Math.round(x0 * 200)}|${Math.round(y0 * 200)}`;
+        if (seenBoxes.has(dedupKey)) continue;
+        seenBoxes.add(dedupKey);
+        hotspots.push({
+          k: kind === 'comp' ? 'c' : 'n',
+          id: canonical,
+          b: [roundNum(x0, 5), roundNum(y0, 5), roundNum(x1, 5), roundNum(y1, 5)],
+        });
+      }
+    }
+  }
+  return hotspots;
+}
+
+async function processSchematicPdf(file, validComponents, validNets, compPinsMap, onProgress) {
+  const pdfjs = await loadPdfJs();
+  const data = new Uint8Array(await file.arrayBuffer());
+  const doc = await pdfjs.getDocument({
+    data,
+    useSystemFonts: true,
+    isEvalSupported: false,
+    enableScripting: false,
+  }).promise;
+  if (doc.numPages > MAX_PDF_PAGES) {
+    try { await doc.destroy(); } catch (_) {}
+    throw new Error(`Schematic PDF exceeds maximum allowed page count (${MAX_PDF_PAGES}).`);
+  }
+
+  const numPages = doc.numPages;
+  const pagesOut = [];
+  const pageDims = new Array(numPages + 1);
+  const pendingTexts = new Array(numPages + 1);
+  const analyzedFlags = new Uint8Array(numPages + 1);
+  const compPages = Object.create(null);
+  const netPages = Object.create(null);
+  const pinPages = Object.create(null);
+
+  const registerPageRef = (map, key, pageNum) => {
+    if (!key || isUnsafeKey(key)) return;
+    if (!Object.prototype.hasOwnProperty.call(map, key)) map[key] = [];
+    if (!map[key].includes(pageNum)) map[key].push(pageNum);
+  };
+
+  // Phase 1a: Read page dimensions & text content across all pages
+  for (let p = 1; p <= numPages; p++) {
+    if (onProgress && (p === 1 || p === numPages || p % 5 === 0)) {
+      onProgress(`Indexing schematic text (${p}/${numPages})...`);
+    }
+    const page = await doc.getPage(p);
+    const vp1 = page.getViewport({ scale: 1.0 });
+    pageDims[p] = { pw: vp1.width, ph: vp1.height };
+    pendingTexts[p] = await page.getTextContent();
+    try { page.cleanup(); } catch (_) {}
+  }
+
+  // Standalone visual PDF mode (no ODB++/EDIF/BOM): heuristically extract refdes & net candidates
+  let effComps = validComponents;
+  let effNets = validNets;
+  if ((!effComps || effComps.size === 0) && (!effNets || effNets.size === 0)) {
+    const cand = extractStandalonePdfCandidates(pendingTexts, pageDims);
+    effComps = cand.refCandidates;
+    effNets = cand.netCandidates;
+  }
+
+  const { compUpper, netExact, netUpper, netNorm, validNetSet, singlePinComps } = buildSchLookupMaps(
+    effComps,
+    effNets,
+    compPinsMap
+  );
+
+  // Phase 1b: Build hotspots & page index
+  let defaultPageNum = 1;
+  let foundCompPage = false;
+  for (let p = 1; p <= numPages; p++) {
+    const { pw, ph } = pageDims[p];
+    const hotspots = extractTextHotspots(
+      pendingTexts[p],
+      pw,
+      ph,
+      compUpper,
+      netExact,
+      netUpper,
+      netNorm,
+      null,
+      singlePinComps
+    );
+    for (const hs of hotspots) {
+      registerPageRef(hs.k === 'c' ? compPages : netPages, hs.id, p);
+    }
+    if (!foundCompPage && hotspots.some((h) => h.k === 'c')) {
+      defaultPageNum = p;
+      foundCompPage = true;
+    }
+
+    pagesOut.push({
+      page: p,
+      title: `Sheet ${p}`,
+      png: '',
+      width: roundNum(pw, 1),
+      height: roundNum(ph, 1),
+      hotspots,
+      wires: [],
+      pins: [],
+    });
+  }
+
+  // Lazy on-demand page renderer with LRU cache (max 4 rendered pages in RAM) + ImageBitmap
+  // plus on-demand native-resolution viewport renderer for original PDF quality at any zoom.
+  const LRU_MAX = 4;
+  const renderCache = new Map(); // pageNum -> { img, width, height }
+  const inFlightRender = new Map(); // pageNum -> Promise<{ img, width, height }>
+  const inFlightAnalyze = new Map(); // pageNum -> Promise<void>
+  let scratchCanvas = null;
+  let vpScratchCanvas = null;
+  let activeVpTask = null;
+  let vpRenderChain = Promise.resolve();
+  let vpReqSeq = 0;
+  let destroyed = false;
+  let bgStarted = false;
+  let analyzeWorker = null;
+  let analyzeWorkerReady = null;
+  let analyzedCount = 0;
+
+  const canAnalyze = Boolean(((compPinsMap && compPinsMap.size > 0) || validNetSet.size > 0) && pdfjs.OPS);
+
+  const disposeRenderedEntry = (entry) => {
+    if (!entry || !entry.img) return;
+    if (typeof ImageBitmap !== 'undefined' && entry.img instanceof ImageBitmap) {
+      try { entry.img.close(); } catch (_) {}
+    } else if (typeof HTMLCanvasElement !== 'undefined' && entry.img instanceof HTMLCanvasElement) {
+      entry.img.width = 0;
+      entry.img.height = 0;
+    }
+  };
+
+  const renderPage = async (pageNum) => {
+    if (destroyed || pageNum < 1 || pageNum > numPages) return null;
+    if (renderCache.has(pageNum)) {
+      const hit = renderCache.get(pageNum);
+      renderCache.delete(pageNum);
+      renderCache.set(pageNum, hit);
+      return hit;
+    }
+    if (inFlightRender.has(pageNum)) return inFlightRender.get(pageNum);
+
+    const task = (async () => {
+      const page = await doc.getPage(pageNum);
+      const dims = pageDims[pageNum] || (() => {
+        const vp1 = page.getViewport({ scale: 1.0 });
+        return { pw: vp1.width, ph: vp1.height };
+      })();
+      // High-res overview bitmap (~3600px longest side); zoomed views re-render directly from original PDF vectors
+      const targetScale = Math.min(3.5, Math.max(1.0, 3600 / Math.max(dims.pw, dims.ph)));
+      const vp = page.getViewport({ scale: targetScale });
+      const cw = Math.max(1, Math.round(vp.width));
+      const ch = Math.max(1, Math.round(vp.height));
+
+      const useBitmap = typeof createImageBitmap === 'function';
+      let targetCanvas;
+      if (useBitmap) {
+        if (!scratchCanvas) scratchCanvas = document.createElement('canvas');
+        targetCanvas = scratchCanvas;
+      } else {
+        targetCanvas = document.createElement('canvas');
+      }
+      targetCanvas.width = cw;
+      targetCanvas.height = ch;
+      const ctx = targetCanvas.getContext('2d', { alpha: false });
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, cw, ch);
+      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+      try { page.cleanup(); } catch (_) {}
+
+      let img;
+      if (useBitmap) {
+        img = await createImageBitmap(targetCanvas);
+        targetCanvas.width = 0;
+        targetCanvas.height = 0;
+      } else {
+        img = targetCanvas;
+      }
+
+      const entry = { img, width: cw, height: ch };
+      if (destroyed) {
+        disposeRenderedEntry(entry);
+        return null;
+      }
+      renderCache.set(pageNum, entry);
+      while (renderCache.size > LRU_MAX) {
+        const oldestKey = renderCache.keys().next().value;
+        const oldest = renderCache.get(oldestKey);
+        renderCache.delete(oldestKey);
+        disposeRenderedEntry(oldest);
+      }
+      return entry;
+    })().finally(() => {
+      inFlightRender.delete(pageNum);
+    });
+
+    inFlightRender.set(pageNum, task);
+    return task;
+  };
+
+  const renderViewport = (pageNum, u0, v0, u1, v1, fullPxW, fullPxH) => {
+    if (destroyed || pageNum < 1 || pageNum > numPages || typeof document === 'undefined') {
+      return Promise.resolve(null);
+    }
+    const reqId = ++vpReqSeq;
+    if (activeVpTask) {
+      try { activeVpTask.cancel(); } catch (_) {}
+    }
+
+    const run = async () => {
+      if (destroyed || reqId !== vpReqSeq) return null;
+      const cu0 = Math.max(0, Math.min(1, u0));
+      const cv0 = Math.max(0, Math.min(1, v0));
+      const cu1 = Math.max(cu0, Math.min(1, u1));
+      const cv1 = Math.max(cv0, Math.min(1, v1));
+      if (cu1 - cu0 < 1e-6 || cv1 - cv0 < 1e-6) return null;
+
+      const page = await doc.getPage(pageNum);
+      if (destroyed || reqId !== vpReqSeq) return null;
+      const dims = pageDims[pageNum] || (() => {
+        const vp1 = page.getViewport({ scale: 1.0 });
+        return { pw: vp1.width, ph: vp1.height };
+      })();
+
+      const MAX_TILE_DIM = 4096;
+      let pdfScale = Math.min(64, Math.max(0.5, fullPxW / Math.max(1, dims.pw)));
+      let vpFullW = dims.pw * pdfScale;
+      let vpFullH = dims.ph * pdfScale;
+      let cropX = Math.floor(cu0 * vpFullW);
+      let cropY = Math.floor(cv0 * vpFullH);
+      let cropX2 = Math.min(Math.ceil(vpFullW), Math.ceil(cu1 * vpFullW));
+      let cropY2 = Math.min(Math.ceil(vpFullH), Math.ceil(cv1 * vpFullH));
+      let tileW = Math.max(1, cropX2 - cropX);
+      let tileH = Math.max(1, cropY2 - cropY);
+
+      if (tileW > MAX_TILE_DIM || tileH > MAX_TILE_DIM) {
+        const shrink = MAX_TILE_DIM / Math.max(tileW, tileH);
+        pdfScale = Math.max(0.5, pdfScale * shrink);
+        vpFullW = dims.pw * pdfScale;
+        vpFullH = dims.ph * pdfScale;
+        cropX = Math.floor(cu0 * vpFullW);
+        cropY = Math.floor(cv0 * vpFullH);
+        cropX2 = Math.min(Math.ceil(vpFullW), Math.ceil(cu1 * vpFullW));
+        cropY2 = Math.min(Math.ceil(vpFullH), Math.ceil(cv1 * vpFullH));
+        tileW = Math.max(1, Math.min(MAX_TILE_DIM, cropX2 - cropX));
+        tileH = Math.max(1, Math.min(MAX_TILE_DIM, cropY2 - cropY));
+      }
+
+      const vp = page.getViewport({ scale: pdfScale, offsetX: -cropX, offsetY: -cropY });
+      const useBitmap = typeof createImageBitmap === 'function';
+      let targetCanvas;
+      if (useBitmap) {
+        if (!vpScratchCanvas) vpScratchCanvas = document.createElement('canvas');
+        targetCanvas = vpScratchCanvas;
+      } else {
+        targetCanvas = document.createElement('canvas');
+      }
+      targetCanvas.width = tileW;
+      targetCanvas.height = tileH;
+      const ctx = targetCanvas.getContext('2d', { alpha: false });
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, tileW, tileH);
+
+      const renderTask = page.render({ canvasContext: ctx, viewport: vp });
+      activeVpTask = renderTask;
+      try {
+        await renderTask.promise;
+      } catch (err) {
+        if (err && (err.name === 'RenderingCancelledException' || /cancel/i.test(String(err.message || '')))) {
+          return null;
+        }
+        throw err;
+      } finally {
+        if (activeVpTask === renderTask) activeVpTask = null;
+      }
+
+      if (destroyed || reqId !== vpReqSeq) {
+        if (!useBitmap) { targetCanvas.width = 0; targetCanvas.height = 0; }
+        return null;
+      }
+
+      let img;
+      if (useBitmap) {
+        img = await createImageBitmap(targetCanvas);
+        targetCanvas.width = 0;
+        targetCanvas.height = 0;
+      } else {
+        img = targetCanvas;
+      }
+
+      const entry = {
+        img,
+        width: tileW,
+        height: tileH,
+        u0: cropX / vpFullW,
+        v0: cropY / vpFullH,
+        u1: (cropX + tileW) / vpFullW,
+        v1: (cropY + tileH) / vpFullH,
+        fullW: vpFullW,
+        fullH: vpFullH,
+        pageNum,
+      };
+      if (destroyed || reqId !== vpReqSeq) {
+        disposeRenderedEntry(entry);
+        return null;
+      }
+      return entry;
+    };
+
+    const chained = vpRenderChain.catch(() => {}).then(run);
+    vpRenderChain = chained.catch(() => {});
+    return chained;
+  };
+
+  const getAnalyzeWorker = () => {
+    if (!canAnalyze || destroyed || !canUseProcessorWorker()) return null;
+    if (!analyzeWorker) {
+      analyzeWorker = createProcessorWorkerClient();
+      if (analyzeWorker) {
+        analyzeWorkerReady = analyzeWorker.call('initSchContext', {
+          OPS: pdfjs.OPS,
+          compPinsEntries: Array.from(compPinsMap.entries()),
+          validComps: Array.from(effComps || []),
+          validNets: Array.from(validNetSet),
+        }).catch(() => {
+          try { analyzeWorker?.terminate(); } catch (_) {}
+          analyzeWorker = null;
+          analyzeWorkerReady = null;
+        });
+      }
+    }
+    return analyzeWorker;
+  };
+
+  const applyAnalyzedResult = (pageNum, analyzed) => {
+    const pgObj = pagesOut[pageNum - 1];
+    if (!pgObj) return;
+    pgObj.wires = analyzed.wires || [];
+    pgObj.pins = analyzed.pins || [];
+
+    // Filter out false component hotspots that turned out to be symbol pin numbers
+    if (analyzed.ignoredCompBoxes && analyzed.ignoredCompBoxes.length && pgObj.hotspots.length) {
+      const dims = pageDims[pageNum];
+      const pw = dims ? dims.pw : 1;
+      const ph = dims ? dims.ph : 1;
+      pgObj.hotspots = pgObj.hotspots.filter((hs) => {
+        if (hs.k !== 'c') return true;
+        const cx = ((hs.b[0] + hs.b[2]) * 0.5) * pw;
+        const cy = (1.0 - (hs.b[1] + hs.b[3]) * 0.5) * ph;
+        return !analyzed.ignoredCompBoxes.some(
+          (ig) => ig.refdes === hs.id && Math.hypot(ig.cx - cx, ig.cy - cy) < 12
+        );
+      });
+    }
+
+    for (const w of pgObj.wires) {
+      registerPageRef(netPages, w.net, pageNum);
+    }
+    for (const pn of pgObj.pins) {
+      registerPageRef(pinPages, `${pn.ref}.${pn.pin}`, pageNum);
+      registerPageRef(compPages, pn.ref, pageNum);
+    }
+  };
+
+  const ensurePageAnalyzed = async (pageNum) => {
+    if (!canAnalyze || destroyed || pageNum < 1 || pageNum > numPages) return false;
+    if (analyzedFlags[pageNum]) return false;
+    if (inFlightAnalyze.has(pageNum)) {
+      await inFlightAnalyze.get(pageNum);
+      return true;
+    }
+
+    const task = (async () => {
+      const page = await doc.getPage(pageNum);
+      const dims = pageDims[pageNum];
+      const pw = dims.pw;
+      const ph = dims.ph;
+      const textContent = pendingTexts[pageNum] || (await page.getTextContent());
+      const opList = await page.getOperatorList();
+      try { page.cleanup(); } catch (_) {}
+      pendingTexts[pageNum] = null;
+
+      if (destroyed) return;
+      let analyzed = { wires: [], pins: [], ignoredCompBoxes: [] };
+      try {
+        const wClient = getAnalyzeWorker();
+        if (wClient && analyzeWorkerReady) {
+          await analyzeWorkerReady;
+          if (analyzeWorker && !destroyed) {
+            analyzed = await analyzeWorker.call('analyzePage', { opList, textContent, pw, ph });
+          } else {
+            analyzed = analyzeSchematicPage(
+              opList, pdfjs.OPS, textContent, pw, ph, compPinsMap, compUpper, netExact, netUpper, netNorm, validNetSet, singlePinComps
+            );
+          }
+        } else {
+          analyzed = analyzeSchematicPage(
+            opList, pdfjs.OPS, textContent, pw, ph, compPinsMap, compUpper, netExact, netUpper, netNorm, validNetSet, singlePinComps
+          );
+        }
+      } catch (_) {
+        try {
+          analyzed = analyzeSchematicPage(
+            opList, pdfjs.OPS, textContent, pw, ph, compPinsMap, compUpper, netExact, netUpper, netNorm, validNetSet, singlePinComps
+          );
+        } catch (__) {
+          analyzed = { wires: [], pins: [], ignoredCompBoxes: [] };
+        }
+      }
+
+      if (destroyed) return;
+      applyAnalyzedResult(pageNum, analyzed);
+      if (!analyzedFlags[pageNum]) {
+        analyzedFlags[pageNum] = 1;
+        analyzedCount++;
+      }
+    })().finally(() => {
+      inFlightAnalyze.delete(pageNum);
+    });
+
+    inFlightAnalyze.set(pageNum, task);
+    await task;
+    return true;
+  };
+
+  const startBackgroundAnalysis = (onPageDone, onAllDone) => {
+    if (bgStarted || destroyed) return;
+    bgStarted = true;
+    if (!canAnalyze || analyzedCount >= numPages) {
+      if (typeof onAllDone === 'function') onAllDone();
+      return;
+    }
+    const yieldTick = () => new Promise((r) => setTimeout(r, 0));
+    (async () => {
+      for (let p = 1; p <= numPages; p++) {
+        if (destroyed) return;
+        if (analyzedFlags[p]) continue;
+        await ensurePageAnalyzed(p);
+        if (destroyed) return;
+        if (typeof onPageDone === 'function') {
+          try { onPageDone(p, analyzedCount, numPages); } catch (_) {}
+        }
+        await yieldTick();
+      }
+      if (analyzeWorker) {
+        analyzeWorker.terminate();
+        analyzeWorker = null;
+        analyzeWorkerReady = null;
+      }
+      if (!destroyed && typeof onAllDone === 'function') {
+        try { onAllDone(); } catch (_) {}
+      }
+    })();
+  };
+
+  const destroy = () => {
+    if (destroyed) return;
+    destroyed = true;
+    vpReqSeq++;
+    if (activeVpTask) {
+      try { activeVpTask.cancel(); } catch (_) {}
+      activeVpTask = null;
+    }
+    if (analyzeWorker) {
+      analyzeWorker.terminate();
+      analyzeWorker = null;
+      analyzeWorkerReady = null;
+    }
+    for (const entry of renderCache.values()) disposeRenderedEntry(entry);
+    renderCache.clear();
+    if (scratchCanvas) {
+      scratchCanvas.width = 0;
+      scratchCanvas.height = 0;
+      scratchCanvas = null;
+    }
+    if (vpScratchCanvas) {
+      vpScratchCanvas.width = 0;
+      vpScratchCanvas.height = 0;
+      vpScratchCanvas = null;
+    }
+    pendingTexts.fill(null);
+    try { doc.destroy(); } catch (_) {}
+  };
+
+  const pdfRuntime = {
+    numPages,
+    getAnalyzedCount: () => analyzedCount,
+    isPageAnalyzed: (p) => Boolean(analyzedFlags[p]),
+    renderPage,
+    renderViewport,
+    ensurePageAnalyzed,
+    startBackgroundAnalysis,
+    destroy,
+  };
+
+  // Pre-render & analyze ONLY the initial sheet so the viewer opens immediately with full cross-probing on page 1
+  if (onProgress) onProgress(`Preparing initial schematic sheet (${defaultPageNum}/${numPages})...`);
+  if (typeof document !== 'undefined') {
+    await renderPage(defaultPageNum);
+  }
+  if (canAnalyze) {
+    await ensurePageAnalyzed(defaultPageNum);
+  }
+
+  return {
+    source: file.name,
+    pages: pagesOut,
+    pageBlobs: [],
+    comp_pages: compPages,
+    net_pages: netPages,
+    pin_pages: pinPages,
+    pdfRuntime,
+  };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 6B. Siemens VisECAD (.ccz) Parser & Vector Schematic Renderer
+// ─────────────────────────────────────────────────────────────────────────────
+
+function cczTransformPt(lx, ly, cx, cy, angleRad, mirror) {
+  const m = Number(mirror) || 0;
+  const mx = m === 1 || m === 3 ? -lx : lx;
+  const my = m === 2 ? -ly : ly;
+  const c = Math.cos(angleRad || 0);
+  const s = Math.sin(angleRad || 0);
+  return [cx + mx * c - my * s, cy + mx * s + my * c];
+}
+
+function expandCczBulgePoints(rawPnts, closed, maxSegDeg = 12.0) {
+  const n = rawPnts.length;
+  if (!n) return [];
+  const out = [[rawPnts[0].x, rawPnts[0].y]];
+  const edgeCount = closed ? n : n - 1;
+  for (let i = 0; i < edgeCount; i++) {
+    const p1 = rawPnts[i];
+    const p2 = rawPnts[(i + 1) % n];
+    const b = p1.bulge || 0;
+    if (Math.abs(b) > 1e-6) {
+      const dx = p2.x - p1.x;
+      const dy = p2.y - p1.y;
+      const chord = Math.hypot(dx, dy);
+      if (chord > 1e-9) {
+        const sweep = 4.0 * Math.atan(b);
+        const h = ((chord / 2.0) * (1.0 - b * b)) / (2.0 * b);
+        const nx = -dy / chord;
+        const ny = dx / chord;
+        const xc = (p1.x + p2.x) / 2.0 + nx * h;
+        const yc = (p1.y + p2.y) / 2.0 + ny * h;
+        const R = Math.hypot(p1.x - xc, p1.y - yc);
+        const a0 = Math.atan2(p1.y - yc, p1.x - xc);
+        const steps = Math.max(2, Math.min(48, Math.ceil((Math.abs(sweep) * 180.0) / Math.PI / maxSegDeg)));
+        for (let k = 1; k <= steps; k++) {
+          const a = a0 + (sweep * k) / steps;
+          out.push([xc + R * Math.cos(a), yc + R * Math.sin(a)]);
+        }
+        continue;
+      }
+    }
+    out.push([p2.x, p2.y]);
+  }
+  return out;
+}
+
+function readCczPolyPoints(polyEl) {
+  const pnts = [];
+  for (let c = polyEl.firstElementChild; c; c = c.nextElementSibling) {
+    if (c.tagName !== 'Pnt') continue;
+    const x = parseFloat(c.getAttribute('x') || '0');
+    const y = parseFloat(c.getAttribute('y') || '0');
+    const bulge = parseFloat(c.getAttribute('bulge') || '0');
+    if (Number.isFinite(x) && Number.isFinite(y)) {
+      pnts.push({ x, y, bulge: Number.isFinite(bulge) ? bulge : 0 });
+    }
+  }
+  return pnts;
+}
+
+function decodeCczText(raw) {
+  let s = String(raw || '');
+  if (!s) return '';
+  // Decode up to 2 passes to handle double-encoded CAMCAD entities like "&amp;#xa;"
+  for (let pass = 0; pass < 2; pass++) {
+    const next = s
+      .replace(/&#x([0-9a-fA-F]+);/gi, (_, hex) => {
+        const cp = parseInt(hex, 16);
+        return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+      })
+      .replace(/&#(\d+);/g, (_, dec) => {
+        const cp = parseInt(dec, 10);
+        return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+      })
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/&quot;/gi, '"')
+      .replace(/&apos;/gi, "'")
+      .replace(/&amp;/gi, '&');
+    if (next === s) break;
+    s = next;
+  }
+  return s.replace(/\r\n?/g, '\n').replace(/\t/g, '  ');
+}
+
+function readCczAttribs(el, kwMap) {
+  const out = {};
+  for (let c = el.firstElementChild; c; c = c.nextElementSibling) {
+    if (c.tagName !== 'Attrib') continue;
+    const kIdx = c.getAttribute('key') || '';
+    const kName = kwMap.get(kIdx) || kIdx;
+    if (!kName || isUnsafeKey(kName)) continue;
+    out[kName] = decodeCczText(c.getAttribute('val') || '');
+  }
+  return out;
+}
+
+function decodeCczBytes(bytes) {
+  try {
+    return new TextDecoder('iso-8859-1').decode(bytes);
+  } catch (_) {
+    return new TextDecoder('utf-8').decode(bytes);
+  }
+}
+
+async function readCczXmlText(file) {
+  const buf = await file.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  if (bytes.length < 4) {
+    throw new Error(`VisECAD file "${file.name}" is empty or truncated.`);
+  }
+
+  let target = null;
+  // 1. Standard ZIP-compressed .ccz (PK\x03\x04)
+  if (bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04) {
+    const zip = await parseZip(buf);
+    const targetName = zip.names.find((n) => /\.(cc|xml)$/i.test(n)) || zip.names[0] || '';
+    target = targetName ? await zip.readBytes(targetName) : null;
+  } else if (bytes[0] === 0x1f && bytes[1] === 0x8b) {
+    // 2. GZIP-compressed .ccz
+    target = await decompressStreamBytes(bytes, 'gzip');
+  } else {
+    // 3. Uncompressed plain-text CAMCAD XML saved with .ccz or .cc extension
+    let off = 0;
+    if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) off = 3; // UTF-8 BOM
+    while (off < Math.min(bytes.length, 64) && (bytes[off] === 0x20 || bytes[off] === 0x09 || bytes[off] === 0x0d || bytes[off] === 0x0a)) {
+      off++;
+    }
+    if (off < bytes.length && bytes[off] === 0x3c) { // '<'
+      target = off > 0 ? bytes.subarray(off) : bytes;
+    }
+  }
+
+  if (!target) {
+    throw new Error(`VisECAD file "${file.name}" is neither a valid ZIP/GZIP archive nor plain CAMCAD XML.`);
+  }
+
+  const xmlText = decodeCczBytes(target);
+  if (/<CCZEncrypt\b/i.test(xmlText.slice(0, 512))) {
+    throw new Error(`"${file.name}" is an encrypted VisECAD file (<CCZEncrypt>) and cannot be opened directly. Please export an unencrypted .ccz/.cc file instead.`);
+  }
+  return xmlText;
+}
+
+async function classifyCczFile(file) {
+  const byName = guessCczRoleFromName(file.name);
+  if (byName) return byName;
+  const xmlText = await readCczXmlText(file);
+  const fileTagMatch = xmlText.match(/<File\b[^>]*\bgeomType="(\d+)"/i);
+  if (fileTagMatch) {
+    return fileTagMatch[1] === '17' ? 'schCcz' : 'pcbCcz';
+  }
+  if (xmlText.includes('SymbolGraphic') || xmlText.includes('SignalGraphic')) {
+    return 'schCcz';
+  }
+  return 'pcbCcz';
+}
+
+async function parseCczDocument(file) {
+  const xmlText = await readCczXmlText(file);
+  const doc = new DOMParser().parseFromString(xmlText, 'application/xml');
+  const parseErr = doc.querySelector('parsererror');
+  if (parseErr) {
+    throw new Error(`Invalid CAMCAD XML inside "${file.name}": ${parseErr.textContent?.slice(0, 120) || 'parse error'}`);
+  }
+  const root = doc.documentElement;
+  if (!root || root.tagName !== 'CCDoc') {
+    throw new Error(`Unsupported XML root "${root?.tagName || ''}" in "${file.name}" (expected <CCDoc>).`);
+  }
+
+  const kwMap = new Map();
+  const kwParent = root.querySelector(':scope > Keywords');
+  if (kwParent) {
+    for (let c = kwParent.firstElementChild; c; c = c.nextElementSibling) {
+      if (c.tagName === 'Keyword') {
+        kwMap.set(c.getAttribute('index') || '', c.getAttribute('CCKeyword') || '');
+      }
+    }
+  }
+
+  const layers = new Map();
+  const layersParent = root.querySelector(':scope > Layers');
+  if (layersParent) {
+    for (let c = layersParent.firstElementChild; c; c = c.nextElementSibling) {
+      if (c.tagName !== 'Layer') continue;
+      const num = c.getAttribute('num') || '';
+      layers.set(num, {
+        num,
+        name: c.getAttribute('name') || `Layer_${num}`,
+        layerType: parseInt(c.getAttribute('layerType') || '0', 10),
+        color: parseInt(c.getAttribute('color') || '0', 10),
+        mirror: c.getAttribute('mirror') || '',
+        electricStackup: parseInt(c.getAttribute('electricStackup') || '0', 10),
+        artworkStackup: parseInt(c.getAttribute('artworkStackup') || '0', 10),
+      });
+    }
+  }
+
+  const geoms = new Map();
+  const geomsParent = root.querySelector(':scope > Geometries');
+  if (geomsParent) {
+    for (let c = geomsParent.firstElementChild; c; c = c.nextElementSibling) {
+      if (c.tagName === 'Geometry') {
+        geoms.set(c.getAttribute('num') || '', c);
+      }
+    }
+  }
+
+  const widths = new Map();
+  const wtParent = root.querySelector(':scope > WidthTable');
+  if (wtParent) {
+    for (let c = wtParent.firstElementChild; c; c = c.nextElementSibling) {
+      if (c.tagName !== 'Width') continue;
+      const idx = c.getAttribute('index') || '';
+      const gNum = c.getAttribute('geomNum') || '';
+      const g = geoms.get(gNum);
+      const sz = g ? parseFloat(g.getAttribute('sizeA') || '0') : 0;
+      widths.set(idx, Number.isFinite(sz) ? sz : 0);
+    }
+  }
+
+  const fileEl = root.querySelector(':scope > Files > File');
+  return { root, kwMap, layers, geoms, widths, fileEl };
+}
+
+function getCczApertureShape(geomEl, geoms) {
+  if (!geomEl) return { st: 0, w: 0.2, h: 0.2 };
+  const shape = parseInt(geomEl.getAttribute('shape') || '1', 10);
+  const sizeA = parseFloat(geomEl.getAttribute('sizeA') || '0');
+  const sizeB = parseFloat(geomEl.getAttribute('sizeB') || '0');
+  if (shape === 1) {
+    const d = sizeA > 0 ? sizeA : 0.2;
+    return { st: 0, w: roundNum(d), h: roundNum(d) };
+  }
+  if (shape === 2) {
+    const d = sizeA > 0 ? sizeA : 0.2;
+    return { st: 1, w: roundNum(d), h: roundNum(d) };
+  }
+  if (shape === 3) {
+    const w = sizeA > 0 ? sizeA : 0.2;
+    const h = sizeB > 0 ? sizeB : w;
+    return { st: 1, w: roundNum(w), h: roundNum(h) };
+  }
+  if (shape === 4 || shape === 5) {
+    const w = sizeA > 0 ? sizeA : 0.2;
+    const h = sizeB > 0 ? sizeB : w;
+    return { st: 2, w: roundNum(w), h: roundNum(h) };
+  }
+  if (shape === 6) {
+    // Custom polygon aperture: sizeA holds the polygon geometry number
+    const customG = geoms.get(String(Math.round(sizeA)));
+    if (customG) {
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      const pnts = customG.getElementsByTagName('Pnt');
+      for (let i = 0; i < pnts.length; i++) {
+        const x = parseFloat(pnts[i].getAttribute('x') || '0');
+        const y = parseFloat(pnts[i].getAttribute('y') || '0');
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+      if (Number.isFinite(minX) && maxX > minX && maxY > minY) {
+        return { st: 1, w: roundNum(maxX - minX), h: roundNum(maxY - minY) };
+      }
+    }
+  }
+  return { st: 0, w: roundNum(sizeA > 0 ? sizeA : 0.2), h: roundNum(sizeA > 0 ? sizeA : 0.2) };
+}
+
+async function parsePcbCczFile(file, onProgress) {
+  const report = (msg) => {
+    if (typeof onProgress === 'function') onProgress(msg);
+  };
+  report(`Parsing VisECAD PCB (${file.name})...`);
+  const { root, kwMap, layers, geoms, widths, fileEl } = await parseCczDocument(file);
+  if (!fileEl) {
+    throw new Error(`VisECAD PCB file "${file.name}" has no <File> entry.`);
+  }
+  const topGeomNum = fileEl.getAttribute('geomNum') || '';
+  const topGeom = geoms.get(topGeomNum);
+  if (!topGeom) {
+    throw new Error(`VisECAD PCB file "${file.name}" is missing top geometry #${topGeomNum}.`);
+  }
+
+  // 1. Nets & component pin-to-net mapping
+  const netNames = ['$NONE$'];
+  const netNameToIdx = new Map([['$NONE$', 0]]);
+  const compPinNets = new Map(); // "REF|PIN" -> netName
+  const compNetSets = new Map(); // "REF" -> Set<netName>
+  const compPinCoordsFromNets = new Map(); // "REF" -> [{ pin, x, y, net }]
+
+  const netEls = root.getElementsByTagName('Net');
+  for (let i = 0; i < netEls.length; i++) {
+    const nEl = netEls[i];
+    const nName = (nEl.getAttribute('name') || '').trim();
+    if (!nName || nName === '(Net0)') continue;
+    let nIdx = netNameToIdx.get(nName);
+    if (nIdx === undefined) {
+      nIdx = netNames.length;
+      netNames.push(nName);
+      netNameToIdx.set(nName, nIdx);
+    }
+    for (let cp = nEl.firstElementChild; cp; cp = cp.nextElementSibling) {
+      if (cp.tagName !== 'CompPin') continue;
+      const comp = (cp.getAttribute('comp') || '').trim();
+      const pin = (cp.getAttribute('pin') || '').trim();
+      if (!comp || !pin) continue;
+      compPinNets.set(`${comp}|${pin}`, nName);
+      if (!compNetSets.has(comp)) compNetSets.set(comp, new Set());
+      compNetSets.get(comp).add(nName);
+      if (cp.getAttribute('pinCoords') === '1') {
+        const px = parseFloat(cp.getAttribute('x') || '0');
+        const py = parseFloat(cp.getAttribute('y') || '0');
+        if (!compPinCoordsFromNets.has(comp)) compPinCoordsFromNets.set(comp, []);
+        compPinCoordsFromNets.get(comp).push({ pin, x: roundNum(px), y: roundNum(py), net: nName });
+      }
+    }
+  }
+
+  // 2. Assembly variants (DNP / LOADED status)
+  const dnpSet = new Set();
+  const variantEls = root.getElementsByTagName('Variant');
+  let defaultVar = null;
+  for (let i = 0; i < variantEls.length; i++) {
+    const vName = (variantEls[i].getAttribute('name') || '').toLowerCase();
+    if (vName.includes('default')) {
+      defaultVar = variantEls[i];
+      break;
+    }
+  }
+  if (!defaultVar && variantEls.length > 0) defaultVar = variantEls[variantEls.length - 1];
+  if (defaultVar) {
+    for (let vi = defaultVar.firstElementChild; vi; vi = vi.nextElementSibling) {
+      if (vi.tagName !== 'VariantItem') continue;
+      const ref = (vi.getAttribute('name') || '').trim();
+      const attrs = readCczAttribs(vi, kwMap);
+      const loaded = String(attrs.LOADED || '').trim().toUpperCase();
+      if (ref && (loaded === 'FALSE' || loaded === '0' || loaded === 'NO')) {
+        dnpSet.add(ref);
+      }
+    }
+  }
+
+  // 3. Layer classification & PadLayer -> Copper mapping
+  const copperLayers = [];
+  const stackupToCopperNum = new Map();
+  const padLayerToCopperNum = new Map();
+  let drillLayerNum = null;
+  let maskTopNum = null;
+  let maskBotNum = null;
+  let pasteTopNum = null;
+  let pasteBotNum = null;
+  let boardOutlineNum = null;
+
+  for (const lyr of layers.values()) {
+    const lt = lyr.layerType;
+    if (lt === 1 || lt === 2 || lt === 3) {
+      copperLayers.push(lyr);
+      if (lyr.electricStackup > 0) stackupToCopperNum.set(lyr.electricStackup, lyr.num);
+    } else if (lt === 24 && drillLayerNum === null) {
+      drillLayerNum = lyr.num;
+    } else if (lt === 13 && maskTopNum === null) {
+      maskTopNum = lyr.num;
+    } else if (lt === 14 && maskBotNum === null) {
+      maskBotNum = lyr.num;
+    } else if (lt === 11 && pasteTopNum === null) {
+      pasteTopNum = lyr.num;
+    } else if (lt === 12 && pasteBotNum === null) {
+      pasteBotNum = lyr.num;
+    } else if (lt === 28 && boardOutlineNum === null) {
+      boardOutlineNum = lyr.num;
+    }
+  }
+  for (const lyr of layers.values()) {
+    const lt = lyr.layerType;
+    if (lt === 6 || lt === 7 || lt === 8) {
+      const target = stackupToCopperNum.get(lyr.electricStackup);
+      if (target) padLayerToCopperNum.set(lyr.num, target);
+    }
+  }
+
+  copperLayers.sort((a, b) => (a.electricStackup || 999) - (b.electricStackup || 999));
+  const topCopperName = copperLayers[0]?.name || '';
+  const botCopperName = copperLayers.length >= 2 ? copperLayers[copperLayers.length - 1].name : '';
+
+  const layerBuckets = new Map(); // canonical layerNum -> layerOut object
+  const layersOut = [];
+
+  copperLayers.forEach((lyr, idx) => {
+    const side = lyr.name === topCopperName ? 'top' : lyr.name === botCopperName ? 'bot' : 'inner';
+    const obj = {
+      name: lyr.name,
+      label: `${lyr.name} (Copper L${idx + 1})`,
+      type: side === 'inner' ? 'MIXED' : 'SIGNAL',
+      group: 'copper',
+      side,
+      color: COPPER_COLORS[idx % COPPER_COLORS.length],
+      start_layer: '',
+      end_layer: '',
+      pads: [],
+      lines: [],
+      arcs: [],
+      polys: [],
+    };
+    layerBuckets.set(lyr.num, obj);
+    layersOut.push(obj);
+  });
+
+  if (drillLayerNum !== null) {
+    const lyr = layers.get(drillLayerNum);
+    const obj = {
+      name: lyr.name,
+      label: `${lyr.name} (Drill)`,
+      type: 'DRILL',
+      group: 'drill',
+      side: 'both',
+      color: DRILL_COLORS[0],
+      start_layer: topCopperName,
+      end_layer: botCopperName,
+      pads: [],
+      lines: [],
+      arcs: [],
+      polys: [],
+    };
+    layerBuckets.set(drillLayerNum, obj);
+    layersOut.push(obj);
+  }
+
+  const miscSpecs = [
+    [maskTopNum, 'SOLDER_MASK', 'solder_mask', 'top', '#74B816', 'Solder Mask'],
+    [maskBotNum, 'SOLDER_MASK', 'solder_mask', 'bot', '#15AABF', 'Solder Mask'],
+    [pasteTopNum, 'SOLDER_PASTE', 'solder_paste', 'top', '#FAB005', 'Solder Paste'],
+    [pasteBotNum, 'SOLDER_PASTE', 'solder_paste', 'bot', '#FF6B6B', 'Solder Paste'],
+  ];
+  for (const [lNum, lType, group, side, color, pretty] of miscSpecs) {
+    if (lNum === null) continue;
+    const lyr = layers.get(lNum);
+    const obj = {
+      name: lyr.name,
+      label: `${lyr.name} (${pretty})`,
+      type: lType,
+      group,
+      side,
+      color,
+      start_layer: '',
+      end_layer: '',
+      pads: [],
+      lines: [],
+      arcs: [],
+      polys: [],
+    };
+    layerBuckets.set(lNum, obj);
+    layersOut.push(obj);
+  }
+
+  const resolveBucket = (rawLayerNum, mirrorToBottom = false) => {
+    let lNum = String(rawLayerNum || '');
+    if (mirrorToBottom) {
+      const lyr = layers.get(lNum);
+      if (lyr && lyr.mirror) lNum = lyr.mirror;
+    }
+    if (padLayerToCopperNum.has(lNum)) lNum = padLayerToCopperNum.get(lNum);
+    return layerBuckets.get(lNum) || null;
+  };
+
+  // Helper to emit a PolyStruct into a bucket
+  const emitPolyStructToBucket = (psEl, bucket, netIdx, cx = 0, cy = 0, ang = 0, mirror = 0) => {
+    if (!bucket) return;
+    const polyContours = [];
+    for (let c = psEl.firstElementChild; c; c = c.nextElementSibling) {
+      if (c.tagName !== 'Poly') continue;
+      const closed = c.getAttribute('closed') === '1';
+      const filled = c.getAttribute('filled') === '1';
+      const isVoid = c.getAttribute('void') === '1';
+      const wIdx = c.getAttribute('widthIndex') || '0';
+      const wVal = widths.get(wIdx) || 0;
+      const rawPnts = readCczPolyPoints(c);
+      if (rawPnts.length < 2) continue;
+      const expanded = expandCczBulgePoints(rawPnts, closed, 15.0).map(([px, py]) => {
+        const [tx, ty] = cczTransformPt(px, py, cx, cy, ang, mirror);
+        return [roundNum(tx), roundNum(ty)];
+      });
+      if ((filled || isVoid) && expanded.length >= 3) {
+        polyContours.push({ i: isVoid ? 0 : 1, pts: expanded });
+      } else {
+        const strokeW = roundNum(wVal > 0.005 ? wVal : 0.1);
+        for (let k = 0; k < expanded.length - 1; k++) {
+          const [x1, y1] = expanded[k];
+          const [x2, y2] = expanded[k + 1];
+          if (Math.abs(x2 - x1) < 1e-5 && Math.abs(y2 - y1) < 1e-5) continue;
+          bucket.lines.push([x1, y1, x2, y2, strokeW, netIdx]);
+        }
+      }
+    }
+    if (polyContours.length) {
+      bucket.polys.push({ n: netIdx, c: polyContours });
+    }
+  };
+
+  // Helper to emit padstack geometry (vias or component pins)
+  const emitPadstack = (padGeom, wx, wy, totalAngRad, mirrorToBottom, netIdx, isVia) => {
+    if (!padGeom) return;
+    const datas = padGeom.querySelector(':scope > Datas');
+    if (!datas) return;
+    const rotDeg = roundNum((-totalAngRad * 180.0) / Math.PI, 1);
+    for (let c = datas.firstElementChild; c; c = c.nextElementSibling) {
+      if (c.tagName !== 'Insert') continue;
+      const itype = c.getAttribute('insertType') || '';
+      const lNum = c.getAttribute('layer') || '';
+      const childG = geoms.get(c.getAttribute('geomNum') || '');
+      if (!childG) continue;
+      if (itype === '13' || childG.getAttribute('geomType') === '20') {
+        const drillBucket = drillLayerNum !== null ? layerBuckets.get(drillLayerNum) : null;
+        if (drillBucket) {
+          const d = parseFloat(childG.getAttribute('toolSize') || '0.2');
+          const sz = roundNum(d > 0 ? d : 0.2);
+          drillBucket.pads.push([roundNum(wx), roundNum(wy), 0, sz, sz, 0, netIdx, 1]);
+        }
+      } else if (childG.getAttribute('geomType') === '0') {
+        const bucket = resolveBucket(lNum, mirrorToBottom);
+        if (!bucket) continue;
+        const ap = getCczApertureShape(childG, geoms);
+        const childAng = parseFloat(c.getAttribute('angle') || '0');
+        const deg = roundNum((-(totalAngRad + childAng) * 180.0) / Math.PI, 1);
+        bucket.pads.push([roundNum(wx), roundNum(wy), ap.st, ap.w, ap.h, deg || rotDeg, netIdx, isVia ? 1 : 0]);
+      }
+    }
+  };
+
+  // 4. Walk top geometry <Datas>
+  const profileContours = [];
+  const components = [];
+  const cczBom = {};
+  const topDatas = topGeom.querySelector(':scope > Datas');
+
+  if (topDatas) {
+    for (let el = topDatas.firstElementChild; el; el = el.nextElementSibling) {
+      if (el.tagName === 'PolyStruct') {
+        const lNum = el.getAttribute('layer') || '';
+        if (boardOutlineNum !== null && lNum === boardOutlineNum) {
+          for (let c = el.firstElementChild; c; c = c.nextElementSibling) {
+            if (c.tagName !== 'Poly') continue;
+            const rawPnts = readCczPolyPoints(c);
+            if (rawPnts.length < 3) continue;
+            const pts = expandCczBulgePoints(rawPnts, true, 10.0).map(([x, y]) => [roundNum(x), roundNum(y)]);
+            profileContours.push({ i: 1, pts });
+          }
+          continue;
+        }
+        const bucket = resolveBucket(lNum, false);
+        if (!bucket) continue;
+        const attrs = readCczAttribs(el, kwMap);
+        const netIdx = netNameToIdx.get(attrs.NETNAME || '') || 0;
+        emitPolyStructToBucket(el, bucket, netIdx);
+      } else if (el.tagName === 'Insert') {
+        const itype = el.getAttribute('insertType') || '';
+        const cx = parseFloat(el.getAttribute('x') || '0');
+        const cy = parseFloat(el.getAttribute('y') || '0');
+        const ang = parseFloat(el.getAttribute('angle') || '0');
+        const mirror = parseInt(el.getAttribute('mirror') || '0', 10);
+        const placeBottom = el.getAttribute('placeBottom') === '1';
+        const g = geoms.get(el.getAttribute('geomNum') || '');
+
+        if (itype === '1') {
+          // Via
+          const attrs = readCczAttribs(el, kwMap);
+          const netIdx = netNameToIdx.get(attrs.NETNAME || '') || 0;
+          emitPadstack(g, cx, cy, ang, false, netIdx, true);
+        } else if (itype === '3' || itype === '9') {
+          // Component (3) or Test Point (9)
+          const refdes = (el.getAttribute('refName') || '').trim();
+          if (!refdes || isUnsafeKey(refdes)) continue;
+          const attrs = readCczAttribs(el, kwMap);
+          const side = placeBottom ? 'bot' : 'top';
+          const pins = [];
+          const outlinePts = [];
+
+          if (g) {
+            const gDatas = g.querySelector(':scope > Datas');
+            if (gDatas) {
+              for (let c = gDatas.firstElementChild; c; c = c.nextElementSibling) {
+                if (c.tagName === 'Insert' && c.getAttribute('insertType') === '2') {
+                  const pinName = (c.getAttribute('refName') || '').trim() || String(pins.length + 1);
+                  const lx = parseFloat(c.getAttribute('x') || '0');
+                  const ly = parseFloat(c.getAttribute('y') || '0');
+                  const pAng = parseFloat(c.getAttribute('angle') || '0');
+                  const [wx, wy] = cczTransformPt(lx, ly, cx, cy, ang, mirror);
+                  const netName = compPinNets.get(`${refdes}|${pinName}`) || '';
+                  const netIdx = netNameToIdx.get(netName) || 0;
+                  pins.push({ pin: pinName, x: roundNum(wx), y: roundNum(wy), net: netName });
+                  const padG = geoms.get(c.getAttribute('geomNum') || '');
+                  emitPadstack(padG, wx, wy, ang + pAng, placeBottom, netIdx, false);
+                } else if (c.tagName === 'PolyStruct') {
+                  const clNum = c.getAttribute('layer') || '';
+                  const clInfo = layers.get(clNum);
+                  const clType = clInfo ? clInfo.layerType : 0;
+                  const clName = clInfo ? clInfo.name.toUpperCase() : '';
+                  // Collect body outline from placement/assembly outline layers
+                  if (clType === 33 || clType === 57 || clType === 25 || clType === 26 || clName.includes('OUTLINE')) {
+                    for (let p = c.firstElementChild; p; p = p.nextElementSibling) {
+                      if (p.tagName !== 'Poly') continue;
+                      for (const pt of readCczPolyPoints(p)) {
+                        outlinePts.push(cczTransformPt(pt.x, pt.y, cx, cy, ang, mirror));
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          // Fallback pins from Nets/CompPin if footprint had none
+          if (!pins.length && compPinCoordsFromNets.has(refdes)) {
+            pins.push(...compPinCoordsFromNets.get(refdes));
+          }
+
+          // Compute component bbox & poly
+          let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+          const ptsForBox = outlinePts.length ? outlinePts : pins.map((p) => [p.x, p.y]);
+          for (const [px, py] of ptsForBox) {
+            if (px < minX) minX = px;
+            if (px > maxX) maxX = px;
+            if (py < minY) minY = py;
+            if (py > maxY) maxY = py;
+          }
+          if (!Number.isFinite(minX)) {
+            minX = cx - 0.4; maxX = cx + 0.4; minY = cy - 0.4; maxY = cy + 0.4;
+          } else if (maxX - minX < 0.25 || maxY - minY < 0.25) {
+            const pad = 0.2;
+            minX -= pad; maxX += pad; minY -= pad; maxY += pad;
+          }
+          const bbox = [roundNum(minX), roundNum(minY), roundNum(maxX), roundNum(maxY)];
+          const poly = [
+            [bbox[0], bbox[1]],
+            [bbox[2], bbox[1]],
+            [bbox[2], bbox[3]],
+            [bbox[0], bbox[3]],
+          ];
+
+          const pkgName =
+            attrs.TopPartGeometry ||
+            attrs.BottomPartGeometry ||
+            attrs['Cell Name'] ||
+            attrs.PACKAGETYPE ||
+            (g ? g.getAttribute('originalName') || '' : '');
+          const partNum = attrs['Part Number'] || attrs.PARTNUMBER || attrs.PARTNO || attrs['$$DEVICE$$'] || '';
+
+          const netsArr = Array.from(compNetSets.get(refdes) || []);
+          components.push({
+            refdes,
+            side,
+            x: roundNum(cx),
+            y: roundNum(cy),
+            rot: roundNum((ang * 180.0) / Math.PI, 2),
+            pkg: pkgName,
+            part: partNum,
+            bbox,
+            poly,
+            pins,
+            nets: netsArr,
+          });
+
+          const val = attrs.Value || attrs.Resistance || attrs.Capacitance || '';
+          const tol = attrs.Tolerance || '';
+          const volt = attrs['Max Voltage'] || '';
+          const desc = attrs['Engineering Description'] || '';
+          const gpn = attrs['Generic Part Number'] || '';
+          const dxdb = attrs.DXDB_LIBNAME || '';
+          const sheetBlock = attrs.SSheet || '';
+          cczBom[refdes] = {
+            mpn: gpn || attrs.MPN || partNum || '',
+            mfg: '',
+            value: val,
+            tolerance: tol,
+            voltage: volt,
+            dielectric: '',
+            package: pkgName,
+            desc,
+            status: dnpSet.has(refdes) ? 'DNP' : 'POPULATED',
+            block: sheetBlock,
+            library: dxdb,
+            cell: pkgName,
+            dxdb_lib: dxdb,
+            in_bom: true,
+            in_ccz: true,
+            pin_count: pins.length,
+          };
+        }
+      }
+    }
+  }
+
+  // 5. Compute overall board bbox
+  const allX = [];
+  const allY = [];
+  for (const c of profileContours) {
+    for (const [px, py] of c.pts) {
+      allX.push(px);
+      allY.push(py);
+    }
+  }
+  if (!allX.length) {
+    const bboxLayers = layersOut.filter((l) => l.group === 'copper' || l.group === 'drill');
+    const scanLayers = bboxLayers.length ? bboxLayers : layersOut;
+    for (const lyr of scanLayers) {
+      for (const p of lyr.pads) {
+        allX.push(p[0]);
+        allY.push(p[1]);
+      }
+      if (!allX.length) {
+        for (const s of lyr.lines) {
+          allX.push(s[0], s[2]);
+          allY.push(s[1], s[3]);
+        }
+      }
+    }
+  }
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (let i = 0; i < allX.length; i++) {
+    const x = allX[i];
+    const y = allY[i];
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  const bbox = [
+    roundNum(allX.length ? minX : 0.0),
+    roundNum(allY.length ? minY : 0.0),
+    roundNum(allX.length ? maxX : 10.0),
+    roundNum(allY.length ? maxY : 10.0),
+  ];
+
+  const pcb = {
+    source: file.name,
+    step: fileEl.getAttribute('name') || 'PCB',
+    bbox,
+    top_copper: topCopperName,
+    bot_copper: botCopperName,
+    profile: profileContours,
+    nets: netNames,
+    layers: layersOut,
+    components,
+  };
+  return { pcb, cczBom };
+}
+
+async function processSchematicCcz(file, validComponents, validNets, compPinsMap, onProgress) {
+  const report = (msg) => {
+    if (typeof onProgress === 'function') onProgress(msg);
+  };
+  report(`Parsing VisECAD Schematic (${file.name})...`);
+  const { root, kwMap, layers, geoms, widths } = await parseCczDocument(file);
+
+  // 1. Parse schematic Nets -> pin/port connectivity & schNetPins
+  const schNetPins = {};
+  const schPinToNet = new Map(); // "REF|PIN" or "INST|PORT" -> netName
+  const schParts = {}; // refdes -> { library, cell, dxdb_lib, edif_pins: [] }
+  const instToRef = new Map();
+  const schCompsSet = new Set();
+  const schNetsSet = new Set();
+
+  // Map all component inserts first so we can resolve INSTANCENAME -> Designator
+  const allInserts = root.getElementsByTagName('Insert');
+  for (let i = 0; i < allInserts.length; i++) {
+    const ins = allInserts[i];
+    if (ins.getAttribute('insertType') !== '11') continue;
+    const attrs = readCczAttribs(ins, kwMap);
+    const ref = (attrs.Designator || attrs.compDesignator || attrs.REFNAME || '').trim();
+    const inst = (attrs.INSTANCENAME || ins.getAttribute('refName') || '').trim();
+    if (ref && !isUnsafeKey(ref)) schCompsSet.add(ref);
+    if (ref && inst) instToRef.set(inst, ref);
+  }
+
+  const netEls = root.getElementsByTagName('Net');
+  for (let i = 0; i < netEls.length; i++) {
+    const nEl = netEls[i];
+    const netName = (nEl.getAttribute('name') || '').trim();
+    if (!netName || isUnsafeKey(netName)) continue;
+    schNetsSet.add(netName);
+    const pairs = [];
+    for (let cp = nEl.firstElementChild; cp; cp = cp.nextElementSibling) {
+      if (cp.tagName !== 'CompPin') continue;
+      const attrs = readCczAttribs(cp, kwMap);
+      const inst = (cp.getAttribute('comp') || '').trim();
+      const portName = (cp.getAttribute('pin') || '').trim();
+      const ref = (attrs.compDesignator || instToRef.get(inst) || '').trim();
+      const pinNum = (attrs.pinDesignator || portName).trim();
+      if (ref && pinNum) {
+        schPinToNet.set(`${ref}|${pinNum}`, netName);
+        if (portName) schPinToNet.set(`${ref}|${portName}`, netName);
+        pairs.push([ref, pinNum]);
+      }
+      if (inst && portName) {
+        schPinToNet.set(`${inst}|${portName}`, netName);
+      }
+    }
+    if (pairs.length) schNetPins[netName] = pairs;
+  }
+
+  // 2. Collect all schematic sheet geometries (geomType="17") and sort by @PRINTORDER
+  const sheets = [];
+  for (const g of geoms.values()) {
+    if (g.getAttribute('geomType') !== '17') continue;
+    let printOrder = 9999;
+    let sheetLabel = '';
+    const gName = g.getAttribute('name') || '';
+    const datas = g.querySelector(':scope > Datas');
+    if (datas) {
+      for (let c = datas.firstElementChild; c; c = c.nextElementSibling) {
+        if (c.tagName !== 'Insert') continue;
+        const attrs = readCczAttribs(c, kwMap);
+        if (attrs['@PRINTORDER']) {
+          const po = parseInt(attrs['@PRINTORDER'], 10);
+          if (!Number.isNaN(po)) printOrder = po;
+        }
+        if (attrs['@Sheet'] && !sheetLabel) sheetLabel = attrs['@Sheet'];
+      }
+    }
+    const parenMatch = gName.match(/\(([^)]+)\)/);
+    const shortName = parenMatch ? parenMatch[1] : gName;
+    const title = sheetLabel && shortName && !shortName.toLowerCase().includes(sheetLabel.toLowerCase())
+      ? `${shortName} — ${sheetLabel}`
+      : shortName || sheetLabel || `Sheet ${sheets.length + 1}`;
+    sheets.push({ geom: g, printOrder, title });
+  }
+  sheets.sort((a, b) => a.printOrder - b.printOrder);
+
+  const effComps = validComponents && validComponents.size > 0 ? validComponents : schCompsSet;
+  const effNets = validNets && validNets.size > 0 ? validNets : schNetsSet;
+
+  const compUpper = new Map();
+  for (const c of effComps) compUpper.set(c.toUpperCase(), c);
+  const netExact = new Map();
+  const netUpper = new Map();
+  for (const n of effNets) {
+    netExact.set(n, n);
+    netUpper.set(n.toUpperCase(), n);
+  }
+
+  const resolveValidNet = (raw) => {
+    const s = String(raw || '').trim();
+    if (!s) return null;
+    if (netExact.has(s)) return netExact.get(s);
+    if (netUpper.has(s.toUpperCase())) return netUpper.get(s.toUpperCase());
+    return null;
+  };
+
+  // Layer stroke colors for crisp white-background schematic rendering
+  const schLayerColor = (lNum) => {
+    const lyr = layers.get(String(lNum));
+    const nm = (lyr ? lyr.name : '').toLowerCase();
+    if (nm.includes('signal')) return '#0F766E';
+    if (nm.includes('bus')) return '#1D4ED8';
+    if (nm.includes('border')) return '#64748B';
+    if (nm.includes('port')) return '#7C3AED';
+    if (nm.includes('symbol')) return '#1E293B';
+    if (nm.includes('label')) return '#0369A1';
+    if (nm.includes('attrib')) return '#475569';
+    if (nm.includes('text')) return '#0F172A';
+    return '#334155';
+  };
+
+  const pagesOut = [];
+  const pageBlobs = [];
+  const compPages = {};
+  const netPages = {};
+  const pinPages = {};
+  const sheetDrawMap = new Map();
+  let defaultPageNum = 1;
+  let foundCompPage = false;
+
+  for (let sIdx = 0; sIdx < sheets.length; sIdx++) {
+    const p = sIdx + 1;
+    const sheet = sheets[sIdx];
+    if (sIdx === 0 || (sIdx & 7) === 7 || sIdx === sheets.length - 1) {
+      report(`Indexing VisECAD schematic sheet ${p}/${sheets.length}: ${sheet.title}...`);
+      if (sIdx > 0) await new Promise((r) => setTimeout(r, 0));
+    }
+
+    const drawPolys = []; // { pts: [[x,y],...], closed, filled, color, width }
+    const drawTexts = []; // { text, x, y, height, angle, color, align, valign, bold }
+    const rawHotspots = []; // { k: 'c'|'n', id, x0, y0, x1, y1 }
+    const rawWires = new Map(); // net -> [[x0,y0,x1,y1], ...]
+    const rawPins = []; // { ref, pin, port, net, x, y, bx, by }
+
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    const trackPt = (x, y) => {
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    };
+
+    const collectVisibleAttribs = (el, tx, ty, tang, tmir, tscale, context = null) => {
+      for (let c = el.firstElementChild; c; c = c.nextElementSibling) {
+        if (c.tagName !== 'Attrib') continue;
+        if (c.getAttribute('visible') !== '1') continue;
+        const val = decodeCczText(c.getAttribute('val') || '').trim();
+        if (!val) continue;
+        const ax = parseFloat(c.getAttribute('x') || '0') * tscale;
+        const ay = parseFloat(c.getAttribute('y') || '0') * tscale;
+        const ah = parseFloat(c.getAttribute('height') || '0.1') * tscale;
+        const arot = parseFloat(c.getAttribute('rotation') || '0');
+        const lNum = c.getAttribute('layer') || '8';
+        const [wx, wy] = cczTransformPt(ax, ay, tx, ty, tang, tmir);
+        const kName = kwMap.get(c.getAttribute('key') || '') || '';
+        const isRef = kName === 'Designator' || kName === 'REFNAME';
+        const isNet = kName === 'NETNAME' || kName === 'Global Signal Name';
+        const color = isRef ? '#9A3412' : isNet ? '#0369A1' : schLayerColor(lNum);
+        const h = ah > 0.01 ? ah : 0.1;
+        drawTexts.push({
+          text: val,
+          x: wx,
+          y: wy,
+          height: h,
+          angle: tang + arot,
+          color,
+          align: parseInt(c.getAttribute('textAlignment') || '0', 10),
+          valign: parseInt(c.getAttribute('lineAlignment') || '3', 10),
+          bold: isRef || isNet,
+        });
+        trackPt(wx, wy);
+        const estW = Math.max(h * 0.65 * val.length, h);
+        if (isNet) {
+          const canonNet = resolveValidNet(val);
+          if (canonNet) {
+            rawHotspots.push({ k: 'n', id: canonNet, x0: wx - h * 0.2, y0: wy - h * 0.3, x1: wx + estW + h * 0.2, y1: wy + h * 1.1 });
+          }
+        } else if (isRef && context?.ref) {
+          rawHotspots.push({ k: 'c', id: context.ref, x0: wx - h * 0.2, y0: wy - h * 0.3, x1: wx + estW + h * 0.2, y1: wy + h * 1.1 });
+        }
+      }
+    };
+
+    const walkGeom = (geomEl, tx, ty, tang, tmir, tscale, depth = 0) => {
+      if (!geomEl || depth > 8) return;
+      const datas = geomEl.querySelector(':scope > Datas');
+      if (!datas) return;
+
+      for (let el = datas.firstElementChild; el; el = el.nextElementSibling) {
+        if (el.tagName === 'PolyStruct') {
+          const lNum = el.getAttribute('layer') || '0';
+          const color = schLayerColor(lNum);
+          const attrs = readCczAttribs(el, kwMap);
+          const lyr = layers.get(lNum);
+          const lyrName = (lyr ? lyr.name : '').toLowerCase();
+          const isWire = lyrName.includes('signal') || lyrName.includes('bus');
+          const wireNet = isWire ? resolveValidNet(attrs.NETNAME || '') : null;
+
+          for (let pEl = el.firstElementChild; pEl; pEl = pEl.nextElementSibling) {
+            if (pEl.tagName !== 'Poly') continue;
+            const closed = pEl.getAttribute('closed') === '1';
+            const filled = pEl.getAttribute('filled') === '1';
+            const wIdx = pEl.getAttribute('widthIndex') || '0';
+            const rawW = widths.get(wIdx) || 0;
+            const rawPnts = readCczPolyPoints(pEl);
+            if (rawPnts.length < 2) continue;
+            const expanded = expandCczBulgePoints(rawPnts, closed, 15.0).map(([px, py]) => {
+              const [wx, wy] = cczTransformPt(px * tscale, py * tscale, tx, ty, tang, tmir);
+              trackPt(wx, wy);
+              return [wx, wy];
+            });
+            drawPolys.push({
+              pts: expanded,
+              closed,
+              filled,
+              color,
+              width: rawW > 0 ? rawW * tscale : isWire ? (lyrName.includes('bus') ? 0.035 : 0.018) : 0.014,
+            });
+            if (wireNet) {
+              if (!rawWires.has(wireNet)) rawWires.set(wireNet, []);
+              const segList = rawWires.get(wireNet);
+              for (let k = 0; k < expanded.length - 1; k++) {
+                segList.push([expanded[k][0], expanded[k][1], expanded[k + 1][0], expanded[k + 1][1]]);
+              }
+            }
+          }
+          collectVisibleAttribs(el, tx, ty, tang, tmir, tscale);
+        } else if (el.tagName === 'Text') {
+          const txt = decodeCczText(el.getAttribute('text') || '').trim();
+          if (!txt) continue;
+          const lx = parseFloat(el.getAttribute('x') || '0') * tscale;
+          const ly = parseFloat(el.getAttribute('y') || '0') * tscale;
+          const th = parseFloat(el.getAttribute('height') || '0.12') * tscale;
+          const tangL = parseFloat(el.getAttribute('angle') || '0');
+          const lNum = el.getAttribute('layer') || '1';
+          const [wx, wy] = cczTransformPt(lx, ly, tx, ty, tang, tmir);
+          trackPt(wx, wy);
+          drawTexts.push({
+            text: txt,
+            x: wx,
+            y: wy,
+            height: th > 0.01 ? th : 0.12,
+            angle: tang + tangL,
+            color: schLayerColor(lNum),
+            align: parseInt(el.getAttribute('textAlignment') || '0', 10),
+            valign: parseInt(el.getAttribute('lineAlignment') || '3', 10),
+            bold: false,
+          });
+        } else if (el.tagName === 'Insert') {
+          const itype = el.getAttribute('insertType') || '';
+          const lx = parseFloat(el.getAttribute('x') || '0') * tscale;
+          const ly = parseFloat(el.getAttribute('y') || '0') * tscale;
+          const iAng = parseFloat(el.getAttribute('angle') || '0');
+          const iMir = parseInt(el.getAttribute('mirror') || '0', 10);
+          const iScale = parseFloat(el.getAttribute('scale') || '1') * tscale;
+          const [wx, wy] = cczTransformPt(lx, ly, tx, ty, tang, tmir);
+          const nextAng = tang + (tmir === 1 || tmir === 3 ? -iAng : iAng);
+          const nextMir = (tmir ^ iMir) & 3;
+          const childG = geoms.get(el.getAttribute('geomNum') || '');
+          const attrs = readCczAttribs(el, kwMap);
+
+          // Check if this is a placed schematic component (insertType=11 with Designator)
+          const rawRef = (attrs.Designator || attrs.compDesignator || '').trim();
+          const canonRef = rawRef ? compUpper.get(rawRef.toUpperCase()) || (validComponents.size === 0 ? rawRef : null) : null;
+
+          if (itype === '11' && canonRef && !isUnsafeKey(canonRef)) {
+            // Compute symbol bounding box & extract exact pins
+            let symMinX = Infinity, symMinY = Infinity, symMaxX = -Infinity, symMaxY = -Infinity;
+            const symPins = [];
+            if (childG) {
+              const cDatas = childG.querySelector(':scope > Datas');
+              if (cDatas) {
+                for (let ch = cDatas.firstElementChild; ch; ch = ch.nextElementSibling) {
+                  if (ch.tagName === 'PolyStruct') {
+                    for (let pEl = ch.firstElementChild; pEl; pEl = pEl.nextElementSibling) {
+                      if (pEl.tagName !== 'Poly') continue;
+                      for (const pt of readCczPolyPoints(pEl)) {
+                        const [px, py] = cczTransformPt(pt.x * iScale, pt.y * iScale, wx, wy, nextAng, nextMir);
+                        if (px < symMinX) symMinX = px;
+                        if (px > symMaxX) symMaxX = px;
+                        if (py < symMinY) symMinY = py;
+                        if (py > symMaxY) symMaxY = py;
+                      }
+                    }
+                  } else if (ch.tagName === 'Insert' && ch.getAttribute('insertType') === '12') {
+                    const pAttrs = readCczAttribs(ch, kwMap);
+                    const portName = (pAttrs.PortName || ch.getAttribute('refName') || '').trim();
+                    const pinNum = (pAttrs.Designator || pAttrs.pinDesignator || portName).trim();
+                    const plx = parseFloat(ch.getAttribute('x') || '0') * iScale;
+                    const ply = parseFloat(ch.getAttribute('y') || '0') * iScale;
+                    const [pwx, pwy] = cczTransformPt(plx, ply, wx, wy, nextAng, nextMir);
+                    if (pwx < symMinX) symMinX = pwx;
+                    if (pwx > symMaxX) symMaxX = pwx;
+                    if (pwy < symMinY) symMinY = pwy;
+                    if (pwy > symMaxY) symMaxY = pwy;
+                    const instName = attrs.INSTANCENAME || el.getAttribute('refName') || '';
+                    const netName =
+                      schPinToNet.get(`${canonRef}|${pinNum}`) ||
+                      schPinToNet.get(`${canonRef}|${portName}`) ||
+                      schPinToNet.get(`${instName}|${portName}`) ||
+                      '';
+                    symPins.push({ ref: canonRef, pin: pinNum, port: portName, net: netName, x: pwx, y: pwy });
+                  }
+                }
+              }
+            }
+            if (Number.isFinite(symMinX)) {
+              const scx = (symMinX + symMaxX) / 2;
+              const scy = (symMinY + symMaxY) / 2;
+              rawHotspots.push({
+                k: 'c',
+                id: canonRef,
+                x0: symMinX - 0.08,
+                y0: symMinY - 0.08,
+                x1: symMaxX + 0.08,
+                y1: symMaxY + 0.08,
+              });
+              for (const sp of symPins) {
+                const dx = scx - sp.x;
+                const dy = scy - sp.y;
+                const dist = Math.hypot(dx, dy);
+                const stub = Math.min(0.18, dist * 0.35);
+                const bx = dist > 1e-4 ? sp.x + (dx / dist) * stub : sp.x;
+                const by = dist > 1e-4 ? sp.y + (dy / dist) * stub : sp.y;
+                rawPins.push({ ...sp, bx, by });
+              }
+            }
+            // Record schematic part metadata (port names, library, cell, MPN/value)
+            if (!Object.prototype.hasOwnProperty.call(schParts, canonRef)) {
+              schParts[canonRef] = {
+                library: attrs.LibraryName || '',
+                cell: attrs.CellName || '',
+                dxdb_lib: attrs.DXDB_LIBNAME || '',
+                view: attrs.CellName || '',
+                mpn: attrs['Generic Part Number'] || attrs.MPN || attrs['Part Number'] || '',
+                value: attrs.Value || attrs.Resistance || attrs.Capacitance || attrs['Nom Inductance'] || '',
+                tolerance: attrs.Tolerance || '',
+                voltage: attrs['Max Voltage'] || '',
+                package: attrs['Cell Name'] || '',
+                desc: attrs['Engineering Description'] || '',
+                keywords: attrs['Engineering Description'] || '',
+                edif_pins: [],
+              };
+            }
+            const existingPins = schParts[canonRef].edif_pins;
+            for (const sp of symPins) {
+              if (!existingPins.some((ep) => ep.pin === sp.pin && ep.port === sp.port)) {
+                existingPins.push({ pin: sp.pin, port: sp.port, net: sp.net });
+              }
+            }
+            collectVisibleAttribs(el, wx, wy, nextAng, nextMir, iScale, { ref: canonRef });
+          } else {
+            // Check off-page / power / port net label
+            const portNet = resolveValidNet(attrs['Global Signal Name'] || attrs.NETNAME || el.getAttribute('refName') || '');
+            if (portNet) {
+              rawHotspots.push({ k: 'n', id: portNet, x0: wx - 0.15, y0: wy - 0.12, x1: wx + 0.35, y1: wy + 0.12 });
+            }
+            collectVisibleAttribs(el, wx, wy, nextAng, nextMir, iScale);
+          }
+
+          if (childG) {
+            walkGeom(childG, wx, wy, nextAng, nextMir, iScale, depth + 1);
+          }
+        }
+      }
+    };
+
+    walkGeom(sheet.geom, 0, 0, 0, 0, 1, 0);
+
+    if (!Number.isFinite(minX) || maxX <= minX || maxY <= minY) {
+      minX = 0; minY = 0; maxX = 33.11; maxY = 23.39;
+    }
+    const padX = (maxX - minX) * 0.015;
+    const padY = (maxY - minY) * 0.015;
+    minX -= padX; maxX += padX; minY -= padY; maxY += padY;
+    const spanX = maxX - minX;
+    const spanY = maxY - minY;
+
+    // Compute crisp offscreen dimensions & defer pixel rasterization until sheet is viewed
+    const maxDim = 3600;
+    const scalePx = maxDim / Math.max(spanX, spanY);
+    const cw = Math.max(600, Math.round(spanX * scalePx));
+    const ch = Math.max(400, Math.round(spanY * scalePx));
+    sheetDrawMap.set(p, { cw, ch, minX, maxY, spanX, spanY, scalePx, drawPolys, drawTexts });
+
+    // Normalize hotspots, wires, and pins into [0..1]
+    const normX = (x) => Math.max(0, Math.min(1, (x - minX) / spanX));
+    const normY = (y) => Math.max(0, Math.min(1, (maxY - y) / spanY));
+
+    const hotspots = [];
+    const seenHs = new Set();
+    for (const hs of rawHotspots) {
+      const x0 = normX(Math.min(hs.x0, hs.x1));
+      const x1 = normX(Math.max(hs.x0, hs.x1));
+      const y0 = normY(Math.max(hs.y0, hs.y1));
+      const y1 = normY(Math.min(hs.y0, hs.y1));
+      if (x1 - x0 <= 0.0002 || y1 - y0 <= 0.0002) continue;
+      const dKey = `${hs.k}|${hs.id}|${Math.round(x0 * 150)}|${Math.round(y0 * 150)}`;
+      if (seenHs.has(dKey)) continue;
+      seenHs.add(dKey);
+      hotspots.push({ k: hs.k, id: hs.id, b: [roundNum(x0, 5), roundNum(y0, 5), roundNum(x1, 5), roundNum(y1, 5)] });
+      if (!foundCompPage && hs.k === 'c') {
+        defaultPageNum = p;
+        foundCompPage = true;
+      }
+      const targetMap = hs.k === 'c' ? compPages : netPages;
+      if (!isUnsafeKey(hs.id)) {
+        if (!Object.prototype.hasOwnProperty.call(targetMap, hs.id)) targetMap[hs.id] = [];
+        if (!targetMap[hs.id].includes(p)) targetMap[hs.id].push(p);
+      }
+    }
+
+    const wires = [];
+    for (const [netName, segs] of rawWires.entries()) {
+      const nSegs = segs.map(([x1, y1, x2, y2]) => [
+        roundNum(normX(x1), 5),
+        roundNum(normY(y1), 5),
+        roundNum(normX(x2), 5),
+        roundNum(normY(y2), 5),
+      ]);
+      if (!nSegs.length) continue;
+      wires.push({ net: netName, segs: nSegs });
+      if (!isUnsafeKey(netName)) {
+        if (!Object.prototype.hasOwnProperty.call(netPages, netName)) netPages[netName] = [];
+        if (!netPages[netName].includes(p)) netPages[netName].push(p);
+      }
+    }
+
+    const pins = rawPins.map((pn) => ({
+      ref: pn.ref,
+      pin: pn.pin,
+      port: pn.port,
+      net: pn.net,
+      x: roundNum(normX(pn.x), 5),
+      y: roundNum(normY(pn.y), 5),
+      bx: roundNum(normX(pn.bx), 5),
+      by: roundNum(normY(pn.by), 5),
+    }));
+    for (const pn of pins) {
+      const pid = `${pn.ref}.${pn.pin}`;
+      if (!isUnsafeKey(pid)) {
+        if (!Object.prototype.hasOwnProperty.call(pinPages, pid)) pinPages[pid] = [];
+        if (!pinPages[pid].includes(p)) pinPages[pid].push(p);
+      }
+      if (!isUnsafeKey(pn.ref)) {
+        if (!Object.prototype.hasOwnProperty.call(compPages, pn.ref)) compPages[pn.ref] = [];
+        if (!compPages[pn.ref].includes(p)) compPages[pn.ref].push(p);
+      }
+    }
+
+    pagesOut.push({
+      page: p,
+      title: sheet.title,
+      png: '',
+      width: cw,
+      height: ch,
+      hotspots,
+      wires,
+      pins,
+    });
+  }
+
+  // Lazy on-demand CCZ sheet renderer with 4-page LRU + ImageBitmap (zero upfront PNG encoding)
+  // plus on-demand native vector viewport renderer for crisp detail at any zoom level.
+  const LRU_MAX = 4;
+  const renderCache = new Map();
+  const inFlightRender = new Map();
+  let scratchCanvas = null;
+  let vpScratchCanvas = null;
+  let destroyed = false;
+
+  const disposeRenderedEntry = (entry) => {
+    if (!entry || !entry.img) return;
+    if (typeof ImageBitmap !== 'undefined' && entry.img instanceof ImageBitmap) {
+      try { entry.img.close(); } catch (_) {}
+    } else if (typeof HTMLCanvasElement !== 'undefined' && entry.img instanceof HTMLCanvasElement) {
+      entry.img.width = 0;
+      entry.img.height = 0;
+    }
+  };
+
+  const renderPage = async (pageNum) => {
+    if (destroyed) return null;
+    if (renderCache.has(pageNum)) {
+      const hit = renderCache.get(pageNum);
+      renderCache.delete(pageNum);
+      renderCache.set(pageNum, hit);
+      return hit;
+    }
+    if (inFlightRender.has(pageNum)) return inFlightRender.get(pageNum);
+    const desc = sheetDrawMap.get(pageNum);
+    if (!desc || typeof document === 'undefined') return null;
+
+    const task = (async () => {
+      const { cw, ch, minX, maxY, scalePx, drawPolys, drawTexts } = desc;
+      const useBitmap = typeof createImageBitmap === 'function';
+      let targetCanvas;
+      if (useBitmap) {
+        if (!scratchCanvas) scratchCanvas = document.createElement('canvas');
+        targetCanvas = scratchCanvas;
+      } else {
+        targetCanvas = document.createElement('canvas');
+      }
+      targetCanvas.width = cw;
+      targetCanvas.height = ch;
+      const ctx = targetCanvas.getContext('2d', { alpha: false });
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, cw, ch);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+
+      const toPxX = (x) => (x - minX) * scalePx;
+      const toPxY = (y) => (maxY - y) * scalePx;
+
+      for (const pl of drawPolys) {
+        if (pl.pts.length < 2) continue;
+        ctx.beginPath();
+        ctx.moveTo(toPxX(pl.pts[0][0]), toPxY(pl.pts[0][1]));
+        for (let i = 1; i < pl.pts.length; i++) {
+          ctx.lineTo(toPxX(pl.pts[i][0]), toPxY(pl.pts[i][1]));
+        }
+        if (pl.closed) ctx.closePath();
+        if (pl.filled) {
+          ctx.fillStyle = pl.color;
+          ctx.globalAlpha = 0.14;
+          ctx.fill();
+          ctx.globalAlpha = 1.0;
+        }
+        ctx.strokeStyle = pl.color;
+        ctx.lineWidth = Math.max(0.9, pl.width * scalePx);
+        ctx.stroke();
+      }
+
+      for (const t of drawTexts) {
+        const px = toPxX(t.x);
+        const py = toPxY(t.y);
+        const fontPx = Math.max(7, Math.min(48, t.height * scalePx * 1.08));
+        const lines = String(t.text || '').split('\n');
+        const lineStep = fontPx * 1.24;
+        ctx.save();
+        ctx.translate(px, py);
+        let rot = -(t.angle || 0);
+        while (rot > Math.PI) rot -= Math.PI * 2;
+        while (rot < -Math.PI) rot += Math.PI * 2;
+        if (rot > Math.PI * 0.55 || rot < -Math.PI * 0.55) rot += Math.PI;
+        if (Math.abs(rot) > 1e-3) ctx.rotate(rot);
+        ctx.font = `${t.bold ? '600 ' : ''}${fontPx.toFixed(1)}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+        ctx.fillStyle = t.color;
+        ctx.textAlign = t.align === 1 ? 'center' : t.align === 2 ? 'right' : 'left';
+        ctx.textBaseline = t.valign === 1 ? 'top' : t.valign === 2 ? 'middle' : 'alphabetic';
+        const startY = t.valign === 2 ? -((lines.length - 1) * lineStep) / 2 : 0;
+        for (let li = 0; li < lines.length; li++) {
+          if (lines[li]) ctx.fillText(lines[li], 0, startY + li * lineStep);
+        }
+        ctx.restore();
+      }
+
+      let img;
+      if (useBitmap) {
+        img = await createImageBitmap(targetCanvas);
+        targetCanvas.width = 0;
+        targetCanvas.height = 0;
+      } else {
+        img = targetCanvas;
+      }
+
+      const entry = { img, width: cw, height: ch };
+      if (destroyed) {
+        disposeRenderedEntry(entry);
+        return null;
+      }
+      renderCache.set(pageNum, entry);
+      while (renderCache.size > LRU_MAX) {
+        const oldestKey = renderCache.keys().next().value;
+        const oldest = renderCache.get(oldestKey);
+        renderCache.delete(oldestKey);
+        disposeRenderedEntry(oldest);
+      }
+      return entry;
+    })().finally(() => {
+      inFlightRender.delete(pageNum);
+    });
+
+    inFlightRender.set(pageNum, task);
+    return task;
+  };
+
+  const renderViewport = async (pageNum, u0, v0, u1, v1, fullPxW, fullPxH) => {
+    if (destroyed || typeof document === 'undefined') return null;
+    const desc = sheetDrawMap.get(pageNum);
+    if (!desc) return null;
+
+    const cu0 = Math.max(0, Math.min(1, u0));
+    const cv0 = Math.max(0, Math.min(1, v0));
+    const cu1 = Math.max(cu0, Math.min(1, u1));
+    const cv1 = Math.max(cv0, Math.min(1, v1));
+    if (cu1 - cu0 < 1e-6 || cv1 - cv0 < 1e-6) return null;
+
+    const { minX, maxY, spanX, spanY, scalePx, drawPolys, drawTexts } = desc;
+    const MAX_TILE_DIM = 4096;
+    let vpFullW = Math.max(1, fullPxW);
+    let vpFullH = Math.max(1, fullPxH);
+    let cropX = Math.floor(cu0 * vpFullW);
+    let cropY = Math.floor(cv0 * vpFullH);
+    let cropX2 = Math.min(Math.ceil(vpFullW), Math.ceil(cu1 * vpFullW));
+    let cropY2 = Math.min(Math.ceil(vpFullH), Math.ceil(cv1 * vpFullH));
+    let tileW = Math.max(1, cropX2 - cropX);
+    let tileH = Math.max(1, cropY2 - cropY);
+
+    if (tileW > MAX_TILE_DIM || tileH > MAX_TILE_DIM) {
+      const shrink = MAX_TILE_DIM / Math.max(tileW, tileH);
+      vpFullW = Math.max(1, vpFullW * shrink);
+      vpFullH = Math.max(1, vpFullH * shrink);
+      cropX = Math.floor(cu0 * vpFullW);
+      cropY = Math.floor(cv0 * vpFullH);
+      cropX2 = Math.min(Math.ceil(vpFullW), Math.ceil(cu1 * vpFullW));
+      cropY2 = Math.min(Math.ceil(vpFullH), Math.ceil(cv1 * vpFullH));
+      tileW = Math.max(1, Math.min(MAX_TILE_DIM, cropX2 - cropX));
+      tileH = Math.max(1, Math.min(MAX_TILE_DIM, cropY2 - cropY));
+    }
+
+    const ru0 = cropX / vpFullW;
+    const rv0 = cropY / vpFullH;
+    const ru1 = (cropX + tileW) / vpFullW;
+    const rv1 = (cropY + tileH) / vpFullH;
+
+    const vxScaleX = vpFullW / spanX;
+    const vxScaleY = vpFullH / spanY;
+    const vxScale = (vxScaleX + vxScaleY) * 0.5;
+    const zoomRatio = vxScale / scalePx;
+    const wxMin = minX + ru0 * spanX;
+    const wxMax = minX + ru1 * spanX;
+    const wyMax = maxY - rv0 * spanY;
+    const wyMin = maxY - rv1 * spanY;
+    const padW = Math.max(spanX, spanY) * 0.02;
+
+    const useBitmap = typeof createImageBitmap === 'function';
+    let targetCanvas;
+    if (useBitmap) {
+      if (!vpScratchCanvas) vpScratchCanvas = document.createElement('canvas');
+      targetCanvas = vpScratchCanvas;
+    } else {
+      targetCanvas = document.createElement('canvas');
+    }
+    targetCanvas.width = tileW;
+    targetCanvas.height = tileH;
+    const ctx = targetCanvas.getContext('2d', { alpha: false });
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, tileW, tileH);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    const toPxX = (x) => (x - minX) * vxScaleX - cropX;
+    const toPxY = (y) => (maxY - y) * vxScaleY - cropY;
+
+    for (const pl of drawPolys) {
+      if (pl.pts.length < 2) continue;
+      let pMinX = Infinity, pMaxX = -Infinity, pMinY = Infinity, pMaxY = -Infinity;
+      for (let i = 0; i < pl.pts.length; i++) {
+        const px = pl.pts[i][0], py = pl.pts[i][1];
+        if (px < pMinX) pMinX = px;
+        if (px > pMaxX) pMaxX = px;
+        if (py < pMinY) pMinY = py;
+        if (py > pMaxY) pMaxY = py;
+      }
+      if (pMaxX < wxMin - padW || pMinX > wxMax + padW || pMaxY < wyMin - padW || pMinY > wyMax + padW) continue;
+      ctx.beginPath();
+      ctx.moveTo(toPxX(pl.pts[0][0]), toPxY(pl.pts[0][1]));
+      for (let i = 1; i < pl.pts.length; i++) {
+        ctx.lineTo(toPxX(pl.pts[i][0]), toPxY(pl.pts[i][1]));
+      }
+      if (pl.closed) ctx.closePath();
+      if (pl.filled) {
+        ctx.fillStyle = pl.color;
+        ctx.globalAlpha = 0.14;
+        ctx.fill();
+        ctx.globalAlpha = 1.0;
+      }
+      ctx.strokeStyle = pl.color;
+      ctx.lineWidth = Math.max(0.9 * zoomRatio, pl.width * vxScale);
+      ctx.stroke();
+    }
+
+    for (const t of drawTexts) {
+      const margin = Math.max(padW, (t.height || 0) * Math.max(8, String(t.text || '').length));
+      if (t.x < wxMin - margin || t.x > wxMax + margin || t.y < wyMin - margin || t.y > wyMax + margin) continue;
+      const px = toPxX(t.x);
+      const py = toPxY(t.y);
+      const baseFontPx = Math.max(7, Math.min(48, t.height * scalePx * 1.08));
+      const fontPx = baseFontPx * zoomRatio;
+      const lines = String(t.text || '').split('\n');
+      const lineStep = fontPx * 1.24;
+      ctx.save();
+      ctx.translate(px, py);
+      let rot = -(t.angle || 0);
+      while (rot > Math.PI) rot -= Math.PI * 2;
+      while (rot < -Math.PI) rot += Math.PI * 2;
+      if (rot > Math.PI * 0.55 || rot < -Math.PI * 0.55) rot += Math.PI;
+      if (Math.abs(rot) > 1e-3) ctx.rotate(rot);
+      ctx.font = `${t.bold ? '600 ' : ''}${fontPx.toFixed(1)}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+      ctx.fillStyle = t.color;
+      ctx.textAlign = t.align === 1 ? 'center' : t.align === 2 ? 'right' : 'left';
+      ctx.textBaseline = t.valign === 1 ? 'top' : t.valign === 2 ? 'middle' : 'alphabetic';
+      const startY = t.valign === 2 ? -((lines.length - 1) * lineStep) / 2 : 0;
+      for (let li = 0; li < lines.length; li++) {
+        if (lines[li]) ctx.fillText(lines[li], 0, startY + li * lineStep);
+      }
+      ctx.restore();
+    }
+
+    let img;
+    if (useBitmap) {
+      img = await createImageBitmap(targetCanvas);
+      targetCanvas.width = 0;
+      targetCanvas.height = 0;
+    } else {
+      img = targetCanvas;
+    }
+
+    const entry = { img, width: tileW, height: tileH, u0: ru0, v0: rv0, u1: ru1, v1: rv1, fullW: vpFullW, fullH: vpFullH, pageNum };
+    if (destroyed) {
+      disposeRenderedEntry(entry);
+      return null;
+    }
+    return entry;
+  };
+
+  const destroy = () => {
+    if (destroyed) return;
+    destroyed = true;
+    for (const entry of renderCache.values()) disposeRenderedEntry(entry);
+    renderCache.clear();
+    if (scratchCanvas) {
+      scratchCanvas.width = 0;
+      scratchCanvas.height = 0;
+      scratchCanvas = null;
+    }
+    if (vpScratchCanvas) {
+      vpScratchCanvas.width = 0;
+      vpScratchCanvas.height = 0;
+      vpScratchCanvas = null;
+    }
+    sheetDrawMap.clear();
+  };
+
+  const cczRuntime = {
+    numPages: pagesOut.length,
+    renderPage,
+    renderViewport,
+    destroy,
+  };
+
+  if (typeof document !== 'undefined' && pagesOut.length) {
+    report(`Preparing initial VisECAD schematic sheet (${defaultPageNum}/${pagesOut.length})...`);
+    await renderPage(defaultPageNum);
+  }
+
+  return {
+    source: file.name,
+    pages: pagesOut,
+    pageBlobs,
+    comp_pages: compPages,
+    net_pages: netPages,
+    pin_pages: pinPages,
+    schParts,
+    schNetPins,
+    pdfRuntime: cczRuntime,
+  };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 7. Full Offline Dataset Pipeline
+// ─────────────────────────────────────────────────────────────────────────────
+
+function mergePartMetaIntoBom(bom, partsMap, originFlag = 'in_edif') {
+  for (const [ref, epart] of Object.entries(partsMap || {})) {
+    if (isUnsafeKey(ref)) continue;
+    if (!Object.prototype.hasOwnProperty.call(bom, ref)) {
+      bom[ref] = {
+        mpn: epart.mpn || '',
+        mfg: '',
+        value: epart.value || '',
+        tolerance: epart.tolerance || '',
+        voltage: epart.voltage || '',
+        dielectric: '',
+        package: epart.package || '',
+        desc: epart.desc || '',
+        status: 'POPULATED',
+        block: '',
+        library: epart.library || '',
+        cell: epart.cell || '',
+        in_bom: false,
+        [originFlag]: true,
+        pin_count: (epart.edif_pins || []).length,
+      };
+    }
+    const entry = bom[ref];
+    if (epart.view) entry.view = epart.view;
+    if (epart.dxdb_lib && !entry.dxdb_lib) entry.dxdb_lib = epart.dxdb_lib;
+    if (epart.mpn && !entry.mpn) entry.mpn = epart.mpn;
+    if (epart.value && !entry.value) entry.value = epart.value;
+    if (epart.tolerance && !entry.tolerance) entry.tolerance = epart.tolerance;
+    if (epart.voltage && !entry.voltage) entry.voltage = epart.voltage;
+    if (epart.package && !entry.package) entry.package = epart.package;
+    if (epart.desc && !entry.desc) entry.desc = epart.desc;
+    const kw = [epart.keywords || '', entry.dielectric || '', entry.package || '']
+      .map((x) => String(x || '').trim())
+      .filter(Boolean);
+    if (kw.length) entry.keywords = Array.from(new Set(kw)).join(', ');
+    if (epart.edif_pins && epart.edif_pins.length) entry.edif_pins = epart.edif_pins;
+    if (!entry.library && epart.library) entry.library = epart.library;
+    if (!entry.cell && epart.cell) entry.cell = epart.cell;
+  }
+}
+
+function synthesizeNetPinsFromPcb(pcb) {
+  const out = Object.create(null);
+  const byNet = new Map();
+  for (const c of pcb?.components || []) {
+    for (const pn of c.pins || []) {
+      const net = (pn.net || '').trim();
+      if (!net || net === '$NONE$' || isUnsafeKey(net)) continue;
+      if (!byNet.has(net)) byNet.set(net, new Set());
+      byNet.get(net).add(pn.pin ? `${c.refdes}.${pn.pin}` : c.refdes);
+    }
+  }
+  for (const [net, set] of byNet.entries()) {
+    out[net] = Array.from(set).sort();
+  }
+  return out;
+}
+
+function emptyPcbStub(netsList = []) {
+  const uniq = Array.from(new Set(['$NONE$', ...netsList.filter((n) => n && n !== '$NONE$')]));
+  return {
+    source: '',
+    step: '',
+    bbox: [0, 0, 0, 0],
+    top_copper: '',
+    bot_copper: '',
+    profile: [],
+    nets: uniq,
+    layers: [],
+    components: [],
+  };
+}
+
+function emptySchematicStub() {
+  return {
+    source: '',
+    pages: [],
+    comp_pages: {},
+    net_pages: {},
+    pin_pages: {},
+  };
+}
+
+async function processDesignFilesOffline(files, onProgress) {
+  const report = (msg) => {
+    if (typeof onProgress === 'function') onProgress(msg);
+  };
+
+  const hasSchCcz = Boolean(files && files.schCcz);
+  const hasPcbCcz = Boolean(files && files.pcbCcz);
+  const isVisecadMode = hasSchCcz || hasPcbCcz;
+
+  if (isVisecadMode) {
+    let pcb = null;
+    const bom = {};
+    let edifParts = {};
+    let edifNetPins = {};
+
+    if (hasPcbCcz) {
+      const parsedPcb = await parsePcbCczFile(files.pcbCcz, report);
+      pcb = parsedPcb.pcb;
+      Object.assign(bom, parsedPcb.cczBom);
+    }
+
+    if (files.netlist) {
+      report('Parsing optional netlist...');
+      const parsedEdif = await parseNetlistFile(files.netlist);
+      edifParts = parsedEdif.edifParts || {};
+      edifNetPins = parsedEdif.edifNetPins || {};
+    }
+
+    if (files.bom) {
+      report('Merging optional BOM Excel spreadsheet...');
+      const xlsxBom = await parseBomXlsxFile(files.bom);
+      for (const [ref, entry] of Object.entries(xlsxBom)) {
+        if (isUnsafeKey(ref)) continue;
+        if (Object.prototype.hasOwnProperty.call(bom, ref)) {
+          bom[ref] = { ...bom[ref], ...entry, status: entry.status || bom[ref].status };
+        } else {
+          bom[ref] = entry;
+        }
+      }
+    }
+
+    let schematic = emptySchematicStub();
+    let pageBlobs = [];
+
+    if (hasSchCcz) {
+      const validComps = pcb ? new Set(pcb.components.map((c) => c.refdes)) : new Set();
+      const validNets = pcb ? new Set(pcb.nets.filter((n) => n && n !== '$NONE$')) : new Set();
+      const compPinsMap = new Map();
+      if (pcb) {
+        for (const c of pcb.components) {
+          compPinsMap.set(
+            c.refdes,
+            (c.pins || []).map((p) => ({ pin: String(p.pin), port: '', net: p.net || '' }))
+          );
+        }
+      }
+      const schematicRes = await processSchematicCcz(files.schCcz, validComps, validNets, compPinsMap, report);
+      pageBlobs = schematicRes.pageBlobs || [];
+      mergePartMetaIntoBom(bom, { ...(schematicRes.schParts || {}), ...edifParts }, 'in_ccz');
+      if (!Object.keys(edifNetPins).length && schematicRes.schNetPins) {
+        edifNetPins = schematicRes.schNetPins;
+      }
+      schematic = {
+        source: schematicRes.source,
+        pages: schematicRes.pages,
+        comp_pages: schematicRes.comp_pages,
+        net_pages: schematicRes.net_pages,
+        pin_pages: schematicRes.pin_pages || {},
+      };
+      if (schematicRes.pdfRuntime) {
+        Object.defineProperty(schematic, '_pdfRuntime', {
+          value: schematicRes.pdfRuntime,
+          enumerable: false,
+          configurable: true,
+        });
+      }
+      if (!pcb) {
+        pcb = emptyPcbStub([...Object.keys(edifNetPins), ...Object.keys(schematic.net_pages || {})]);
+      }
+    } else {
+      mergePartMetaIntoBom(bom, edifParts, 'in_ccz');
+      if (!Object.keys(edifNetPins).length) {
+        edifNetPins = synthesizeNetPinsFromPcb(pcb);
+      }
+    }
+
+    const designId = inferDesignId(
+      hasSchCcz ? files.schCcz.name : '',
+      files.netlist ? files.netlist.name : '',
+      files.bom ? files.bom.name : '',
+      hasPcbCcz ? files.pcbCcz.name : ''
+    );
+    let model3d = null;
+    if (files.model3d) {
+      report(`Parsing 3D model (${files.model3d.name})...`);
+      model3d = await parse3dModelFile(files.model3d, files.model3dLib || null);
+      if (model3d && pcb) align3dModelWithPcb(model3d, pcb);
+    }
+    const dataset = {
+      design_id: designId,
+      view_scope: hasSchCcz && hasPcbCcz ? 'split' : hasSchCcz ? 'sch' : 'pcb',
+      sources: {
+        schematic_ccz: hasSchCcz ? files.schCcz.name : '',
+        pcb_ccz: hasPcbCcz ? files.pcbCcz.name : '',
+        bom_xlsx: files.bom ? files.bom.name : '',
+        edif: files.netlist ? files.netlist.name : '',
+        model3d: files.model3d ? files.model3d.name : '',
+      },
+      pcb,
+      schematic,
+      bom,
+      edif_nets: edifNetPins,
+      model3d,
+    };
+
+    report(`Finalizing ${dataset.view_scope === 'split' ? 'cross-probe' : dataset.view_scope.toUpperCase() + '-only'} dataset...`);
+    const derivedMeta = await saveProcessedToDerived(dataset, pageBlobs);
+    dataset._derived = derivedMeta;
+    return dataset;
+  }
+
+  // Generic / Original workflow (supports Full 4-file, SCH-only, PCB-only, 3D-only, or any combination with 3D)
+  const hasSchPdf = Boolean(files && files.sch);
+  const hasOdb = Boolean(files && files.odb);
+  const hasModel3d = Boolean(files && files.model3d);
+  if (!hasSchPdf && !hasOdb && !hasModel3d) {
+    throw new Error('Select at least a Schematic (.ccz / .pdf), Fabrication output file, or 3D model file to process.');
+  }
+
+  let pcb = null;
+  const bom = {};
+  let edifParts = {};
+  let edifNetPins = {};
+  let model3d = null;
+
+  // Parse Fabrication output, Netlist, BOM, and 3D model in parallel
+  const parseTasks = [];
+  const stageLabels = [];
+  if (hasOdb) stageLabels.push('Fabrication output');
+  if (files.netlist) stageLabels.push('Netlist');
+  if (files.bom) stageLabels.push('BOM');
+  if (hasModel3d) stageLabels.push('3D model');
+  if (stageLabels.length) {
+    report(`Parsing ${stageLabels.join(' + ')} in parallel...`);
+  }
+
+  const runOdb = async () => {
+    if (!hasOdb) return null;
+    if (files.odb.isGerberSet) {
+      return await parseGerberFile(files.odb);
+    }
+    const worker = createProcessorWorkerClient();
+    if (worker) {
+      try {
+        const buf = await files.odb.arrayBuffer();
+        const res = await worker.call('parseFab', { buffer: buf, name: files.odb.name }, [buf]);
+        return res;
+      } catch (_) {
+        // Fallback to main thread
+      } finally {
+        worker.terminate();
+      }
+    }
+    return await parseFabricationFile(files.odb);
+  };
+
+  const runEdif = async () => {
+    if (!files.netlist) return null;
+    const worker = createProcessorWorkerClient();
+    if (worker) {
+      try {
+        const buf = await files.netlist.arrayBuffer();
+        const res = await worker.call('parseNetlist', { buffer: buf, name: files.netlist.name }, [buf]);
+        return res;
+      } catch (_) {
+        // Fallback to main thread
+      } finally {
+        worker.terminate();
+      }
+    }
+    return await parseNetlistFile(files.netlist);
+  };
+
+  const runBom = async () => {
+    if (!files.bom) return null;
+    return await parseBomXlsxFile(files.bom);
+  };
+
+  const runModel3d = async () => {
+    if (!hasModel3d) return null;
+    const worker = createProcessorWorkerClient();
+    if (worker) {
+      try {
+        const buf = await files.model3d.arrayBuffer();
+        const transfer = [buf];
+        const payload = { buffer: buf, name: files.model3d.name };
+        if (files.model3dLib) {
+          const libBuf = await files.model3dLib.arrayBuffer();
+          payload.libBuffer = libBuf;
+          payload.libName = files.model3dLib.name;
+          transfer.push(libBuf);
+        }
+        return await worker.call('parse3d', payload, transfer);
+      } catch (_) {
+        // Fallback to main thread
+      } finally {
+        worker.terminate();
+      }
+    }
+    return await parse3dModelFile(files.model3d, files.model3dLib || null);
+  };
+
+  parseTasks.push(runOdb(), runEdif(), runBom(), runModel3d());
+  const [parsedOdb, parsedEdif, xlsxBom, parsedModel3d] = await Promise.all(parseTasks);
+  model3d = parsedModel3d || null;
+
+  if (parsedOdb) {
+    pcb = parsedOdb.pcb;
+    Object.assign(bom, parsedOdb.odbBom || {});
+  }
+  if (parsedEdif) {
+    edifParts = parsedEdif.edifParts || {};
+    edifNetPins = parsedEdif.edifNetPins || {};
+  }
+  // Enrich Gerber PCB with companion IPC-D-356 netlist (and bundled PnP) when provided in Netlist slot
+  if (pcb && parsedEdif && parsedEdif.ipc356Pads && parsedEdif.ipc356Pads.length && (parsedOdb?._isGerber || pcb.nets.length <= 1 || !pcb.components.length)) {
+    enrichGerberPcb(pcb, bom, parsedOdb?._pnpItems || [], parsedEdif.ipc356Pads, edifParts, edifNetPins);
+  }
+  if (xlsxBom) {
+    for (const [ref, entry] of Object.entries(xlsxBom)) {
+      if (isUnsafeKey(ref)) continue;
+      if (Object.prototype.hasOwnProperty.call(bom, ref)) {
+        bom[ref] = { ...bom[ref], ...entry, status: entry.status || bom[ref].status };
+      } else {
+        bom[ref] = entry;
+      }
+    }
+  }
+
+  mergePartMetaIntoBom(bom, edifParts, 'in_edif');
+
+  let schematic = emptySchematicStub();
+  let pageBlobs = [];
+
+  if (hasSchPdf) {
+    const validComps = new Set([
+      ...(pcb ? pcb.components.map((c) => c.refdes) : []),
+      ...(model3d && model3d.components ? model3d.components.map((c) => c.refdes) : []),
+      ...Object.keys(edifParts),
+      ...Object.keys(bom),
+    ]);
+    const validNets = new Set([
+      ...(pcb ? pcb.nets.filter((n) => n && n !== '$NONE$') : []),
+      ...Object.keys(edifNetPins).filter((n) => n && n !== '$NONE$'),
+    ]);
+
+    const compPinsMap = new Map();
+    if (pcb) {
+      for (const c of pcb.components) {
+        const pm = new Map();
+        for (const p of c.pins || []) {
+          pm.set(String(p.pin), { pin: String(p.pin), port: '', net: p.net || '' });
+        }
+        const ep = Object.prototype.hasOwnProperty.call(edifParts, c.refdes) ? edifParts[c.refdes] : null;
+        if (ep && ep.edif_pins) {
+          for (const pn of ep.edif_pins) {
+            const k = pn.pin || pn.port;
+            if (!k) continue;
+            if (pm.has(k)) {
+              pm.get(k).port = pn.port || pm.get(k).port;
+              if (!pm.get(k).net && pn.net) pm.get(k).net = pn.net;
+            } else {
+              pm.set(k, { pin: pn.pin || '', port: pn.port || '', net: pn.net || '' });
+            }
+          }
+        }
+        compPinsMap.set(c.refdes, Array.from(pm.values()));
+      }
+    }
+    for (const [ref, ep] of Object.entries(edifParts)) {
+      if (compPinsMap.has(ref) || !ep || !ep.edif_pins) continue;
+      compPinsMap.set(
+        ref,
+        ep.edif_pins.map((pn) => ({ pin: pn.pin || '', port: pn.port || '', net: pn.net || '' }))
+      );
+    }
+
+    const schematicRes = await processSchematicPdf(files.sch, validComps, validNets, compPinsMap, report);
+    pageBlobs = schematicRes.pageBlobs || [];
+    schematic = {
+      source: schematicRes.source,
+      pages: schematicRes.pages,
+      comp_pages: schematicRes.comp_pages,
+      net_pages: schematicRes.net_pages,
+      pin_pages: schematicRes.pin_pages || {},
+    };
+    if (schematicRes.pdfRuntime) {
+      Object.defineProperty(schematic, '_pdfRuntime', {
+        value: schematicRes.pdfRuntime,
+        enumerable: false,
+        configurable: true,
+      });
+    }
+    if (!pcb) {
+      pcb = emptyPcbStub(Array.from(new Set([...validNets, ...Object.keys(schematic.net_pages || {})])));
+    }
+  } else {
+    if (!pcb) {
+      pcb = emptyPcbStub(Object.keys(edifNetPins || {}));
+    }
+    if (!Object.keys(edifNetPins).length && pcb) {
+      edifNetPins = synthesizeNetPinsFromPcb(pcb);
+    }
+  }
+
+  // If 3D model + IPC-D-356 netlist (with XY pad coordinates) but no PCB file, synthesize minimal PCB component coordinates for spatial alignment!
+  if (model3d && (!pcb || !pcb.components?.length) && parsedEdif?.ipc356Pads?.length) {
+    const byRef = new Map();
+    for (const pad of parsedEdif.ipc356Pads) {
+      if (!pad.refdes) continue;
+      let g = byRef.get(pad.refdes);
+      if (!g) {
+        g = { refdes: pad.refdes, minx: pad.x, maxx: pad.x, miny: pad.y, maxy: pad.y, side: pad.side || 'top' };
+        byRef.set(pad.refdes, g);
+      } else {
+        if (pad.x < g.minx) g.minx = pad.x; if (pad.x > g.maxx) g.maxx = pad.x;
+        if (pad.y < g.miny) g.miny = pad.y; if (pad.y > g.maxy) g.maxy = pad.y;
+      }
+    }
+    if (byRef.size > 0) {
+      let bminx = Infinity, bminy = Infinity, bmaxx = -Infinity, bmaxy = -Infinity;
+      const comps = [];
+      for (const g of byRef.values()) {
+        if (g.minx < bminx) bminx = g.minx; if (g.maxx > bmaxx) bmaxx = g.maxx;
+        if (g.miny < bminy) bminy = g.miny; if (g.maxy > bmaxy) bmaxy = g.maxy;
+        comps.push({
+          refdes: g.refdes,
+          x: (g.minx + g.maxx) * 0.5,
+          y: (g.miny + g.maxy) * 0.5,
+          bbox: [g.minx - 0.5, g.miny - 0.5, g.maxx + 0.5, g.maxy + 0.5],
+          side: g.side,
+        });
+      }
+      align3dModelWithPcb(model3d, { components: comps, bbox: [bminx, bminy, bmaxx, bmaxy] });
+      model3d.spatialMapping.mode = model3d.hasNamedComponents ? 'native-refdes' : 'ipc356-xy-spatial';
+    }
+  } else if (model3d && pcb && pcb.components?.length) {
+    align3dModelWithPcb(model3d, pcb);
+  }
+
+  const designId = inferDesignId(
+    hasSchPdf ? files.sch.name : '',
+    files.netlist ? files.netlist.name : '',
+    files.bom ? files.bom.name : '',
+    hasOdb ? files.odb.name : '',
+    hasModel3d ? files.model3d.name : ''
+  );
+  const viewScope = (hasSchPdf && hasOdb) || (hasSchPdf && hasModel3d) || (hasOdb && hasModel3d)
+    ? 'split'
+    : hasSchPdf ? 'sch' : hasOdb ? 'pcb' : '3d';
+  const dataset = {
+    design_id: designId,
+    view_scope: viewScope,
+    sources: {
+      schematic_pdf: hasSchPdf ? files.sch.name : '',
+      bom_xlsx: files.bom ? files.bom.name : '',
+      edif: files.netlist ? files.netlist.name : '',
+      odb_tgz: hasOdb ? files.odb.name : '',
+      model3d: hasModel3d ? files.model3d.name : '',
+    },
+    pcb,
+    schematic,
+    bom,
+    edif_nets: edifNetPins,
+    model3d,
+  };
+
+  report(`Finalizing ${dataset.view_scope === 'split' ? 'cross-probe' : dataset.view_scope.toUpperCase() + '-only'} dataset...`);
+  const derivedMeta = await saveProcessedToDerived(dataset, pageBlobs);
+  dataset._derived = derivedMeta;
+  return dataset;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 7B. Universal 3D Model Parsers (GLB/glTF, STEP/STPZ, STL, PLY, VRML/WRL,
+//     BREP, XAO, IDFv3 EMN/EMP, U3D, 3D-PDF) & Cross-Probe Spatial Alignment
+// ─────────────────────────────────────────────────────────────────────────────
+
+function m4Identity() {
+  return new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+}
+
+function m4Multiply(a, b) {
+  // Column-major 4x4 matrix multiplication: out = a * b
+  const out = new Float64Array(16);
+  for (let c = 0; c < 4; c++) {
+    const c4 = c * 4;
+    const b0 = b[c4], b1 = b[c4 + 1], b2 = b[c4 + 2], b3 = b[c4 + 3];
+    out[c4]     = a[0] * b0 + a[4] * b1 + a[8]  * b2 + a[12] * b3;
+    out[c4 + 1] = a[1] * b0 + a[5] * b1 + a[9]  * b2 + a[13] * b3;
+    out[c4 + 2] = a[2] * b0 + a[6] * b1 + a[10] * b2 + a[14] * b3;
+    out[c4 + 3] = a[3] * b0 + a[7] * b1 + a[11] * b2 + a[15] * b3;
+  }
+  return out;
+}
+
+function m4FromTRS(t, q, s) {
+  const tx = t ? t[0] : 0, ty = t ? t[1] : 0, tz = t ? t[2] : 0;
+  const qx = q ? q[0] : 0, qy = q ? q[1] : 0, qz = q ? q[2] : 0, qw = q ? q[3] : 1;
+  const sx = s ? s[0] : 1, sy = s ? s[1] : 1, sz = s ? s[2] : 1;
+  const x2 = qx + qx, y2 = qy + qy, z2 = qz + qz;
+  const xx = qx * x2, xy = qx * y2, xz = qx * z2;
+  const yy = qy * y2, yz = qy * z2, zz = qz * z2;
+  const wx = qw * x2, wy = qw * y2, wz = qw * z2;
+  return new Float64Array([
+    (1 - (yy + zz)) * sx, (xy + wz) * sx, (xz - wy) * sx, 0,
+    (xy - wz) * sy, (1 - (xx + zz)) * sy, (yz + wx) * sy, 0,
+    (xz + wy) * sz, (yz - wx) * sz, (1 - (xx + yy)) * sz, 0,
+    tx, ty, tz, 1,
+  ]);
+}
+
+function m4FromAxisAngle(ax, ay, az, angle) {
+  const len = Math.hypot(ax, ay, az);
+  if (len < 1e-12 || Math.abs(angle) < 1e-12) return m4Identity();
+  const x = ax / len, y = ay / len, z = az / len;
+  const c = Math.cos(angle), s = Math.sin(angle), t = 1 - c;
+  return new Float64Array([
+    t * x * x + c,     t * x * y + s * z, t * x * z - s * y, 0,
+    t * x * y - s * z, t * y * y + c,     t * y * z + s * x, 0,
+    t * x * z + s * y, t * y * z - s * x, t * z * z + c,     0,
+    0, 0, 0, 1,
+  ]);
+}
+
+function m4FromTranslation(x, y, z) {
+  return new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1]);
+}
+
+function m4FromScale(sx, sy, sz) {
+  return new Float64Array([sx, 0, 0, 0, 0, sy, 0, 0, 0, 0, sz, 0, 0, 0, 0, 1]);
+}
+
+function m4TransformPoint(m, x, y, z) {
+  return [
+    m[0] * x + m[4] * y + m[8]  * z + m[12],
+    m[1] * x + m[5] * y + m[9]  * z + m[13],
+    m[2] * x + m[6] * y + m[10] * z + m[14],
+  ];
+}
+
+function computeMeshNormals(positions, indices) {
+  const nVerts = positions.length / 3;
+  const normals = new Float32Array(positions.length);
+  const triCount = indices ? indices.length / 3 : nVerts / 3;
+  for (let t = 0; t < triCount; t++) {
+    const i0 = indices ? indices[t * 3] : t * 3;
+    const i1 = indices ? indices[t * 3 + 1] : t * 3 + 1;
+    const i2 = indices ? indices[t * 3 + 2] : t * 3 + 2;
+    const ax = positions[i0 * 3], ay = positions[i0 * 3 + 1], az = positions[i0 * 3 + 2];
+    const bx = positions[i1 * 3], by = positions[i1 * 3 + 1], bz = positions[i1 * 3 + 2];
+    const cx = positions[i2 * 3], cy = positions[i2 * 3 + 1], cz = positions[i2 * 3 + 2];
+    const ux = bx - ax, uy = by - ay, uz = bz - az;
+    const vx = cx - ax, vy = cy - ay, vz = cz - az;
+    let nx = uy * vz - uz * vy;
+    let ny = uz * vx - ux * vz;
+    let nz = ux * vy - uy * vx;
+    const len = Math.hypot(nx, ny, nz);
+    if (len > 1e-12) {
+      nx /= len; ny /= len; nz /= len;
+    } else {
+      nx = 0; ny = 0; nz = 1;
+    }
+    normals[i0 * 3] += nx; normals[i0 * 3 + 1] += ny; normals[i0 * 3 + 2] += nz;
+    normals[i1 * 3] += nx; normals[i1 * 3 + 1] += ny; normals[i1 * 3 + 2] += nz;
+    normals[i2 * 3] += nx; normals[i2 * 3 + 1] += ny; normals[i2 * 3 + 2] += nz;
+  }
+  for (let i = 0; i < nVerts; i++) {
+    const o = i * 3;
+    const len = Math.hypot(normals[o], normals[o + 1], normals[o + 2]);
+    if (len > 1e-12) {
+      normals[o] /= len; normals[o + 1] /= len; normals[o + 2] /= len;
+    } else {
+      normals[o] = 0; normals[o + 1] = 0; normals[o + 2] = 1;
+    }
+  }
+  return normals;
+}
+
+function computePositionsBbox(positions) {
+  let minx = Infinity, miny = Infinity, minz = Infinity;
+  let maxx = -Infinity, maxy = -Infinity, maxz = -Infinity;
+  for (let i = 0; i < positions.length; i += 3) {
+    const x = positions[i], y = positions[i + 1], z = positions[i + 2];
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
+    if (x < minx) minx = x; if (x > maxx) maxx = x;
+    if (y < miny) miny = y; if (y > maxy) maxy = y;
+    if (z < minz) minz = z; if (z > maxz) maxz = z;
+  }
+  if (!Number.isFinite(minx)) return [0, 0, 0, 0, 0, 0];
+  return [minx, miny, minz, maxx, maxy, maxz];
+}
+
+function cleanRefdesCandidate(rawName) {
+  const s = String(rawName || '').trim();
+  if (!s) return '';
+  if (/^=>\[/.test(s) || /^mat_/i.test(s) || /^shape_/i.test(s) || /^txfm_/i.test(s)) return '';
+  if (/^(?:board|pcb|components|groups|root|scene|default|solid|body|pcb_body|board_body)$/i.test(s)) return '';
+  // Strip U3D / CAD prefixes like "n_R19_0" -> "R19"
+  const u3dMatch = s.match(/^n_([A-Za-z][A-Za-z0-9_/-]{0,24}?)(?:_\d+)?$/);
+  if (u3dMatch && !/^Body$/i.test(u3dMatch[1])) return u3dMatch[1];
+  // Standard RefDes or connector label (e.g. R19, U4, C12, J3, CAM/DISP0, TP1, H1)
+  if (/^[A-Za-z][A-Za-z0-9_./-]{0,28}$/.test(s) && /\d/.test(s)) {
+    if (/_(Metric|Handsoldering|HandSolder|Pad|Step|Wrl|Body|Model)$/i.test(s)) return '';
+    return s;
+  }
+  return '';
+}
+
+function triangulatePolygon3D(pts) {
+  // Ear-clipping triangulation for an arbitrary 3D planar/near-planar polygon loop.
+  // Returns array of triangle index triples [i0, i1, i2] referencing pts.
+  const n = pts.length;
+  if (n < 3) return [];
+  if (n === 3) return [0, 1, 2];
+  if (n === 4) return [0, 1, 2, 0, 2, 3];
+
+  // Newell normal
+  let nx = 0, ny = 0, nz = 0;
+  for (let i = 0; i < n; i++) {
+    const a = pts[i], b = pts[(i + 1) % n];
+    nx += (a[1] - b[1]) * (a[2] + b[2]);
+    ny += (a[2] - b[2]) * (a[0] + b[0]);
+    nz += (a[0] - b[0]) * (a[1] + b[1]);
+  }
+  const nlen = Math.hypot(nx, ny, nz);
+  if (nlen < 1e-12) {
+    // Degenerate: fan fallback
+    const out = [];
+    for (let i = 1; i < n - 1; i++) out.push(0, i, i + 1);
+    return out;
+  }
+  nx /= nlen; ny /= nlen; nz /= nlen;
+
+  // Orthonormal 2D basis (u, v) on face plane
+  const ax = Math.abs(nx) < 0.8 ? 1 : 0;
+  const ay = Math.abs(nx) < 0.8 ? 0 : 1;
+  const az = 0;
+  let ux = ny * az - nz * ay, uy = nz * ax - nx * az, uz = nx * ay - ny * ax;
+  const ulen = Math.hypot(ux, uy, uz) || 1;
+  ux /= ulen; uy /= ulen; uz /= ulen;
+  const vx = ny * uz - nz * uy, vy = nz * ux - nx * uz, vz = nx * uy - ny * ux;
+
+  const p2 = pts.map((p) => [p[0] * ux + p[1] * uy + p[2] * uz, p[0] * vx + p[1] * vy + p[2] * vz]);
+
+  // Signed 2D area to enforce CCW winding
+  let area2 = 0;
+  for (let i = 0; i < n; i++) {
+    const a = p2[i], b = p2[(i + 1) % n];
+    area2 += a[0] * b[1] - b[0] * a[1];
+  }
+  const idx = [];
+  for (let i = 0; i < n; i++) idx.push(area2 >= 0 ? i : n - 1 - i);
+
+  const cross2 = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+  const ptInTri = (p, a, b, c) => {
+    const c1 = cross2(a, b, p), c2 = cross2(b, c, p), c3 = cross2(c, a, p);
+    return c1 >= -1e-9 && c2 >= -1e-9 && c3 >= -1e-9;
+  };
+
+  const tris = [];
+  let guard = n * n + 8;
+  while (idx.length > 3 && guard-- > 0) {
+    let clipped = false;
+    const m = idx.length;
+    for (let i = 0; i < m; i++) {
+      const iPrev = idx[(i + m - 1) % m];
+      const iCurr = idx[i];
+      const iNext = idx[(i + 1) % m];
+      const a = p2[iPrev], b = p2[iCurr], c = p2[iNext];
+      if (cross2(a, b, c) <= 1e-10) continue;
+      let contains = false;
+      for (let j = 0; j < m; j++) {
+        const k = idx[j];
+        if (k === iPrev || k === iCurr || k === iNext) continue;
+        if (ptInTri(p2[k], a, b, c)) { contains = true; break; }
+      }
+      if (!contains) {
+        tris.push(iPrev, iCurr, iNext);
+        idx.splice(i, 1);
+        clipped = true;
+        break;
+      }
+    }
+    if (!clipped) {
+      // Fallback: clip sharpest ear
+      tris.push(idx[0], idx[1], idx[2]);
+      idx.splice(1, 1);
+    }
+  }
+  if (idx.length === 3) tris.push(idx[0], idx[1], idx[2]);
+  return tris;
+}
+
+function finalize3dModel(rawMeshes, format, sourceName, metadata = {}, notes = []) {
+  const meshes = [];
+  let totalTris = 0;
+  let totalVerts = 0;
+  const matKeys = new Set();
+  let gminx = Infinity, gminy = Infinity, gminz = Infinity;
+  let gmaxx = -Infinity, gmaxy = -Infinity, gmaxz = -Infinity;
+
+  for (let i = 0; i < rawMeshes.length; i++) {
+    const rm = rawMeshes[i];
+    if (!rm || !rm.positions || rm.positions.length < 9) continue;
+    const positions = rm.positions instanceof Float32Array ? rm.positions : new Float32Array(rm.positions);
+    let indices = rm.indices || null;
+    if (indices && !(indices instanceof Uint32Array)) {
+      indices = new Uint32Array(indices);
+    }
+    const normals = (rm.normals && rm.normals.length === positions.length)
+      ? (rm.normals instanceof Float32Array ? rm.normals : new Float32Array(rm.normals))
+      : computeMeshNormals(positions, indices);
+    const colors = (rm.colors && rm.colors.length === positions.length)
+      ? (rm.colors instanceof Float32Array ? rm.colors : new Float32Array(rm.colors))
+      : null;
+    const color = Array.isArray(rm.color) && rm.color.length >= 3
+      ? [Number(rm.color[0]) || 0, Number(rm.color[1]) || 0, Number(rm.color[2]) || 0, rm.color[3] ?? 1]
+      : [0.68, 0.72, 0.78, 1.0];
+    const bbox = computePositionsBbox(positions);
+    const triCount = indices ? Math.floor(indices.length / 3) : Math.floor(positions.length / 9);
+    if (triCount <= 0) continue;
+
+    if (bbox[0] < gminx) gminx = bbox[0]; if (bbox[3] > gmaxx) gmaxx = bbox[3];
+    if (bbox[1] < gminy) gminy = bbox[1]; if (bbox[4] > gmaxy) gmaxy = bbox[4];
+    if (bbox[2] < gminz) gminz = bbox[2]; if (bbox[5] > gmaxz) gmaxz = bbox[5];
+
+    totalTris += triCount;
+    totalVerts += positions.length / 3;
+    matKeys.add(color.map((c) => Math.round(c * 100)).join(','));
+
+    meshes.push({
+      name: String(rm.name || `Part_${meshes.length + 1}`),
+      refdes: rm.refdes ? String(rm.refdes) : '',
+      packageName: rm.packageName ? String(rm.packageName) : '',
+      color,
+      positions,
+      normals,
+      indices,
+      colors,
+      bbox,
+      triCount,
+      isBoard: Boolean(rm.isBoard),
+    });
+  }
+
+  if (!Number.isFinite(gminx)) {
+    gminx = gminy = gminz = 0;
+    gmaxx = gmaxy = gmaxz = 1;
+  }
+
+  const size = [gmaxx - gminx, gmaxy - gminy, gmaxz - gminz];
+  const center = [(gminx + gmaxx) * 0.5, (gminy + gmaxy) * 0.5, (gminz + gmaxz) * 0.5];
+
+  // Auto-mark board mesh if none marked (largest XY footprint mesh with no refdes)
+  if (meshes.length > 1 && !meshes.some((m) => m.isBoard)) {
+    let bestIdx = -1, bestArea = 0;
+    for (let i = 0; i < meshes.length; i++) {
+      const m = meshes[i];
+      if (m.refdes) continue;
+      const area = (m.bbox[3] - m.bbox[0]) * (m.bbox[4] - m.bbox[1]);
+      if (area > bestArea && area > size[0] * size[1] * 0.45) {
+        bestArea = area;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx >= 0) meshes[bestIdx].isBoard = true;
+  }
+
+  // Group native named components by RefDes
+  const compMap = new Map();
+  for (let i = 0; i < meshes.length; i++) {
+    const m = meshes[i];
+    if (!m.refdes) continue;
+    let entry = compMap.get(m.refdes);
+    if (!entry) {
+      entry = {
+        refdes: m.refdes,
+        meshIndices: [],
+        bbox: [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity],
+        packageName: m.packageName || '',
+        triangleCount: 0,
+        native: true,
+      };
+      compMap.set(m.refdes, entry);
+    }
+    entry.meshIndices.push(i);
+    entry.triangleCount += m.triCount;
+    if (!entry.packageName && m.packageName) entry.packageName = m.packageName;
+    for (let k = 0; k < 3; k++) {
+      if (m.bbox[k] < entry.bbox[k]) entry.bbox[k] = m.bbox[k];
+      if (m.bbox[k + 3] > entry.bbox[k + 3]) entry.bbox[k + 3] = m.bbox[k + 3];
+    }
+  }
+
+  const components = Array.from(compMap.values()).map((c) => {
+    const cx = (c.bbox[0] + c.bbox[3]) * 0.5;
+    const cy = (c.bbox[1] + c.bbox[4]) * 0.5;
+    const cz = (c.bbox[2] + c.bbox[5]) * 0.5;
+    return {
+      ...c,
+      center: [cx, cy, cz],
+      side: cz >= center[2] ? 'top' : 'bottom',
+    };
+  }).sort((a, b) => a.refdes.localeCompare(b.refdes, undefined, { numeric: true }));
+
+  return {
+    format,
+    source: sourceName,
+    units: 'mm',
+    hasNamedComponents: components.length > 0,
+    bbox: { min: [gminx, gminy, gminz], max: [gmaxx, gmaxy, gmaxz], center, size },
+    stats: {
+      triangles: totalTris,
+      vertices: Math.round(totalVerts),
+      parts: meshes.length,
+      materials: matKeys.size,
+      namedComponents: components.length,
+    },
+    metadata: { ...metadata },
+    notes: notes.slice(),
+    meshes,
+    components,
+    spatialMapping: {
+      mode: components.length > 0 ? 'native-refdes' : 'none',
+      matchedCount: components.length,
+      totalPcbComps: 0,
+    },
+  };
+}
+
+// ── 7B.1 GLB / glTF 2.0 Parser ──────────────────────────────────────────────
+function parseGlbFile(buffer, fileName) {
+  const bytes = new Uint8Array(buffer);
+  let json = null;
+  let binChunk = null;
+
+  if (bytes.length >= 12 && readAscii(bytes, 0, 4) === 'glTF') {
+    const dv = new DataView(buffer);
+    let off = 12;
+    while (off + 8 <= bytes.length) {
+      const chunkLen = dv.getUint32(off, true);
+      const chunkType = dv.getUint32(off + 4, true);
+      off += 8;
+      if (chunkType === 0x4e4f534a) { // JSON
+        json = JSON.parse(new TextDecoder('utf-8').decode(bytes.subarray(off, off + chunkLen)));
+      } else if (chunkType === 0x004e4942) { // BIN
+        binChunk = bytes.subarray(off, off + chunkLen);
+      }
+      off += chunkLen;
+    }
+  } else {
+    // Plain .gltf JSON with embedded data URI buffer
+    json = JSON.parse(new TextDecoder('utf-8').decode(bytes));
+  }
+
+  if (!json || !Array.isArray(json.meshes)) {
+    throw new Error(`Invalid glTF/GLB file: ${fileName}`);
+  }
+
+  // Decode buffers
+  const buffers = (json.buffers || []).map((b, idx) => {
+    if (!b.uri && idx === 0 && binChunk) return binChunk;
+    if (b.uri && b.uri.startsWith('data:')) {
+      const b64 = b.uri.slice(b.uri.indexOf(',') + 1);
+      const raw = atob(b64);
+      const u8 = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i++) u8[i] = raw.charCodeAt(i);
+      return u8;
+    }
+    return binChunk || new Uint8Array(0);
+  });
+
+  const typeCounts = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT2: 4, MAT3: 9, MAT4: 16 };
+  const readAccessor = (accIdx) => {
+    const acc = json.accessors?.[accIdx];
+    if (!acc) return null;
+    const bv = json.bufferViews?.[acc.bufferView];
+    if (!bv) return null;
+    const buf = buffers[bv.buffer || 0];
+    if (!buf) return null;
+    const compCnt = typeCounts[acc.type] || 1;
+    const baseOff = (bv.byteOffset || 0) + (acc.byteOffset || 0);
+    const ct = acc.componentType;
+    const elemSize = ct === 5126 || ct === 5125 ? 4 : ct === 5123 || ct === 5122 ? 2 : 1;
+    const stride = bv.byteStride || compCnt * elemSize;
+    const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+    const out = ct === 5126 ? new Float32Array(acc.count * compCnt) : new Uint32Array(acc.count * compCnt);
+    for (let i = 0; i < acc.count; i++) {
+      const row = baseOff + i * stride;
+      for (let k = 0; k < compCnt; k++) {
+        const p = row + k * elemSize;
+        let v = 0;
+        if (ct === 5126) v = dv.getFloat32(p, true);
+        else if (ct === 5125) v = dv.getUint32(p, true);
+        else if (ct === 5123) v = dv.getUint16(p, true);
+        else if (ct === 5122) v = dv.getInt16(p, true);
+        else if (ct === 5121) v = dv.getUint8(p);
+        else if (ct === 5120) v = dv.getInt8(p);
+        out[i * compCnt + k] = v;
+      }
+    }
+    return out;
+  };
+
+  // glTF is Y-up in meters; convert to CAD Z-up in mm: (x*1000, -z*1000, y*1000)
+  const rawMeshes = [];
+  const nodes = json.nodes || [];
+  const materials = json.materials || [];
+
+  // Detect whether coordinates are in meters (KiCad GLB: size < 2.0) or already mm
+  let maxSpan = 0;
+  for (const acc of json.accessors || []) {
+    if (acc.type === 'VEC3' && Array.isArray(acc.min) && Array.isArray(acc.max)) {
+      maxSpan = Math.max(maxSpan, acc.max[0] - acc.min[0], acc.max[1] - acc.min[1], acc.max[2] - acc.min[2]);
+    }
+  }
+  const unitScale = maxSpan > 0 && maxSpan < 2.5 ? 1000.0 : 1.0;
+
+  const visitNode = (nodeIdx, parentMat, inheritedRefdes) => {
+    const node = nodes[nodeIdx];
+    if (!node) return;
+    let localMat = m4Identity();
+    if (Array.isArray(node.matrix) && node.matrix.length === 16) {
+      localMat = new Float64Array(node.matrix);
+    } else if (node.translation || node.rotation || node.scale) {
+      localMat = m4FromTRS(node.translation, node.rotation, node.scale);
+    }
+    const worldMat = m4Multiply(parentMat, localMat);
+    const refCandidate = cleanRefdesCandidate(node.name) || inheritedRefdes;
+
+    if (typeof node.mesh === 'number' && json.meshes[node.mesh]) {
+      const meshObj = json.meshes[node.mesh];
+      const pkgName = meshObj.name || '';
+      for (const prim of meshObj.primitives || []) {
+        if (prim.mode !== undefined && prim.mode !== 4) continue; // TRIANGLES only
+        const posArr = readAccessor(prim.attributes?.POSITION);
+        if (!posArr || posArr.length < 9) continue;
+        const idxArr = prim.indices !== undefined ? readAccessor(prim.indices) : null;
+        const nVerts = posArr.length / 3;
+        const xPos = new Float32Array(posArr.length);
+        for (let i = 0; i < nVerts; i++) {
+          const [wx, wy, wz] = m4TransformPoint(worldMat, posArr[i * 3], posArr[i * 3 + 1], posArr[i * 3 + 2]);
+          // Convert Y-up (glTF) -> Z-up (PCB/CAD): X = wx, Y = -wz, Z = wy
+          xPos[i * 3]     = wx * unitScale;
+          xPos[i * 3 + 1] = -wz * unitScale;
+          xPos[i * 3 + 2] = wy * unitScale;
+        }
+        const mat = typeof prim.material === 'number' ? materials[prim.material] : null;
+        const bcf = mat?.pbrMetallicRoughness?.baseColorFactor;
+        const color = Array.isArray(bcf) && bcf.length >= 3
+          ? [Math.pow(Math.max(0, bcf[0]), 1 / 2.2), Math.pow(Math.max(0, bcf[1]), 1 / 2.2), Math.pow(Math.max(0, bcf[2]), 1 / 2.2), bcf[3] ?? 1]
+          : [0.68, 0.72, 0.76, 1.0];
+        rawMeshes.push({
+          name: refCandidate || pkgName || node.name || `Mesh_${node.mesh}`,
+          refdes: refCandidate || '',
+          packageName: pkgName,
+          color,
+          positions: xPos,
+          indices: idxArr ? new Uint32Array(idxArr) : null,
+        });
+      }
+    }
+
+    for (const childIdx of node.children || []) {
+      visitNode(childIdx, worldMat, refCandidate);
+    }
+  };
+
+  const sceneIdx = typeof json.scene === 'number' ? json.scene : 0;
+  const rootNodes = json.scenes?.[sceneIdx]?.nodes || (nodes.length ? [0] : []);
+  for (const rIdx of rootNodes) {
+    visitNode(rIdx, m4Identity(), '');
+  }
+
+  // Group primitives by (refdes, color) so large assemblies render in minimal draw calls
+  const mergedBuckets = new Map();
+  for (const rm of rawMeshes) {
+    const cKey = rm.color.map((v) => Math.round(v * 255)).join(',');
+    const key = `${rm.refdes || ''}|${rm.packageName || ''}|${cKey}`;
+    let b = mergedBuckets.get(key);
+    if (!b) {
+      b = { name: rm.name, refdes: rm.refdes, packageName: rm.packageName, color: rm.color, posList: [], idxList: [], vertOff: 0 };
+      mergedBuckets.set(key, b);
+    }
+    const p = rm.positions;
+    const nVerts = p.length / 3;
+    b.posList.push(p);
+    if (rm.indices) {
+      const idx = new Uint32Array(rm.indices.length);
+      for (let k = 0; k < rm.indices.length; k++) idx[k] = rm.indices[k] + b.vertOff;
+      b.idxList.push(idx);
+    } else {
+      const idx = new Uint32Array(nVerts);
+      for (let k = 0; k < nVerts; k++) idx[k] = k + b.vertOff;
+      b.idxList.push(idx);
+    }
+    b.vertOff += nVerts;
+  }
+
+  const compactMeshes = [];
+  for (const b of mergedBuckets.values()) {
+    const positions = new Float32Array(b.vertOff * 3);
+    let pOff = 0;
+    for (const arr of b.posList) { positions.set(arr, pOff); pOff += arr.length; }
+    let totalIdx = 0;
+    for (const arr of b.idxList) totalIdx += arr.length;
+    const indices = new Uint32Array(totalIdx);
+    let iOff = 0;
+    for (const arr of b.idxList) { indices.set(arr, iOff); iOff += arr.length; }
+    compactMeshes.push({
+      name: b.name,
+      refdes: b.refdes,
+      packageName: b.packageName,
+      color: b.color,
+      positions,
+      indices,
+    });
+  }
+
+  return finalize3dModel(compactMeshes, fileName.toLowerCase().endsWith('.gltf') ? 'glTF' : 'GLB', fileName, {
+    generator: json.asset?.generator || 'glTF 2.0',
+    version: json.asset?.version || '2.0',
+  });
+}
+
+// ── 7B.2 STL Parser (Binary & ASCII) ────────────────────────────────────────
+function parseStlFile(buffer, fileName) {
+  const bytes = new Uint8Array(buffer);
+  const dv = new DataView(buffer);
+  let isBinary = false;
+  if (bytes.length >= 84) {
+    const triCount = dv.getUint32(80, true);
+    const expectedSize = 84 + triCount * 50;
+    if (triCount > 0 && Math.abs(expectedSize - bytes.length) <= 4) {
+      isBinary = true;
+    }
+  }
+
+  const rawMeshes = [];
+  if (isBinary) {
+    const triCount = dv.getUint32(80, true);
+    const header = readAscii(bytes, 0, 80).replace(/\0/g, '').trim();
+    const positions = new Float32Array(triCount * 9);
+    const normals = new Float32Array(triCount * 9);
+    let off = 84;
+    for (let t = 0; t < triCount; t++) {
+      const nx = dv.getFloat32(off, true);
+      const ny = dv.getFloat32(off + 4, true);
+      const nz = dv.getFloat32(off + 8, true);
+      off += 12;
+      const base = t * 9;
+      for (let v = 0; v < 3; v++) {
+        positions[base + v * 3]     = dv.getFloat32(off, true);
+        positions[base + v * 3 + 1] = dv.getFloat32(off + 4, true);
+        positions[base + v * 3 + 2] = dv.getFloat32(off + 8, true);
+        normals[base + v * 3]     = nx;
+        normals[base + v * 3 + 1] = ny;
+        normals[base + v * 3 + 2] = nz;
+        off += 12;
+      }
+      off += 2; // attribute byte count
+    }
+    rawMeshes.push({
+      name: header || fileName.replace(/\.[^.]+$/, ''),
+      refdes: '',
+      color: [0.32, 0.56, 0.42, 1.0],
+      positions,
+      normals,
+    });
+    return finalize3dModel(rawMeshes, 'STL', fileName, { encoding: 'Binary', header });
+  }
+
+  // ASCII STL
+  const text = new TextDecoder('utf-8').decode(bytes);
+  const lines = text.split(/\r?\n/);
+  let curName = fileName.replace(/\.[^.]+$/, '');
+  let coords = [];
+  const flushSolid = () => {
+    if (coords.length >= 9) {
+      rawMeshes.push({
+        name: curName || `Solid_${rawMeshes.length + 1}`,
+        refdes: cleanRefdesCandidate(curName),
+        color: [0.32, 0.56, 0.42, 1.0],
+        positions: new Float32Array(coords),
+      });
+    }
+    coords = [];
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (line.startsWith('vertex ')) {
+      const p = line.split(/\s+/);
+      if (p.length >= 4) {
+        coords.push(parseFloat(p[1]), parseFloat(p[2]), parseFloat(p[3]));
+      }
+    } else if (line.startsWith('solid')) {
+      const sn = line.slice(5).trim();
+      if (sn) curName = sn;
+    } else if (line.startsWith('endsolid')) {
+      flushSolid();
+    }
+  }
+  flushSolid();
+  return finalize3dModel(rawMeshes, 'STL', fileName, { encoding: 'ASCII' });
+}
+
+// ── 7B.3 PLY Parser (ASCII & Binary) ────────────────────────────────────────
+function parsePlyFile(buffer, fileName) {
+  const bytes = new Uint8Array(buffer);
+  const headSlice = new TextDecoder('latin1').decode(bytes.subarray(0, Math.min(bytes.length, 32768)));
+  const endMatch = headSlice.match(/end_header\r?\n/);
+  if (!endMatch) throw new Error(`Invalid PLY file (missing end_header): ${fileName}`);
+  const headerText = headSlice.slice(0, endMatch.index);
+  const dataOffset = endMatch.index + endMatch[0].length;
+
+  let format = 'ascii';
+  const elements = [];
+  let curEl = null;
+  const meta = {};
+  for (const rawLine of headerText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line === 'ply') continue;
+    const parts = line.split(/\s+/);
+    if (parts[0] === 'format') format = parts[1];
+    else if (parts[0] === 'comment') {
+      const m = line.match(/^comment\s+([^:]+):comment\s+(.+)$/);
+      if (m) meta[m[1].trim()] = m[2].trim();
+      else if (!meta.comment) meta.comment = line.slice(8).trim();
+    } else if (parts[0] === 'element') {
+      curEl = { name: parts[1], count: parseInt(parts[2], 10) || 0, props: [] };
+      elements.push(curEl);
+    } else if (parts[0] === 'property' && curEl) {
+      if (parts[1] === 'list') {
+        curEl.props.push({ isList: true, countType: parts[2], itemType: parts[3], name: parts[4] });
+      } else {
+        curEl.props.push({ isList: false, type: parts[1], name: parts[2] });
+      }
+    }
+  }
+
+  const vEl = elements.find((e) => e.name === 'vertex');
+  const fEl = elements.find((e) => e.name === 'face');
+  if (!vEl) throw new Error(`PLY file has no vertex element: ${fileName}`);
+
+  const positions = new Float32Array(vEl.count * 3);
+  const normals = new Float32Array(vEl.count * 3);
+  const colors = new Float32Array(vEl.count * 3);
+  let hasNormals = false;
+  let hasColors = false;
+  const indicesArr = [];
+
+  if (format === 'ascii') {
+    const body = new TextDecoder('utf-8').decode(bytes.subarray(dataOffset));
+    const lines = body.split(/\r?\n/);
+    let li = 0;
+    const nextLine = () => {
+      while (li < lines.length) {
+        const s = lines[li++].trim();
+        if (s) return s;
+      }
+      return '';
+    };
+    const px = vEl.props.findIndex((p) => p.name === 'x');
+    const py = vEl.props.findIndex((p) => p.name === 'y');
+    const pz = vEl.props.findIndex((p) => p.name === 'z');
+    const pnx = vEl.props.findIndex((p) => p.name === 'nx');
+    const pny = vEl.props.findIndex((p) => p.name === 'ny');
+    const pnz = vEl.props.findIndex((p) => p.name === 'nz');
+    const pr = vEl.props.findIndex((p) => p.name === 'red' || p.name === 'r');
+    const pg = vEl.props.findIndex((p) => p.name === 'green' || p.name === 'g');
+    const pb = vEl.props.findIndex((p) => p.name === 'blue' || p.name === 'b');
+    hasNormals = pnx >= 0 && pny >= 0 && pnz >= 0;
+    hasColors = pr >= 0 && pg >= 0 && pb >= 0;
+    const colorScale = hasColors && vEl.props[pr].type && /float/i.test(vEl.props[pr].type) ? 1 : 1 / 255;
+
+    for (const el of elements) {
+      if (el === vEl) {
+        for (let i = 0; i < el.count; i++) {
+          const p = nextLine().split(/\s+/);
+          positions[i * 3] = parseFloat(p[px]) || 0;
+          positions[i * 3 + 1] = parseFloat(p[py]) || 0;
+          positions[i * 3 + 2] = parseFloat(p[pz]) || 0;
+          if (hasNormals) {
+            normals[i * 3] = parseFloat(p[pnx]) || 0;
+            normals[i * 3 + 1] = parseFloat(p[pny]) || 0;
+            normals[i * 3 + 2] = parseFloat(p[pnz]) || 0;
+          }
+          if (hasColors) {
+            colors[i * 3] = (parseFloat(p[pr]) || 0) * colorScale;
+            colors[i * 3 + 1] = (parseFloat(p[pg]) || 0) * colorScale;
+            colors[i * 3 + 2] = (parseFloat(p[pb]) || 0) * colorScale;
+          }
+        }
+      } else if (el === fEl) {
+        for (let i = 0; i < el.count; i++) {
+          const p = nextLine().split(/\s+/);
+          const n = parseInt(p[0], 10) || 0;
+          if (n >= 3) {
+            const v0 = parseInt(p[1], 10);
+            for (let k = 1; k < n - 1; k++) {
+              indicesArr.push(v0, parseInt(p[1 + k], 10), parseInt(p[2 + k], 10));
+            }
+          }
+        }
+      } else {
+        for (let i = 0; i < el.count; i++) nextLine();
+      }
+    }
+  } else {
+    // Binary PLY (little or big endian)
+    const le = format === 'binary_little_endian';
+    const dv = new DataView(buffer, dataOffset);
+    let off = 0;
+    const readType = (t) => {
+      switch (t) {
+        case 'char': case 'int8': return dv.getInt8(off++);
+        case 'uchar': case 'uint8': return dv.getUint8(off++);
+        case 'short': case 'int16': { const v = dv.getInt16(off, le); off += 2; return v; }
+        case 'ushort': case 'uint16': { const v = dv.getUint16(off, le); off += 2; return v; }
+        case 'int': case 'int32': { const v = dv.getInt32(off, le); off += 4; return v; }
+        case 'uint': case 'uint32': { const v = dv.getUint32(off, le); off += 4; return v; }
+        case 'float': case 'float32': { const v = dv.getFloat32(off, le); off += 4; return v; }
+        case 'double': case 'float64': { const v = dv.getFloat64(off, le); off += 8; return v; }
+        default: return dv.getUint8(off++);
+      }
+    };
+    for (const el of elements) {
+      if (el === vEl) {
+        for (let i = 0; i < el.count; i++) {
+          for (const pr of el.props) {
+            const v = readType(pr.type);
+            if (pr.name === 'x') positions[i * 3] = v;
+            else if (pr.name === 'y') positions[i * 3 + 1] = v;
+            else if (pr.name === 'z') positions[i * 3 + 2] = v;
+            else if (pr.name === 'nx') { normals[i * 3] = v; hasNormals = true; }
+            else if (pr.name === 'ny') normals[i * 3 + 1] = v;
+            else if (pr.name === 'nz') normals[i * 3 + 2] = v;
+            else if (pr.name === 'red' || pr.name === 'r') { colors[i * 3] = v / (pr.type.includes('float') ? 1 : 255); hasColors = true; }
+            else if (pr.name === 'green' || pr.name === 'g') colors[i * 3 + 1] = v / (pr.type.includes('float') ? 1 : 255);
+            else if (pr.name === 'blue' || pr.name === 'b') colors[i * 3 + 2] = v / (pr.type.includes('float') ? 1 : 255);
+          }
+        }
+      } else if (el === fEl) {
+        for (let i = 0; i < el.count; i++) {
+          for (const pr of el.props) {
+            if (pr.isList) {
+              const cnt = readType(pr.countType);
+              const vIdx = [];
+              for (let k = 0; k < cnt; k++) vIdx.push(readType(pr.itemType));
+              if (pr.name.includes('vertex') && vIdx.length >= 3) {
+                for (let k = 1; k < vIdx.length - 1; k++) indicesArr.push(vIdx[0], vIdx[k], vIdx[k + 1]);
+              }
+            } else {
+              readType(pr.type);
+            }
+          }
+        }
+      } else {
+        for (let i = 0; i < el.count; i++) {
+          for (const pr of el.props) {
+            if (pr.isList) { const cnt = readType(pr.countType); for (let k = 0; k < cnt; k++) readType(pr.itemType); }
+            else readType(pr.type);
+          }
+        }
+      }
+    }
+  }
+
+  return finalize3dModel(
+    [{
+      name: meta.pcb_name || fileName.replace(/\.[^.]+$/, ''),
+      refdes: '',
+      color: [0.62, 0.66, 0.72, 1.0],
+      positions,
+      normals: hasNormals ? normals : null,
+      colors: hasColors ? colors : null,
+      indices: new Uint32Array(indicesArr),
+    }],
+    'PLY',
+    fileName,
+    { encoding: format, ...meta }
+  );
+}
+
+// ── 7B.4 VRML 2.0 / WRL Parser ──────────────────────────────────────────────
+function parseWrlFile(text, fileName) {
+  // Fast tokenizer for VRML97 (# comments, strings, braces, brackets, identifiers/numbers)
+  const tokens = [];
+  const len = text.length;
+  let i = 0;
+  while (i < len) {
+    const ch = text.charCodeAt(i);
+    if (ch <= 32 || ch === 44) { i++; continue; } // whitespace or comma
+    if (ch === 35) { // # comment
+      while (i < len && text.charCodeAt(i) !== 10) i++;
+      continue;
+    }
+    if (ch === 123 || ch === 125 || ch === 91 || ch === 93) { // { } [ ]
+      tokens.push(text[i++]);
+      continue;
+    }
+    if (ch === 34) { // quoted string
+      let j = i + 1;
+      while (j < len && text.charCodeAt(j) !== 34) {
+        if (text.charCodeAt(j) === 92) j++;
+        j++;
+      }
+      tokens.push(text.slice(i, j + 1));
+      i = j + 1;
+      continue;
+    }
+    let j = i;
+    while (j < len) {
+      const c = text.charCodeAt(j);
+      if (c <= 32 || c === 44 || c === 35 || c === 123 || c === 125 || c === 91 || c === 93) break;
+      j++;
+    }
+    tokens.push(text.slice(i, j));
+    i = j;
+  }
+
+  let pos = 0;
+  const defs = Object.create(null);
+  const peek = () => tokens[pos];
+  const next = () => tokens[pos++];
+
+  const skipValue = () => {
+    const t = peek();
+    if (t === '{') {
+      next();
+      let d = 1;
+      while (pos < tokens.length && d > 0) {
+        const x = next();
+        if (x === '{') d++;
+        else if (x === '}') d--;
+      }
+    } else if (t === '[') {
+      next();
+      let d = 1;
+      while (pos < tokens.length && d > 0) {
+        const x = next();
+        if (x === '[') d++;
+        else if (x === ']') d--;
+      }
+    } else if (t === 'DEF') {
+      next(); next(); skipValue();
+    } else if (t === 'USE') {
+      next(); next();
+    } else {
+      next();
+      if (peek() === '{') skipValue();
+    }
+  };
+
+  const readNumberArray = () => {
+    const arr = [];
+    if (peek() === '[') {
+      next();
+      while (pos < tokens.length && peek() !== ']') {
+        const v = parseFloat(next());
+        if (Number.isFinite(v)) arr.push(v);
+      }
+      if (peek() === ']') next();
+    } else {
+      const v = parseFloat(next());
+      if (Number.isFinite(v)) arr.push(v);
+    }
+    return arr;
+  };
+
+  const parseNode = () => {
+    let defName = null;
+    if (peek() === 'DEF') {
+      next();
+      defName = next();
+    } else if (peek() === 'USE') {
+      next();
+      const useName = next();
+      return defs[useName] || null;
+    }
+    const type = next();
+    if (!type || peek() !== '{') return null;
+    next(); // '{'
+    const node = { type, defName, fields: Object.create(null) };
+    while (pos < tokens.length && peek() !== '}') {
+      const field = next();
+      if (field === 'children') {
+        const kids = [];
+        if (peek() === '[') {
+          next();
+          while (pos < tokens.length && peek() !== ']') {
+            const child = parseNode();
+            if (child) kids.push(child);
+          }
+          if (peek() === ']') next();
+        } else {
+          const child = parseNode();
+          if (child) kids.push(child);
+        }
+        node.fields.children = kids;
+      } else if (field === 'appearance' || field === 'geometry' || field === 'material' || field === 'coord') {
+        node.fields[field] = parseNode();
+      } else if (field === 'point' || field === 'coordIndex') {
+        node.fields[field] = readNumberArray();
+      } else if (field === 'translation' || field === 'scale' || field === 'center' || field === 'diffuseColor') {
+        node.fields[field] = [parseFloat(next()) || 0, parseFloat(next()) || 0, parseFloat(next()) || 0];
+      } else if (field === 'rotation' || field === 'scaleOrientation') {
+        node.fields[field] = [parseFloat(next()) || 0, parseFloat(next()) || 0, parseFloat(next()) || 0, parseFloat(next()) || 0];
+      } else if (field === 'transparency') {
+        node.fields[field] = parseFloat(next()) || 0;
+      } else {
+        skipValue();
+      }
+    }
+    if (peek() === '}') next();
+    if (defName) defs[defName] = node;
+    return node;
+  };
+
+  const roots = [];
+  while (pos < tokens.length) {
+    const n = parseNode();
+    if (n) roots.push(n);
+    else pos++;
+  }
+
+  // Group shapes by color so VRML with thousands of FACE_N shapes renders in a handful of draw calls
+  const buckets = new Map();
+  const walk = (node, mat) => {
+    if (!node) return;
+    let curMat = mat;
+    if (node.type === 'Transform') {
+      const t = node.fields.translation;
+      const c = node.fields.center;
+      const r = node.fields.rotation;
+      const s = node.fields.scale;
+      let m = m4Identity();
+      if (t) m = m4Multiply(m, m4FromTranslation(t[0], t[1], t[2]));
+      if (c) m = m4Multiply(m, m4FromTranslation(c[0], c[1], c[2]));
+      if (r && Math.abs(r[3]) > 1e-12) m = m4Multiply(m, m4FromAxisAngle(r[0], r[1], r[2], r[3]));
+      if (s) m = m4Multiply(m, m4FromScale(s[0], s[1], s[2]));
+      if (c) m = m4Multiply(m, m4FromTranslation(-c[0], -c[1], -c[2]));
+      curMat = m4Multiply(mat, m);
+    } else if (node.type === 'Shape') {
+      const geom = node.fields.geometry;
+      if (geom && geom.type === 'IndexedFaceSet') {
+        const pts = geom.fields.coord?.fields?.point;
+        const cidx = geom.fields.coordIndex;
+        if (pts && pts.length >= 9 && cidx && cidx.length >= 3) {
+          const matNode = node.fields.appearance?.fields?.material;
+          const dc = matNode?.fields?.diffuseColor || [0.66, 0.70, 0.75];
+          const alpha = 1 - Math.max(0, Math.min(0.95, matNode?.fields?.transparency || 0));
+          const key = `${Math.round(dc[0] * 255)},${Math.round(dc[1] * 255)},${Math.round(dc[2] * 255)},${Math.round(alpha * 100)}`;
+          let b = buckets.get(key);
+          if (!b) {
+            b = { color: [dc[0], dc[1], dc[2], alpha], coords: [] };
+            buckets.set(key, b);
+          }
+          const xformed = new Float64Array(pts.length);
+          for (let k = 0; k < pts.length; k += 3) {
+            const p = m4TransformPoint(curMat, pts[k], pts[k + 1], pts[k + 2]);
+            xformed[k] = p[0]; xformed[k + 1] = p[1]; xformed[k + 2] = p[2];
+          }
+          let face = [];
+          const flushFace = () => {
+            if (face.length >= 3) {
+              const v0 = face[0] * 3;
+              for (let k = 1; k < face.length - 1; k++) {
+                const v1 = face[k] * 3, v2 = face[k + 1] * 3;
+                if (v0 + 2 < xformed.length && v1 + 2 < xformed.length && v2 + 2 < xformed.length) {
+                  b.coords.push(
+                    xformed[v0], xformed[v0 + 1], xformed[v0 + 2],
+                    xformed[v1], xformed[v1 + 1], xformed[v1 + 2],
+                    xformed[v2], xformed[v2 + 1], xformed[v2 + 2]
+                  );
+                }
+              }
+            }
+            face = [];
+          };
+          for (let k = 0; k < cidx.length; k++) {
+            const iv = cidx[k];
+            if (iv < 0) flushFace();
+            else face.push(iv);
+          }
+          flushFace();
+        }
+      }
+    }
+    for (const child of node.fields.children || []) walk(child, curMat);
+  };
+
+  for (const r of roots) walk(r, m4Identity());
+
+  // KiCad VRML scales to meters (0.00254 * 0.1in). If total span < 2.0, convert meters -> mm (*1000).
+  let minx = Infinity, maxx = -Infinity, miny = Infinity, maxy = -Infinity;
+  for (const b of buckets.values()) {
+    for (let k = 0; k < b.coords.length; k += 3) {
+      if (b.coords[k] < minx) minx = b.coords[k]; if (b.coords[k] > maxx) maxx = b.coords[k];
+      if (b.coords[k + 1] < miny) miny = b.coords[k + 1]; if (b.coords[k + 1] > maxy) maxy = b.coords[k + 1];
+    }
+  }
+  const span = Math.max(maxx - minx, maxy - miny);
+  const scaleToMm = (Number.isFinite(span) && span > 0 && span < 2.5) ? 1000.0 : 1.0;
+
+  const rawMeshes = [];
+  let idx = 0;
+  for (const b of buckets.values()) {
+    if (b.coords.length < 9) continue;
+    const positions = new Float32Array(b.coords.length);
+    for (let k = 0; k < b.coords.length; k++) positions[k] = b.coords[k] * scaleToMm;
+    rawMeshes.push({
+      name: `VRML_Material_${++idx}`,
+      refdes: '',
+      color: b.color,
+      positions,
+    });
+  }
+  return finalize3dModel(rawMeshes, 'VRML', fileName, {
+    spec: 'VRML 2.0 (VRML97)',
+    unitScaleApplied: scaleToMm,
+  });
+}
+
+// ── 7B.5 U3D (ECMA-363) & 3D-PDF Parser ─────────────────────────────────────
+function parseU3dBuffer(uint8, fileName, formatLabel = 'U3D') {
+  const dv = new DataView(uint8.buffer, uint8.byteOffset, uint8.byteLength);
+  if (uint8.length < 12 || dv.getUint32(0, true) !== 0x00443355) {
+    throw new Error(`Invalid U3D header in ${fileName}`);
+  }
+
+  const readStr = (buf, off) => {
+    const slen = new DataView(buf.buffer, buf.byteOffset + off, 2).getUint16(0, true);
+    const s = new TextDecoder('utf-8').decode(buf.subarray(off + 2, off + 2 + slen));
+    return { s, next: off + 2 + slen };
+  };
+
+  // ECMA-363 Section 9.10.2 BitStreamCompressedX arithmetic decoder
+  const decodeU3dFaces = (tail, faceCount, posCount) => {
+    const wordCount = Math.ceil(tail.length / 4) + 2;
+    const words = new Uint32Array(wordCount);
+    for (let i = 0; i < tail.length; i += 4) {
+      let w = 0;
+      for (let b = 0; b < 4 && i + b < tail.length; b++) w |= (tail[i + b] << (b * 8));
+      words[i >> 2] = w >>> 0;
+    }
+    let bp = 0, hi = 0xffff, lo = 0x0000, uf = 0;
+    const hist = [1]; // [escape, sym0, sym1, ...]
+    let histTotal = 1;
+
+    const bitAt = (p) => {
+      const wi = p >>> 5;
+      return wi < words.length ? ((words[wi] >>> (p & 31)) & 1) : 0;
+    };
+    const readU32Raw = () => {
+      let v = 0;
+      for (let i = 0; i < 32; i++) v |= (bitAt(bp + i) << i);
+      bp += 32;
+      return v >>> 0;
+    };
+    const read16 = () => {
+      let c = bitAt(bp);
+      const p = bp + 1 + uf;
+      for (let i = 0; i < 15; i++) c = (c << 1) | bitAt(p + i);
+      return c;
+    };
+    const readComp = (staticRange) => {
+      if (staticRange === 1) return 0;
+      if (staticRange === 0 && histTotal === 1) {
+        const raw = readU32Raw();
+        if (raw < 4096) {
+          while (hist.length <= raw + 1) hist.push(0);
+          hist[raw + 1] += 1;
+          hist[0] += 1; // ECMA-363 AddSymbol increments escape count
+          histTotal += 2;
+        }
+        return raw;
+      }
+      const code = read16();
+      const range = hi - lo + 1;
+      let sym = 0, cl = 0, ch = 1, tot = staticRange;
+      if (staticRange > 0) {
+        sym = Math.floor(((code - lo + 1) * tot - 1) / range);
+        if (sym < 0) sym = 0;
+        if (sym >= tot) sym = tot - 1;
+        cl = sym; ch = sym + 1;
+      } else {
+        tot = histTotal;
+        const cum = Math.floor(((code - lo + 1) * tot - 1) / range);
+        let acc = 0;
+        for (let i = 0; i < hist.length; i++) {
+          if (acc + hist[i] > cum) {
+            sym = i; cl = acc; ch = acc + hist[i];
+            break;
+          }
+          acc += hist[i];
+        }
+      }
+      hi = lo + Math.floor((range * ch) / tot) - 1;
+      lo = lo + Math.floor((range * cl) / tot);
+      for (let step = 0; step < 32; step++) {
+        if ((hi & 0x8000) === (lo & 0x8000)) {
+          bp += 1 + uf;
+          uf = 0;
+          hi = ((hi << 1) & 0xffff) | 1;
+          lo = (lo << 1) & 0xffff;
+        } else if ((lo & 0x4000) && !(hi & 0x4000)) {
+          uf++;
+          hi = ((hi & 0x3fff) << 1) | 0x8001;
+          lo = (lo & 0x3fff) << 1;
+        } else {
+          break;
+        }
+      }
+      if (staticRange === 0) {
+        if (sym === 0) {
+          const raw = readU32Raw();
+          if (raw < 4096) {
+            while (hist.length <= raw + 1) hist.push(0);
+            hist[raw + 1] += 1;
+            hist[0] += 1;
+            histTotal += 2;
+          }
+          return raw;
+        }
+        hist[sym] += 1;
+        histTotal += 1;
+        return sym - 1;
+      }
+      return sym;
+    };
+
+    const indices = new Uint32Array(faceCount * 3);
+    for (let f = 0; f < faceCount; f++) {
+      readComp(0); // ShadingID
+      indices[f * 3]     = readComp(posCount);
+      indices[f * 3 + 1] = readComp(posCount);
+      indices[f * 3 + 2] = readComp(posCount);
+    }
+    return indices;
+  };
+
+  const nodes = Object.create(null);     // name -> { parent, matrix, resourceName }
+  const materials = Object.create(null); // matName -> [r,g,b,a]
+  const shaders = Object.create(null);   // shaderName -> matName
+  const modelShaders = Object.create(null); // nodeName -> shaderName
+  const meshData = Object.create(null);  // meshName -> { positions, indices }
+
+  let pos = 0;
+  while (pos + 12 <= uint8.length) {
+    const btype = dv.getUint32(pos, true);
+    const dsize = dv.getUint32(pos + 4, true);
+    const msize = dv.getUint32(pos + 8, true);
+    const dStart = pos + 12;
+    const dEnd = dStart + dsize;
+    if (dEnd > uint8.length) break;
+    const block = uint8.subarray(dStart, dEnd);
+    const bdv = new DataView(block.buffer, block.byteOffset, block.byteLength);
+
+    if (btype === 0xffffff14 && dsize >= 16) {
+      // Modifier Chain: parse sub-blocks inside chain
+      const { s: chainName, next: n1 } = readStr(block, 0);
+      const chainType = bdv.getUint32(n1, true); // 0=Node, 1=ModelResource, 2=Texture
+      // Pad to 4-byte boundary after chainAttributes + padding
+      let off = n1 + 8;
+      off = (off + 3) & ~3;
+      const modCount = off + 4 <= block.length ? bdv.getUint32(off, true) : 0;
+      off += 4;
+      for (let m = 0; m < modCount && off + 12 <= block.length; m++) {
+        const subType = bdv.getUint32(off, true);
+        const subDsize = bdv.getUint32(off + 4, true);
+        const subMsize = bdv.getUint32(off + 8, true);
+        const subStart = off + 12;
+        const subBuf = block.subarray(subStart, Math.min(block.length, subStart + subDsize));
+        const sdv = new DataView(subBuf.buffer, subBuf.byteOffset, subBuf.byteLength);
+        if ((subType === 0xffffff21 || subType === 0xffffff22) && subBuf.length >= 6) {
+          // Group Node (0xFFFFFF21) or Model Node (0xFFFFFF22)
+          const r1 = readStr(subBuf, 0);
+          let so = r1.next;
+          const parentCnt = so + 4 <= subBuf.length ? sdv.getUint32(so, true) : 0;
+          so += 4;
+          let parentName = '';
+          let mat = m4Identity();
+          if (parentCnt > 0 && so + 2 <= subBuf.length) {
+            const rp = readStr(subBuf, so);
+            parentName = rp.s;
+            so = rp.next;
+            if (so + 64 <= subBuf.length) {
+              mat = new Float64Array(16);
+              for (let k = 0; k < 16; k++) mat[k] = sdv.getFloat32(so + k * 4, true);
+              so += 64;
+            }
+          }
+          let resName = '';
+          if (subType === 0xffffff22 && so + 2 <= subBuf.length) {
+            resName = readStr(subBuf, so).s;
+          }
+          nodes[r1.s] = { name: r1.s, parent: parentName, matrix: mat, resourceName: resName, isModel: subType === 0xffffff22 };
+        } else if (subType === 0xffffff45 && subBuf.length >= 12) {
+          // Shading Modifier: maps node -> shader name
+          const r1 = readStr(subBuf, 0);
+          let so = r1.next + 8; // chainIndex + shadingAttributes
+          const listCnt = so + 4 <= subBuf.length ? sdv.getUint32(so, true) : 0;
+          so += 4;
+          if (listCnt > 0 && so + 4 <= subBuf.length) {
+            const shCnt = sdv.getUint32(so, true);
+            so += 4;
+            if (shCnt > 0 && so + 2 <= subBuf.length) {
+              modelShaders[r1.s] = readStr(subBuf, so).s;
+            }
+          }
+        }
+        off = subStart + ((subDsize + 3) & ~3) + ((subMsize + 3) & ~3);
+      }
+      void chainName; void chainType;
+    } else if (btype === 0xffffff53 && dsize >= 16) {
+      // Lit Texture Shader -> Material name
+      const r1 = readStr(block, 0);
+      // Scan for material name at end of shader block (after fixed attributes)
+      // In ECMA-363 9.8.3: name, attrs(4), alphaRef(4), alphaFunc(4), blendFunc(4), renderPass(4), shaderChannels(4), alphaChannels(4), matName
+      const matOff = r1.next + 28;
+      if (matOff + 2 <= block.length) {
+        shaders[r1.s] = readStr(block, matOff).s;
+      }
+    } else if (btype === 0xffffff54 && dsize >= 40) {
+      // Material Resource: name, attrs(4), ambient(12), diffuse(12), specular(12), emissive(12), reflectivity(4), opacity(4)
+      const r1 = readStr(block, 0);
+      const o = r1.next + 4;
+      if (o + 56 <= block.length) {
+        const dr = bdv.getFloat32(o + 12, true);
+        const dg = bdv.getFloat32(o + 16, true);
+        const db = bdv.getFloat32(o + 20, true);
+        const op = bdv.getFloat32(o + 52, true);
+        materials[r1.s] = [
+          Math.max(0, Math.min(1, dr)),
+          Math.max(0, Math.min(1, dg)),
+          Math.max(0, Math.min(1, db)),
+          Math.max(0.05, Math.min(1, Number.isFinite(op) ? op : 1)),
+        ];
+      }
+    } else if (btype === 0xffffff3b && dsize >= 32) {
+      // CLOD Base Mesh Continuation
+      const r1 = readStr(block, 0);
+      let o = r1.next;
+      if (o + 28 <= block.length) {
+        const faceCount = bdv.getUint32(o + 4, true);
+        const posCount = bdv.getUint32(o + 8, true);
+        const normCount = bdv.getUint32(o + 12, true);
+        const diffCount = bdv.getUint32(o + 16, true);
+        const specCount = bdv.getUint32(o + 20, true);
+        const texCount = bdv.getUint32(o + 24, true);
+        o += 28;
+        if (posCount > 0 && faceCount > 0 && o + posCount * 12 <= block.length) {
+          const positions = new Float32Array(posCount * 3);
+          for (let i = 0; i < posCount * 3; i++) positions[i] = bdv.getFloat32(o + i * 4, true);
+          o += posCount * 12 + normCount * 12 + diffCount * 16 + specCount * 16 + texCount * 16;
+          if (o < block.length) {
+            const indices = decodeU3dFaces(block.subarray(o), faceCount, posCount);
+            meshData[r1.s] = { positions, indices };
+          }
+        }
+      }
+    }
+
+    pos = dStart + ((dsize + 3) & ~3) + ((msize + 3) & ~3);
+  }
+
+  // Compute world matrix & ancestor RefDes for each model node
+  const getWorldInfo = (name) => {
+    const chain = [];
+    const seen = new Set();
+    let cur = name;
+    while (cur && nodes[cur] && !seen.has(cur)) {
+      seen.add(cur);
+      chain.push(nodes[cur]);
+      cur = nodes[cur].parent;
+    }
+    let mat = m4Identity();
+    let refdes = '';
+    let isBoard = false;
+    for (let i = chain.length - 1; i >= 0; i--) {
+      mat = m4Multiply(mat, chain[i].matrix);
+      if (/^Board$/i.test(chain[i].name)) isBoard = true;
+      if (!refdes) {
+        const cand = cleanRefdesCandidate(chain[i].name);
+        if (cand) refdes = cand;
+      }
+    }
+    if (!refdes) {
+      const stripped = String(name || '').replace(/^n_/, '').replace(/_\d+$/, '');
+      refdes = cleanRefdesCandidate(stripped);
+    }
+    return { mat, refdes, isBoard };
+  };
+
+  const rawMeshes = [];
+  const usedMeshNames = new Set();
+  for (const node of Object.values(nodes)) {
+    if (!node.isModel) continue;
+    const md = meshData[node.resourceName] || meshData[node.name];
+    if (!md) continue;
+    usedMeshNames.add(node.resourceName || node.name);
+    const { mat, refdes, isBoard } = getWorldInfo(node.name);
+    const nVerts = md.positions.length / 3;
+    const xPos = new Float32Array(md.positions.length);
+    for (let i = 0; i < nVerts; i++) {
+      const p = m4TransformPoint(mat, md.positions[i * 3], md.positions[i * 3 + 1], md.positions[i * 3 + 2]);
+      xPos[i * 3] = p[0]; xPos[i * 3 + 1] = p[1]; xPos[i * 3 + 2] = p[2];
+    }
+    const shName = modelShaders[node.name] || modelShaders[node.resourceName] || ('s_' + node.name.replace(/^n_/, ''));
+    const matName = shaders[shName] || ('m_' + node.name.replace(/^n_/, ''));
+    const color = materials[matName] || (isBoard ? [0.12, 0.42, 0.24, 1] : [0.68, 0.72, 0.76, 1]);
+    rawMeshes.push({
+      name: refdes || node.name,
+      refdes: isBoard ? '' : refdes,
+      color,
+      positions: xPos,
+      indices: md.indices,
+      isBoard,
+    });
+  }
+
+  // Fallback for any standalone meshes not referenced by Model Nodes
+  for (const [mName, md] of Object.entries(meshData)) {
+    if (usedMeshNames.has(mName)) continue;
+    const refdes = cleanRefdesCandidate(mName);
+    const matName = 'm_' + mName.replace(/^n_/, '');
+    rawMeshes.push({
+      name: refdes || mName,
+      refdes,
+      color: materials[matName] || [0.68, 0.72, 0.76, 1],
+      positions: md.positions,
+      indices: md.indices,
+      isBoard: /Body/i.test(mName),
+    });
+  }
+
+  return finalize3dModel(rawMeshes, formatLabel, fileName, {
+    spec: 'ECMA-363 Universal 3D',
+    meshBlocks: Object.keys(meshData).length,
+    materialsFound: Object.keys(materials).length,
+  });
+}
+
+async function parse3dPdfFile(buffer, fileName) {
+  const bytes = new Uint8Array(buffer);
+  const latin = new TextDecoder('latin1').decode(bytes);
+  // Locate PDF streams that decompress to U3D ("U3D\0") or raw U3D
+  const streamRe = /stream\r?\n/g;
+  let m;
+  let foundPrc = false;
+  while ((m = streamRe.exec(latin)) !== null) {
+    const start = m.index + m[0].length;
+    const end = latin.indexOf('endstream', start);
+    if (end <= start) continue;
+    let endTrim = end;
+    while (endTrim > start && (bytes[endTrim - 1] === 10 || bytes[endTrim - 1] === 13)) endTrim--;
+    const chunk = bytes.subarray(start, endTrim);
+    if (chunk.length >= 4 && chunk[0] === 0x55 && chunk[1] === 0x33 && chunk[2] === 0x44 && chunk[3] === 0x00) {
+      return parseU3dBuffer(chunk, fileName, '3D-PDF');
+    }
+    if (chunk.length >= 4 && chunk[0] === 0x50 && chunk[1] === 0x52 && chunk[2] === 0x43) {
+      foundPrc = true;
+    }
+    // Try zlib/deflate decompression if header looks like zlib (0x78 ...)
+    if (chunk.length > 16 && chunk[0] === 0x78) {
+      try {
+        const dec = await decompressStreamBytes(chunk, 'deflate');
+        if (dec.length >= 12 && dec[0] === 0x55 && dec[1] === 0x33 && dec[2] === 0x44 && dec[3] === 0x00) {
+          return parseU3dBuffer(dec, fileName, '3D-PDF');
+        }
+        if (dec.length >= 4 && dec[0] === 0x50 && dec[1] === 0x52 && dec[2] === 0x43) {
+          foundPrc = true;
+        }
+      } catch (_) {}
+    }
+  }
+  if (foundPrc) {
+    throw new Error(`3D PDF (${fileName}) uses PRC geometry encoding; export as U3D 3D-PDF, GLB, or STEP for full 3D rendering.`);
+  }
+  throw new Error(`No embedded U3D 3D stream found in PDF: ${fileName}`);
+}
+
+// ── 7B.6 IDFv3 (.emn + optional .emp) Parser ────────────────────────────────
+function parseIdf3Files(emnText, empText, fileName) {
+  const tokenizeIdf = (line) => {
+    const out = [];
+    const re = /"([^"]*)"|(\S+)/g;
+    let m;
+    while ((m = re.exec(line)) !== null) out.push(m[1] !== undefined ? m[1] : m[2]);
+    return out;
+  };
+
+  // Parse .emp library shapes (packageName -> { height, outline: [[x,y], ...] })
+  const empLib = Object.create(null);
+  if (empText) {
+    let sec = '', curPkg = null, curH = 1.5, curPts = [];
+    for (const raw of empText.split(/\r?\n/)) {
+      const line = raw.trim();
+      if (!line || line.startsWith('#')) continue;
+      if (line.startsWith('.ELECTRICAL') || line.startsWith('.MECHANICAL')) {
+        sec = 'LIB'; curPkg = null; curPts = [];
+      } else if (line.startsWith('.END_ELECTRICAL') || line.startsWith('.END_MECHANICAL')) {
+        if (curPkg && curPts.length >= 3) empLib[curPkg] = { height: curH, outline: curPts };
+        sec = ''; curPkg = null; curPts = [];
+      } else if (sec === 'LIB') {
+        const t = tokenizeIdf(line);
+        if (!curPkg && t.length >= 4) {
+          curPkg = `${t[0]}|${t[1]}`;
+          const scale = /^THOU$/i.test(t[2]) ? 0.0254 : 1.0;
+          curH = (parseFloat(t[3]) || 1.5) * scale;
+          empLib[t[0]] = empLib[t[0]] || { height: curH, outline: curPts };
+        } else if (t.length >= 4) {
+          curPts.push([parseFloat(t[1]) || 0, parseFloat(t[2]) || 0]);
+        }
+      }
+    }
+  }
+
+  let unitScale = 1.0;
+  let boardThickness = 1.6;
+  const boardOutline = [];
+  const holes = [];
+  const placements = [];
+  const meta = {};
+
+  let sec = '';
+  let hdrLine = 0;
+  let placeBuf = null;
+  for (const raw of emnText.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    if (line.startsWith('.END_')) { sec = ''; continue; }
+    if (line.startsWith('.HEADER')) { sec = 'HEADER'; hdrLine = 0; continue; }
+    if (line.startsWith('.BOARD_OUTLINE')) { sec = 'BOARD'; continue; }
+    if (line.startsWith('.DRILLED_HOLES')) { sec = 'HOLES'; continue; }
+    if (line.startsWith('.PLACEMENT')) { sec = 'PLACEMENT'; placeBuf = null; continue; }
+    if (line.startsWith('.')) { sec = 'OTHER'; continue; }
+
+    const t = tokenizeIdf(line);
+    if (sec === 'HEADER') {
+      hdrLine++;
+      if (hdrLine === 1 && t.length >= 3) { meta.idfVersion = t[1]; meta.generator = t[2]; }
+      if (hdrLine === 2 && t.length >= 2) {
+        meta.boardName = t[0];
+        if (/^THOU$/i.test(t[1])) unitScale = 0.0254;
+      }
+    } else if (sec === 'BOARD') {
+      if (t.length === 1) {
+        boardThickness = (parseFloat(t[0]) || 1.6) * unitScale;
+      } else if (t.length >= 4 && t[0] === '0') {
+        boardOutline.push([parseFloat(t[1]) * unitScale, parseFloat(t[2]) * unitScale]);
+      }
+    } else if (sec === 'HOLES') {
+      if (t.length >= 5) {
+        holes.push({
+          dia: (parseFloat(t[0]) || 1) * unitScale,
+          x: (parseFloat(t[1]) || 0) * unitScale,
+          y: (parseFloat(t[2]) || 0) * unitScale,
+          type: t[3],
+          refdes: cleanRefdesCandidate(t[4]),
+        });
+      }
+    } else if (sec === 'PLACEMENT') {
+      if (!placeBuf && t.length >= 3) {
+        placeBuf = { pkg: t[0], part: t[1], refdes: t[2] };
+      } else if (placeBuf && t.length >= 5) {
+        placements.push({
+          ...placeBuf,
+          x: (parseFloat(t[0]) || 0) * unitScale,
+          y: (parseFloat(t[1]) || 0) * unitScale,
+          z: (parseFloat(t[2]) || 0) * unitScale,
+          rot: parseFloat(t[3]) || 0,
+          side: /BOT/i.test(t[4]) ? 'bottom' : 'top',
+        });
+        placeBuf = null;
+      }
+    }
+  }
+
+  const extrudePolygon = (pts2d, z0, z1) => {
+    const clean = pts2d.slice();
+    if (clean.length > 2) {
+      const f = clean[0], l = clean[clean.length - 1];
+      if (Math.hypot(f[0] - l[0], f[1] - l[1]) < 1e-6) clean.pop();
+    }
+    if (clean.length < 3) return null;
+    const topPts = clean.map((p) => [p[0], p[1], z1]);
+    const tris = triangulatePolygon3D(topPts);
+    const coords = [];
+    // Top cap
+    for (let i = 0; i < tris.length; i += 3) {
+      const a = clean[tris[i]], b = clean[tris[i + 1]], c = clean[tris[i + 2]];
+      coords.push(a[0], a[1], z1, b[0], b[1], z1, c[0], c[1], z1);
+    }
+    // Bottom cap (reversed)
+    for (let i = 0; i < tris.length; i += 3) {
+      const a = clean[tris[i]], b = clean[tris[i + 2]], c = clean[tris[i + 1]];
+      coords.push(a[0], a[1], z0, b[0], b[1], z0, c[0], c[1], z0);
+    }
+    // Side walls
+    for (let i = 0; i < clean.length; i++) {
+      const a = clean[i], b = clean[(i + 1) % clean.length];
+      coords.push(
+        a[0], a[1], z0, b[0], b[1], z0, b[0], b[1], z1,
+        a[0], a[1], z0, b[0], b[1], z1, a[0], a[1], z1
+      );
+    }
+    return new Float32Array(coords);
+  };
+
+  const rawMeshes = [];
+  if (boardOutline.length >= 3) {
+    const pos = extrudePolygon(boardOutline, 0, boardThickness);
+    if (pos) {
+      rawMeshes.push({
+        name: meta.boardName || 'Board',
+        refdes: '',
+        color: [0.11, 0.42, 0.24, 1.0],
+        positions: pos,
+        isBoard: true,
+      });
+    }
+  }
+
+  // Render drilled holes as metallic rings
+  for (const h of holes) {
+    const r = Math.max(0.25, h.dia * 0.5);
+    const segs = 16;
+    const pts = [];
+    for (let k = 0; k < segs; k++) {
+      const ang = (k / segs) * Math.PI * 2;
+      pts.push([h.x + Math.cos(ang) * r, h.y + Math.sin(ang) * r]);
+    }
+    const pos = extrudePolygon(pts, -0.08, boardThickness + 0.08);
+    if (pos) {
+      rawMeshes.push({
+        name: h.refdes || `Hole_${h.type}`,
+        refdes: h.refdes,
+        packageName: `${h.type} Ø${h.dia.toFixed(2)}mm`,
+        color: h.type === 'PTH' ? [0.85, 0.72, 0.34, 1.0] : [0.55, 0.58, 0.62, 1.0],
+        positions: pos,
+      });
+    }
+  }
+
+  // Render placed components (from .emp outline or fallback 1.2x0.8mm box)
+  for (const pl of placements) {
+    const lib = empLib[`${pl.pkg}|${pl.part}`] || empLib[pl.pkg];
+    const h = lib?.height || 1.2;
+    const basePts = lib?.outline?.length >= 3 ? lib.outline : [[-0.6, -0.4], [0.6, -0.4], [0.6, 0.4], [-0.6, 0.4]];
+    const rad = (pl.rot * Math.PI) / 180;
+    const cs = Math.cos(rad), sn = Math.sin(rad);
+    const pts = basePts.map(([lx, ly]) => [pl.x + lx * cs - ly * sn, pl.y + lx * sn + ly * cs]);
+    const z0 = pl.side === 'bottom' ? -h - pl.z : boardThickness + pl.z;
+    const z1 = pl.side === 'bottom' ? -pl.z : boardThickness + pl.z + h;
+    const pos = extrudePolygon(pts, z0, z1);
+    if (pos) {
+      rawMeshes.push({
+        name: pl.refdes || pl.pkg,
+        refdes: cleanRefdesCandidate(pl.refdes),
+        packageName: pl.pkg,
+        color: [0.22, 0.24, 0.28, 1.0],
+        positions: pos,
+      });
+    }
+  }
+
+  const notes = [];
+  if (!placements.length) {
+    notes.push('IDFv3 file contains board outline & drilled holes only (no .PLACEMENT entries).');
+  }
+  return finalize3dModel(rawMeshes, 'IDFv3', fileName, {
+    ...meta,
+    boardThicknessMm: roundNum(boardThickness, 3),
+    drilledHoles: holes.length,
+    placements: placements.length,
+  }, notes);
+}
+
+// ── 7B.7 OpenCASCADE BREP & XAO Parser ──────────────────────────────────────
+function parseBrepText(text, fileName, formatLabel = 'BREP', extraMeta = {}) {
+  const lines = text.split(/\r?\n/);
+  let li = 0;
+  const nextLine = () => (li < lines.length ? lines[li++] : null);
+  const nextNonEmpty = () => {
+    while (li < lines.length) {
+      const s = lines[li++].trim();
+      if (s) return s;
+    }
+    return null;
+  };
+
+  const locations = [null]; // 1-based
+  const curves = [null];    // 1-based
+  const tshapes = [null];   // stored 1..N in reverse order (BREP TShapes N down to 1)
+  let tshapeTotal = 0;
+
+  while (li < lines.length) {
+    const raw = lines[li++].trim();
+    if (!raw) continue;
+    if (raw.startsWith('Locations ')) {
+      const cnt = parseInt(raw.split(/\s+/)[1], 10) || 0;
+      for (let i = 1; i <= cnt; i++) {
+        const typ = nextNonEmpty();
+        if (typ === '1') {
+          const r0 = nextNonEmpty().split(/\s+/).map(Number);
+          const r1 = nextNonEmpty().split(/\s+/).map(Number);
+          const r2 = nextNonEmpty().split(/\s+/).map(Number);
+          // Column-major 4x4 from 3x4 row-major
+          locations[i] = new Float64Array([
+            r0[0], r1[0], r2[0], 0,
+            r0[1], r1[1], r2[1], 0,
+            r0[2], r1[2], r2[2], 0,
+            r0[3], r1[3], r2[3], 1,
+          ]);
+        } else if (typ === '2') {
+          const toks = nextNonEmpty().split(/\s+/).map(Number);
+          let m = m4Identity();
+          for (let k = 0; k + 1 < toks.length && toks[k] !== 0; k += 2) {
+            const lm = locations[toks[k]];
+            const pow = toks[k + 1] || 1;
+            if (lm && pow > 0) {
+              for (let p = 0; p < pow; p++) m = m4Multiply(m, lm);
+            }
+          }
+          locations[i] = m;
+        } else {
+          locations[i] = m4Identity();
+        }
+      }
+    } else if (raw.startsWith('Curves ')) {
+      const cnt = parseInt(raw.split(/\s+/)[1], 10) || 0;
+      for (let i = 1; i <= cnt; i++) {
+        const cLine = nextNonEmpty();
+        if (!cLine) break;
+        const p = cLine.split(/\s+/).map(Number);
+        const ct = p[0];
+        if (ct === 1) {
+          // Line: ox oy oz dx dy dz
+          curves[i] = { type: 1, o: [p[1], p[2], p[3]], d: [p[4], p[5], p[6]] };
+        } else if (ct === 2) {
+          // Circle: ox oy oz nx ny nz xx xy xz yx yy yz r
+          curves[i] = { type: 2, o: [p[1], p[2], p[3]], x: [p[7], p[8], p[9]], y: [p[10], p[11], p[12]], r: p[13] };
+        } else if (ct === 3) {
+          // Ellipse: ox oy oz nx ny nz xx xy xz yx yy yz rMaj rMin
+          curves[i] = { type: 3, o: [p[1], p[2], p[3]], x: [p[7], p[8], p[9]], y: [p[10], p[11], p[12]], r1: p[13], r2: p[14] };
+        } else {
+          curves[i] = { type: ct };
+          // Skip multi-line BSpline/Bezier curve definitions if needed
+          if (ct === 7 || ct === 6) {
+            // Heuristic: advance until next curve or section header
+            while (li < lines.length) {
+              const pk = lines[li].trim();
+              if (!pk || /^(?:Polygon|Surfaces|Triangulations|TShapes|\d\s)/.test(pk)) break;
+              li++;
+            }
+          }
+        }
+      }
+    } else if (raw.startsWith('TShapes ')) {
+      const readSubshapes = () => {
+        const subs = [];
+        while (li < lines.length) {
+          const line = lines[li++].trim();
+          if (!line) continue;
+          const toks = line.split(/\s+/);
+          let done = false;
+          for (let k = 0; k < toks.length; k++) {
+            const s = toks[k];
+            if (s === '*') { done = true; break; }
+            if (k + 1 < toks.length) {
+              subs.push({ sign: s[0] === '-' ? -1 : 1, id: parseInt(s.slice(1), 10), loc: parseInt(toks[k + 1], 10) || 0 });
+              k++;
+            }
+          }
+          if (done) break;
+        }
+        return subs;
+      };
+      tshapeTotal = parseInt(raw.split(/\s+/)[1], 10) || 0;
+      for (let idx = tshapeTotal; idx >= 1; idx--) {
+        const kind = nextNonEmpty();
+        if (!kind) break;
+        const shape = { kind, subs: [] };
+        if (kind === 'Ve') {
+          nextNonEmpty(); // tolerance
+          const xyz = nextNonEmpty().split(/\s+/).map(Number);
+          shape.pt = [xyz[0] || 0, xyz[1] || 0, xyz[2] || 0];
+          while (li < lines.length) {
+            const l = lines[li++].trim();
+            if (l === '*' || l.endsWith(' *')) break;
+          }
+        } else if (kind === 'Ed') {
+          nextNonEmpty(); // tol samePar sameRange degen
+          while (li < lines.length) {
+            const l = lines[li++].trim();
+            if (l === '0') break;
+            if (!shape.curve3d && l.startsWith('1 ')) {
+              const toks = l.split(/\s+/).map(Number);
+              shape.curve3d = { idx: toks[1], loc: toks[2], u0: toks[3], u1: toks[4] };
+            }
+          }
+          nextNonEmpty(); // flags
+          shape.subs = readSubshapes();
+        } else if (kind === 'Fa') {
+          const head = nextNonEmpty(); // natRestr tol surfIdx locIdx
+          if (head) {
+            const toks = head.split(/\s+/).map(Number);
+            shape.surfIdx = toks[2]; shape.surfLoc = toks[3];
+          }
+          const maybeTri = nextNonEmpty(); // '2' (triangulation) or flags
+          if (maybeTri && maybeTri.startsWith('2 ')) {
+            nextNonEmpty(); // flags
+          }
+          shape.subs = readSubshapes();
+        } else {
+          // Wi, Sh, So, CS, Co
+          nextNonEmpty(); // flags
+          shape.subs = readSubshapes();
+        }
+        tshapes[idx] = shape;
+      }
+      break;
+    }
+  }
+
+  const evalEdgePoints = (edgeShape, sign, worldMat) => {
+    const cinfo = edgeShape.curve3d;
+    const curve = cinfo ? curves[cinfo.idx] : null;
+    const cMat = cinfo && cinfo.loc && locations[cinfo.loc] ? m4Multiply(worldMat, locations[cinfo.loc]) : worldMat;
+    if (curve && (curve.type === 2 || curve.type === 3)) {
+      const span = Math.abs(cinfo.u1 - cinfo.u0);
+      const segs = Math.max(4, Math.min(18, Math.ceil((span / (Math.PI * 2)) * 18)));
+      const pts = [];
+      for (let k = 0; k < segs; k++) {
+        const t = k / segs;
+        const u = sign > 0 ? cinfo.u0 + t * (cinfo.u1 - cinfo.u0) : cinfo.u1 - t * (cinfo.u1 - cinfo.u0);
+        const cu = Math.cos(u), su = Math.sin(u);
+        const r1 = curve.type === 2 ? curve.r : curve.r1;
+        const r2 = curve.type === 2 ? curve.r : curve.r2;
+        const lx = curve.o[0] + r1 * cu * curve.x[0] + r2 * su * curve.y[0];
+        const ly = curve.o[1] + r1 * cu * curve.x[1] + r2 * su * curve.y[1];
+        const lz = curve.o[2] + r1 * cu * curve.x[2] + r2 * su * curve.y[2];
+        pts.push(m4TransformPoint(cMat, lx, ly, lz));
+      }
+      return pts;
+    }
+    // Line or generic: use first vertex of edge
+    const vSub = sign > 0 ? edgeShape.subs[0] : (edgeShape.subs[1] || edgeShape.subs[0]);
+    if (vSub && tshapes[vSub.id]?.pt) {
+      const vm = vSub.loc && locations[vSub.loc] ? m4Multiply(worldMat, locations[vSub.loc]) : worldMat;
+      const vp = tshapes[vSub.id].pt;
+      return [m4TransformPoint(vm, vp[0], vp[1], vp[2])];
+    }
+    if (curve && curve.type === 1) {
+      const u = sign > 0 ? cinfo.u0 : cinfo.u1;
+      return [m4TransformPoint(cMat, curve.o[0] + u * curve.d[0], curve.o[1] + u * curve.d[1], curve.o[2] + u * curve.d[2])];
+    }
+    return [];
+  };
+
+  const coords = [];
+  const visitShape = (id, mat, depth = 0) => {
+    if (depth > 16) return;
+    const sh = tshapes[id];
+    if (!sh) return;
+    if (sh.kind === 'Fa') {
+      // Tessellate outer wire (first wire subshape)
+      const wSub = sh.subs.find((s) => tshapes[s.id]?.kind === 'Wi');
+      if (!wSub) return;
+      const wMat = wSub.loc && locations[wSub.loc] ? m4Multiply(mat, locations[wSub.loc]) : mat;
+      const wire = tshapes[wSub.id];
+      const loopPts = [];
+      for (const eSub of wire.subs) {
+        const edge = tshapes[eSub.id];
+        if (!edge || edge.kind !== 'Ed') continue;
+        const eMat = eSub.loc && locations[eSub.loc] ? m4Multiply(wMat, locations[eSub.loc]) : wMat;
+        const pts = evalEdgePoints(edge, eSub.sign * wSub.sign, eMat);
+        for (const p of pts) {
+          const prev = loopPts[loopPts.length - 1];
+          if (!prev || Math.hypot(p[0] - prev[0], p[1] - prev[1], p[2] - prev[2]) > 1e-5) {
+            loopPts.push(p);
+          }
+        }
+      }
+      if (loopPts.length >= 3) {
+        const first = loopPts[0], last = loopPts[loopPts.length - 1];
+        if (Math.hypot(first[0] - last[0], first[1] - last[1], first[2] - last[2]) < 1e-5) loopPts.pop();
+        if (loopPts.length >= 3) {
+          const tris = triangulatePolygon3D(loopPts);
+          for (let k = 0; k < tris.length; k += 3) {
+            const a = loopPts[tris[k]], b = loopPts[tris[k + 1]], c = loopPts[tris[k + 2]];
+            coords.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+          }
+        }
+      }
+      return;
+    }
+    for (const sub of sh.subs) {
+      const childMat = sub.loc && locations[sub.loc] ? m4Multiply(mat, locations[sub.loc]) : mat;
+      visitShape(sub.id, childMat, depth + 1);
+    }
+  };
+
+  if (tshapeTotal > 0) visitShape(1, m4Identity(), 0);
+
+  return finalize3dModel(
+    [{
+      name: extraMeta.geometryName || fileName.replace(/\.[^.]+$/, ''),
+      refdes: '',
+      color: [0.38, 0.58, 0.48, 1.0],
+      positions: new Float32Array(coords),
+    }],
+    formatLabel,
+    fileName,
+    {
+      spec: formatLabel === 'XAO' ? 'SALOME XAO (Embedded BREP)' : 'OpenCASCADE BREP V1',
+      tshapes: tshapeTotal,
+      locations: locations.length - 1,
+      ...extraMeta,
+    },
+    ['Analytic B-rep faces tessellated directly in browser memory; curved faces approximated via edge loops.']
+  );
+}
+
+function parseXaoText(text, fileName) {
+  const geomMatch = text.match(/<geometry[^>]*name="([^"]+)"/i);
+  const authorMatch = text.match(/<XAO[^>]*author="([^"]+)"/i);
+  const cdataStart = text.indexOf('<![CDATA[');
+  const cdataEnd = text.indexOf(']]>', cdataStart);
+  if (cdataStart < 0 || cdataEnd < 0) {
+    throw new Error(`XAO file (${fileName}) does not contain embedded BREP CDATA.`);
+  }
+  const brepText = text.slice(cdataStart + 9, cdataEnd);
+  return parseBrepText(brepText, fileName, 'XAO', {
+    geometryName: geomMatch ? geomMatch[1] : '',
+    generator: authorMatch ? authorMatch[1] : 'XAO',
+  });
+}
+
+// ── 7B.8 STEP / STPZ (ISO-10303-21) Parser ──────────────────────────────────
+function parseStepText(text, fileName, formatLabel = 'STEP') {
+  const dataIdx = text.indexOf('DATA;');
+  const endIdx = text.indexOf('ENDSEC;', dataIdx > 0 ? dataIdx : 0);
+  const dataSec = dataIdx >= 0 ? text.slice(dataIdx + 5, endIdx > dataIdx ? endIdx : text.length) : text;
+
+  // Header metadata
+  const meta = { spec: 'ISO-10303-21 (AP214/AP203)' };
+  const fnMatch = text.match(/FILE_NAME\(\s*'([^']*)'\s*,\s*'([^']*)'/);
+  if (fnMatch) { meta.sourceName = fnMatch[1]; meta.createdAt = fnMatch[2]; }
+
+  // Index entities: #id -> { type, rawArgs }
+  const entities = Object.create(null);
+  const entRe = /#(\d+)\s*=\s*([A-Z0-9_]+)\s*\(([\s\S]*?)\)\s*;/g;
+  // Also handle complex entities like #191 = ( REPRESENTATION_RELATIONSHIP(...) ... );
+  const complexRe = /#(\d+)\s*=\s*\(([\s\S]*?)\)\s*;/g;
+
+  let m;
+  while ((m = entRe.exec(dataSec)) !== null) {
+    entities[m[1]] = { type: m[2], args: m[3] };
+  }
+  while ((m = complexRe.exec(dataSec)) !== null) {
+    if (!entities[m[1]]) {
+      entities[m[1]] = { type: 'COMPLEX', args: m[2] };
+    }
+  }
+
+  const refsIn = (s) => {
+    const out = [];
+    const r = /#(\d+)/g;
+    let mm;
+    while ((mm = r.exec(s)) !== null) out.push(mm[1]);
+    return out;
+  };
+  const numsIn = (s) => {
+    const out = [];
+    const r = /[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?/g;
+    let mm;
+    while ((mm = r.exec(s)) !== null) out.push(parseFloat(mm[0]));
+    return out;
+  };
+  const strsIn = (s) => {
+    const out = [];
+    const r = /'([^']*)'/g;
+    let mm;
+    while ((mm = r.exec(s)) !== null) out.push(mm[1]);
+    return out;
+  };
+
+  // Cached Cartesian points & directions & placements
+  const ptCache = Object.create(null);
+  const getPt = (id) => {
+    if (ptCache[id]) return ptCache[id];
+    const e = entities[id];
+    if (!e) return [0, 0, 0];
+    if (e.type === 'VERTEX_POINT') {
+      const r = refsIn(e.args);
+      return (ptCache[id] = r.length ? getPt(r[0]) : [0, 0, 0]);
+    }
+    const inner = e.args.slice(e.args.indexOf('('));
+    const n = numsIn(inner);
+    return (ptCache[id] = [n[0] || 0, n[1] || 0, n[2] || 0]);
+  };
+
+  const getAxis2Mat = (id) => {
+    const e = entities[id];
+    if (!e || e.type !== 'AXIS2_PLACEMENT_3D') return m4Identity();
+    const r = refsIn(e.args);
+    const o = r[0] ? getPt(r[0]) : [0, 0, 0];
+    let z = r[1] ? getPt(r[1]) : [0, 0, 1];
+    let x = r[2] ? getPt(r[2]) : [1, 0, 0];
+    const zl = Math.hypot(z[0], z[1], z[2]) || 1;
+    z = [z[0] / zl, z[1] / zl, z[2] / zl];
+    // Orthonormalize X against Z
+    const dot = x[0] * z[0] + x[1] * z[1] + x[2] * z[2];
+    x = [x[0] - dot * z[0], x[1] - dot * z[1], x[2] - dot * z[2]];
+    const xl = Math.hypot(x[0], x[1], x[2]);
+    if (xl < 1e-9) {
+      x = Math.abs(z[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+      const d2 = x[0] * z[0] + x[1] * z[1] + x[2] * z[2];
+      x = [x[0] - d2 * z[0], x[1] - d2 * z[1], x[2] - d2 * z[2]];
+      const xl2 = Math.hypot(x[0], x[1], x[2]) || 1;
+      x = [x[0] / xl2, x[1] / xl2, x[2] / xl2];
+    } else {
+      x = [x[0] / xl, x[1] / xl, x[2] / xl];
+    }
+    const y = [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]];
+    return new Float64Array([
+      x[0], x[1], x[2], 0,
+      y[0], y[1], y[2], 0,
+      z[0], z[1], z[2], 0,
+      o[0], o[1], o[2], 1,
+    ]);
+  };
+
+  // Extract colors: entityId -> [r,g,b,1]
+  const colorByItem = Object.create(null);
+  const resolveColor = (id, depth = 0) => {
+    if (depth > 8 || !id || !entities[id]) return null;
+    const e = entities[id];
+    if (e.type === 'COLOUR_RGB') {
+      const n = numsIn(e.args);
+      return [n[0] || 0, n[1] || 0, n[2] || 0, 1];
+    }
+    for (const r of refsIn(e.args)) {
+      const c = resolveColor(r, depth + 1);
+      if (c) return c;
+    }
+    return null;
+  };
+  for (const e of Object.values(entities)) {
+    if (e.type === 'STYLED_ITEM' || e.type === 'OVER_RIDING_STYLED_ITEM') {
+      const r = refsIn(e.args);
+      if (r.length >= 2) {
+        const col = resolveColor(r[0]);
+        if (col) colorByItem[r[r.length - 1]] = col;
+      }
+    }
+  }
+
+  // Tessellate a single ADVANCED_FACE into triangle coordinates (in local shape coords)
+  const tessellateStepFace = (faceId) => {
+    const fe = entities[faceId];
+    if (!fe || fe.type !== 'ADVANCED_FACE') return [];
+    const fRefs = refsIn(fe.args);
+    // Find outer bound (FACE_OUTER_BOUND or first FACE_BOUND)
+    let boundId = fRefs.find((id) => entities[id]?.type === 'FACE_OUTER_BOUND') ||
+                  fRefs.find((id) => entities[id]?.type === 'FACE_BOUND');
+    if (!boundId) return [];
+    const bRefs = refsIn(entities[boundId].args);
+    const loopId = bRefs[0];
+    if (!loopId || entities[loopId]?.type !== 'EDGE_LOOP') return [];
+    const oeRefs = refsIn(entities[loopId].args);
+    const loopPts = [];
+    for (const oeId of oeRefs) {
+      const oe = entities[oeId];
+      if (!oe || oe.type !== 'ORIENTED_EDGE') continue;
+      const forward = !/,\s*\.F\.\s*$/.test(oe.args);
+      const ecId = refsIn(oe.args).find((r) => entities[r]?.type === 'EDGE_CURVE');
+      if (!ecId) continue;
+      const ec = entities[ecId];
+      const ecRefs = refsIn(ec.args);
+      if (ecRefs.length < 3) continue;
+      const pStart = getPt(forward ? ecRefs[0] : ecRefs[1]);
+      const pEnd = getPt(forward ? ecRefs[1] : ecRefs[0]);
+      const geom = entities[ecRefs[2]];
+      if (geom && geom.type === 'CIRCLE') {
+        const gRefs = refsIn(geom.args);
+        const radius = numsIn(geom.args.slice(geom.args.lastIndexOf(',')))[0] || 0;
+        const axMat = getAxis2Mat(gRefs[0]);
+        const ox = axMat[12], oy = axMat[13], oz = axMat[14];
+        const xx = axMat[0], xy = axMat[1], xz = axMat[2];
+        const yx = axMat[4], yy = axMat[5], yz = axMat[6];
+        const angOf = (p) => Math.atan2(
+          (p[0] - ox) * yx + (p[1] - oy) * yy + (p[2] - oz) * yz,
+          (p[0] - ox) * xx + (p[1] - oy) * xy + (p[2] - oz) * xz
+        );
+        const a0 = angOf(pStart);
+        let a1 = angOf(pEnd);
+        const sameSense = !/,\s*\.F\.\s*$/.test(ec.args);
+        const dir = (forward === sameSense) ? 1 : -1;
+        let da = a1 - a0;
+        if (Math.hypot(pStart[0] - pEnd[0], pStart[1] - pEnd[1], pStart[2] - pEnd[2]) < 1e-4) {
+          da = dir * Math.PI * 2;
+        } else {
+          if (dir > 0 && da <= 0) da += Math.PI * 2;
+          if (dir < 0 && da >= 0) da -= Math.PI * 2;
+        }
+        const segs = Math.max(3, Math.min(16, Math.ceil((Math.abs(da) / (Math.PI * 2)) * 16)));
+        for (let k = 0; k < segs; k++) {
+          const a = a0 + (da * k) / segs;
+          const ca = Math.cos(a), sa = Math.sin(a);
+          loopPts.push([
+            ox + radius * (ca * xx + sa * yx),
+            oy + radius * (ca * xy + sa * yy),
+            oz + radius * (ca * xz + sa * yz),
+          ]);
+        }
+      } else {
+        loopPts.push(pStart);
+      }
+    }
+    if (loopPts.length < 3) return [];
+    const tris = triangulatePolygon3D(loopPts);
+    const out = [];
+    for (let k = 0; k < tris.length; k += 3) {
+      const a = loopPts[tris[k]], b = loopPts[tris[k + 1]], c = loopPts[tris[k + 2]];
+      out.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+    }
+    return out;
+  };
+
+  // Map SHAPE_REPRESENTATION -> cached local geometry { coords, color }
+  const repGeomCache = Object.create(null);
+  const getRepGeoms = (repId) => {
+    if (repGeomCache[repId]) return repGeomCache[repId];
+    const rep = entities[repId];
+    if (!rep) return (repGeomCache[repId] = []);
+    const buckets = new Map();
+    const addFace = (fId, fallbackCol) => {
+      const col = colorByItem[fId] || fallbackCol || [0.68, 0.72, 0.78, 1];
+      const key = col.map((v) => Math.round(v * 255)).join(',');
+      let arr = buckets.get(key);
+      if (!arr) { arr = { color: col, coords: [] }; buckets.set(key, arr); }
+      const tc = tessellateStepFace(fId);
+      for (let i = 0; i < tc.length; i++) arr.coords.push(tc[i]);
+    };
+    const collectFaces = (id, col, depth = 0) => {
+      if (depth > 8 || !entities[id]) return;
+      const e = entities[id];
+      const nextCol = colorByItem[id] || col;
+      if (e.type === 'ADVANCED_FACE') {
+        addFace(id, nextCol);
+      } else if (e.type === 'CLOSED_SHELL' || e.type === 'OPEN_SHELL' || e.type === 'MANIFOLD_SOLID_BREP' || e.type === 'SHELL_BASED_SURFACE_MODEL' || e.type === 'BREP_WITH_VOIDS') {
+        for (const r of refsIn(e.args)) collectFaces(r, nextCol, depth + 1);
+      }
+    };
+    for (const r of refsIn(rep.args)) collectFaces(r, colorByItem[repId] || null, 0);
+    return (repGeomCache[repId] = Array.from(buckets.values()).filter((b) => b.coords.length >= 9));
+  };
+
+  // Build assembly graph from CONTEXT_DEPENDENT_SHAPE_REPRESENTATION
+  const prodDefToName = Object.create(null);
+  for (const [id, e] of Object.entries(entities)) {
+    if (e.type === 'PRODUCT_DEFINITION') {
+      const r = refsIn(e.args);
+      const pdf = r[0] ? entities[r[0]] : null;
+      const prodId = pdf ? refsIn(pdf.args)[0] : null;
+      const prod = prodId ? entities[prodId] : null;
+      if (prod && prod.type === 'PRODUCT') {
+        const ss = strsIn(prod.args);
+        prodDefToName[id] = ss[0] || ss[1] || '';
+      }
+    }
+  }
+
+  // Children links: parentRepId -> [{ childRepId, mat, occName, prodName }]
+  const childrenByRep = Object.create(null);
+  const childReps = new Set();
+  for (const e of Object.values(entities)) {
+    if (e.type !== 'CONTEXT_DEPENDENT_SHAPE_REPRESENTATION') continue;
+    const r = refsIn(e.args);
+    if (r.length < 2) continue;
+    const relEnt = entities[r[0]];
+    const pdsEnt = entities[r[1]];
+    if (!relEnt || !pdsEnt) continue;
+    const relRefs = refsIn(relEnt.args);
+    // In REPRESENTATION_RELATIONSHIP(..., rep1, rep2) + ITEM_DEFINED_TRANSFORMATION(..., ax1, ax2)
+    const idtId = relRefs.find((id) => entities[id]?.type === 'ITEM_DEFINED_TRANSFORMATION');
+    const repIds = relRefs.filter((id) => entities[id]?.type?.includes('SHAPE_REPRESENTATION'));
+    if (repIds.length < 2) continue;
+    const childRepId = repIds[0];
+    const parentRepId = repIds[1];
+    let xform = m4Identity();
+    if (idtId) {
+      const axRefs = refsIn(entities[idtId].args);
+      if (axRefs.length >= 2) {
+        // Transform from ax1 (child local) to ax2 (parent)
+        xform = getAxis2Mat(axRefs[1]);
+      }
+    }
+    const nauoId = refsIn(pdsEnt.args)[0];
+    const nauo = nauoId ? entities[nauoId] : null;
+    const occStrs = nauo ? strsIn(nauo.args) : [];
+    const occName = occStrs[1] || occStrs[0] || '';
+    const nauoRefs = nauo ? refsIn(nauo.args) : [];
+    const childProdName = nauoRefs[1] ? (prodDefToName[nauoRefs[1]] || '') : '';
+    if (!childrenByRep[parentRepId]) childrenByRep[parentRepId] = [];
+    childrenByRep[parentRepId].push({ childRepId, mat: xform, occName, prodName: childProdName });
+    childReps.add(childRepId);
+  }
+
+  const rawMeshes = [];
+  const allRepIds = Object.keys(entities).filter((id) => entities[id].type.includes('SHAPE_REPRESENTATION'));
+  const rootReps = allRepIds.filter((id) => !childReps.has(id) && (childrenByRep[id]?.length || getRepGeoms(id).length));
+
+  const walkStep = (repId, worldMat, refdes, pkgName, depth = 0) => {
+    if (depth > 16) return;
+    const geoms = getRepGeoms(repId);
+    for (const g of geoms) {
+      const positions = new Float32Array(g.coords.length);
+      for (let i = 0; i < g.coords.length; i += 3) {
+        const p = m4TransformPoint(worldMat, g.coords[i], g.coords[i + 1], g.coords[i + 2]);
+        positions[i] = p[0]; positions[i + 1] = p[1]; positions[i + 2] = p[2];
+      }
+      rawMeshes.push({
+        name: refdes || pkgName || `STEP_${repId}`,
+        refdes: refdes || '',
+        packageName: pkgName || '',
+        color: g.color,
+        positions,
+      });
+    }
+    for (const ch of childrenByRep[repId] || []) {
+      const nextRef = cleanRefdesCandidate(ch.occName) || refdes;
+      const nextPkg = ch.prodName || pkgName;
+      walkStep(ch.childRepId, m4Multiply(worldMat, ch.mat), nextRef, nextPkg, depth + 1);
+    }
+  };
+
+  for (const rid of rootReps) {
+    walkStep(rid, m4Identity(), '', '', 0);
+  }
+
+  return finalize3dModel(rawMeshes, formatLabel, fileName, meta, [
+    'STEP B-rep faces tessellated directly in browser memory with assembly RefDes hierarchy and colors preserved.',
+  ]);
+}
+
+// ── 7B.9 Unified 3D Model Dispatcher & PCB Spatial Alignment ────────────────
+async function parse3dModelFile(file, companionFile = null) {
+  if (!file) return null;
+  const name = String(file.name || 'model.glb');
+  const low = name.toLowerCase();
+
+  if (low.endsWith('.glb') || low.endsWith('.gltf')) {
+    const buf = await file.arrayBuffer();
+    return parseGlbFile(buf, name);
+  }
+  if (low.endsWith('.stl')) {
+    const buf = await file.arrayBuffer();
+    return parseStlFile(buf, name);
+  }
+  if (low.endsWith('.ply')) {
+    const buf = await file.arrayBuffer();
+    return parsePlyFile(buf, name);
+  }
+  if (low.endsWith('.wrl') || low.endsWith('.vrml')) {
+    const text = await file.text();
+    return parseWrlFile(text, name);
+  }
+  if (low.endsWith('.u3d')) {
+    const buf = await file.arrayBuffer();
+    return parseU3dBuffer(new Uint8Array(buf), name, 'U3D');
+  }
+  if (low.endsWith('.pdf')) {
+    const buf = await file.arrayBuffer();
+    return await parse3dPdfFile(buf, name);
+  }
+  if (low.endsWith('.emn')) {
+    const emnText = await file.text();
+    const empText = companionFile ? await companionFile.text() : '';
+    return parseIdf3Files(emnText, empText, name);
+  }
+  if (low.endsWith('.brep') || low.endsWith('.brp')) {
+    const text = await file.text();
+    return parseBrepText(text, name, 'BREP');
+  }
+  if (low.endsWith('.xao')) {
+    const text = await file.text();
+    return parseXaoText(text, name);
+  }
+  if (low.endsWith('.stpz')) {
+    const buf = await file.arrayBuffer();
+    const u8 = new Uint8Array(buf);
+    const dec = await decompressStreamBytes(u8, 'gzip');
+    const text = new TextDecoder('utf-8').decode(dec);
+    return parseStepText(text, name, 'STPZ');
+  }
+  if (low.endsWith('.step') || low.endsWith('.stp')) {
+    const text = await file.text();
+    return parseStepText(text, name, 'STEP');
+  }
+  throw new Error(`Unsupported 3D model format: ${name}`);
+}
+
+function align3dModelWithPcb(model3d, pcb) {
+  if (!model3d || !pcb || !Array.isArray(pcb.components) || !pcb.components.length) return model3d;
+
+  const pcbComps = pcb.components;
+  const pcbBbox = pcb.bbox || null; // [minx, miny, maxx, maxy]
+  const mMin = model3d.bbox.min;
+  const mMax = model3d.bbox.max;
+  const mCenter = model3d.bbox.center;
+  const mSize = model3d.bbox.size;
+
+  // Compute XY translation offset between PCB board center and 3D model center
+  let offX = 0, offY = 0;
+  let yFlip = 1;
+  if (Array.isArray(pcbBbox) && pcbBbox.length === 4) {
+    const pCx = (pcbBbox[0] + pcbBbox[2]) * 0.5;
+    const pCy = (pcbBbox[1] + pcbBbox[3]) * 0.5;
+    offX = mCenter[0] - pCx;
+    offY = mCenter[1] - pCy;
+    // Check if native components exist and refine sign/offset from matched RefDes
+    if (model3d.hasNamedComponents) {
+      let sumDx = 0, sumDy = 0, sumDyFlip = 0, n = 0;
+      const byRef = new Map(model3d.components.map((c) => [c.refdes, c]));
+      for (const pc of pcbComps) {
+        const mc = byRef.get(pc.refdes);
+        if (!mc) continue;
+        sumDx += Math.abs(mc.center[0] - pc.x);
+        sumDy += Math.abs(mc.center[1] - pc.y);
+        sumDyFlip += Math.abs(mc.center[1] + pc.y);
+        n++;
+      }
+      if (n >= 2 && sumDyFlip < sumDy * 0.5) {
+        yFlip = -1;
+        offY = mCenter[1] + pCy;
+      }
+      void sumDx;
+    }
+  }
+
+  model3d.pcbAlignment = { offX, offY, yFlip };
+
+  if (model3d.hasNamedComponents) {
+    const pcbMap = new Map(pcbComps.map((c) => [c.refdes, c]));
+    let matched = 0;
+    for (const mc of model3d.components) {
+      const pc = pcbMap.get(mc.refdes);
+      if (pc) {
+        matched++;
+        mc.side = pc.side || mc.side;
+        if (!mc.packageName && pc.pkg) mc.packageName = pc.pkg;
+      }
+    }
+    // Also add spatial fallback entries for PCB components that lack 3D meshes (e.g. testpoints, mounting holes, DNP)
+    const existingRefs = new Set(model3d.components.map((c) => c.refdes));
+    for (const pc of pcbComps) {
+      if (existingRefs.has(pc.refdes)) continue;
+      const bx = pc.bbox || [pc.x - 0.8, pc.y - 0.8, pc.x + 0.8, pc.y + 0.8];
+      const x0 = bx[0] + offX, x1 = bx[2] + offX;
+      const y0 = bx[1] * yFlip + offY, y1 = bx[3] * yFlip + offY;
+      const isBot = String(pc.side || '').toLowerCase().startsWith('b');
+      const z0 = isBot ? mMin[2] : mMax[2] - Math.min(1.6, mSize[2] * 0.35);
+      const z1 = isBot ? mMin[2] + Math.min(1.6, mSize[2] * 0.35) : mMax[2];
+      model3d.components.push({
+        refdes: pc.refdes,
+        meshIndices: [],
+        bbox: [Math.min(x0, x1), Math.min(y0, y1), z0, Math.max(x0, x1), Math.max(y0, y1), z1],
+        center: [(x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5],
+        side: isBot ? 'bottom' : 'top',
+        packageName: pc.pkg || '',
+        triangleCount: 0,
+        native: false,
+      });
+    }
+    model3d.components.sort((a, b) => a.refdes.localeCompare(b.refdes, undefined, { numeric: true }));
+    model3d.spatialMapping = {
+      mode: 'native-refdes',
+      matchedCount: matched,
+      totalPcbComps: pcbComps.length,
+    };
+  } else {
+    // Geometry-only formats (STL, PLY, VRML, BREP, XAO): map PCB component footprints onto 3D board space!
+    const mapped = [];
+    for (const pc of pcbComps) {
+      const bx = pc.bbox || [pc.x - 1.0, pc.y - 1.0, pc.x + 1.0, pc.y + 1.0];
+      const x0 = bx[0] + offX, x1 = bx[2] + offX;
+      const y0 = bx[1] * yFlip + offY, y1 = bx[3] * yFlip + offY;
+      const isBot = String(pc.side || '').toLowerCase().startsWith('b');
+      const z0 = isBot ? mMin[2] : mCenter[2];
+      const z1 = isBot ? mCenter[2] : mMax[2];
+      mapped.push({
+        refdes: pc.refdes,
+        meshIndices: [],
+        bbox: [Math.min(x0, x1), Math.min(y0, y1), z0, Math.max(x0, x1), Math.max(y0, y1), z1],
+        center: [(x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5],
+        side: isBot ? 'bottom' : 'top',
+        packageName: pc.pkg || '',
+        triangleCount: 0,
+        native: false,
+      });
+    }
+    mapped.sort((a, b) => a.refdes.localeCompare(b.refdes, undefined, { numeric: true }));
+    model3d.components = mapped;
+    model3d.spatialMapping = {
+      mode: 'pcb-xy-spatial',
+      matchedCount: mapped.length,
+      totalPcbComps: pcbComps.length,
+    };
+  }
+  return model3d;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 8. Local-Only Session Storage (RAM by default; optional OPFS; never networked)
+// ─────────────────────────────────────────────────────────────────────────────
+
+function sanitizeDirName(name) {
+  const cleaned = String(name || 'DESIGN').replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^_+|_+$/g, '');
+  if (!cleaned || cleaned === '.' || cleaned === '..' || /^\.+$/.test(cleaned)) {
+    return 'DESIGN';
+  }
+  return cleaned;
+}
+
+async function saveProcessedToDerived(dataset, pageBlobs = [], opts = {}) {
+  if (opts?.persistOpfs !== true) {
+    return {
+      path: null,
+      opfsSaved: false,
+      diskSynced: false,
+      storageMode: 'memory',
+    };
+  }
+
+  const safeId = sanitizeDirName(dataset.design_id);
+  const relPath = `derived/${safeId}`;
+  let opfsSaved = false;
+
+  // Build portable copy of dataset with relative schematic_pages/ paths
+  const portableDataset = {
+    ...dataset,
+    schematic: {
+      ...dataset.schematic,
+      pages: (dataset.schematic?.pages || []).map((pg) => ({
+        ...pg,
+        png: `schematic_pages/page-${String(pg.page).padStart(2, '0')}.png`,
+      })),
+    },
+  };
+  const jsonText = JSON.stringify(portableDataset);
+
+  // Save only into the user's local browser Origin Private File System (OPFS)
+  // under derived/<design_id>/ when explicitly requested; otherwise keep in RAM only.
+  // Never transmit processed design data over the network.
+  try {
+    if (navigator.storage && typeof navigator.storage.getDirectory === 'function') {
+      const rootDir = await navigator.storage.getDirectory();
+      const derivedDir = await rootDir.getDirectoryHandle('derived', { create: true });
+      const designDir = await derivedDir.getDirectoryHandle(safeId, { create: true });
+
+      const jsonHandle = await designDir.getFileHandle('crossprobe_data.json', { create: true });
+      const jsonWriter = await jsonHandle.createWritable();
+      await jsonWriter.write(jsonText);
+      await jsonWriter.close();
+
+      if (pageBlobs.length) {
+        const pagesDir = await designDir.getDirectoryHandle('schematic_pages', { create: true });
+        for (const item of pageBlobs) {
+          if (!item.blob) continue;
+          const fh = await pagesDir.getFileHandle(item.filename, { create: true });
+          const w = await fh.createWritable();
+          await w.write(item.blob);
+          await w.close();
+        }
+      }
+      opfsSaved = true;
+    }
+  } catch (_) {
+    opfsSaved = false;
+  }
+
+  return {
+    path: opfsSaved ? relPath : null,
+    opfsSaved,
+    diskSynced: false,
+    storageMode: opfsSaved ? 'opfs' : 'memory',
+  };
+}
+
+async function clearLocalOpfsData() {
+  try {
+    if (navigator.storage && typeof navigator.storage.getDirectory === 'function') {
+      const rootDir = await navigator.storage.getDirectory();
+      if (typeof rootDir.removeEntry === 'function') {
+        await rootDir.removeEntry('derived', { recursive: true });
+      }
+      return { cleared: true };
+    }
+  } catch (err) {
+    if (err && err.name === 'NotFoundError') {
+      return { cleared: true };
+    }
+    return { cleared: false, error: err?.message || String(err) };
+  }
+  return { cleared: true };
+}
+
+global.__XPROBE_PROCESSOR__ = {
+  discoverDesignFiles,
+  classifyCczFile,
+  isOdbZipFile,
+  isGerberZipFile,
+  isGerberFileName,
+  isIpc2581File,
+  isGencadFile,
+  is3dModelFileName,
+  is3dLibFileName,
+  is3dPdfFile,
+  parse3dModelFile,
+  detectFabricationFormat,
+  parseFabricationFile,
+  isNetlistFile,
+  parseNetlistFile,
+  processDesignFilesOffline,
+  saveProcessedToDerived,
+  clearLocalOpfsData,
+};
+
+// Dedicated Web Worker entry point (reuses this same self-contained processor.js)
+if (typeof WorkerGlobalScope !== 'undefined' && global instanceof WorkerGlobalScope) {
+  let schCtx = null;
+  global.onmessage = async (ev) => {
+    const msg = ev.data;
+    if (!msg || !msg.id || !msg.cmd) return;
+    try {
+      let result = null;
+      if (msg.cmd === 'parseFab' || msg.cmd === 'parseOdb') {
+        const buf = msg.buffer;
+        result = await parseFabricationFile({
+          name: msg.name || 'board.tgz',
+          arrayBuffer: async () => buf,
+          text: async () => new TextDecoder('utf-8').decode(buf),
+          slice: (s, e) => ({ arrayBuffer: async () => buf.slice(s, e) }),
+        });
+      } else if (msg.cmd === 'parseNetlist' || msg.cmd === 'parseEdif') {
+        const buf = msg.buffer;
+        result = await parseNetlistFile({
+          name: msg.name || 'netlist.edn',
+          arrayBuffer: async () => buf,
+          text: async () => new TextDecoder('utf-8').decode(buf),
+        });
+      } else if (msg.cmd === 'parse3d') {
+        const buf = msg.buffer;
+        const fileObj = {
+          name: msg.name || 'model.glb',
+          arrayBuffer: async () => buf,
+          text: async () => new TextDecoder('utf-8').decode(buf),
+        };
+        let libObj = null;
+        if (msg.libBuffer) {
+          const libBuf = msg.libBuffer;
+          libObj = {
+            name: msg.libName || 'model.emp',
+            arrayBuffer: async () => libBuf,
+            text: async () => new TextDecoder('utf-8').decode(libBuf),
+          };
+        }
+        result = await parse3dModelFile(fileObj, libObj);
+        if (result && Array.isArray(result.meshes)) {
+          const txSet = new Set();
+          for (const m of result.meshes) {
+            if (m.positions?.buffer instanceof ArrayBuffer) txSet.add(m.positions.buffer);
+            if (m.normals?.buffer instanceof ArrayBuffer) txSet.add(m.normals.buffer);
+            if (m.indices?.buffer instanceof ArrayBuffer) txSet.add(m.indices.buffer);
+            if (m.colors?.buffer instanceof ArrayBuffer) txSet.add(m.colors.buffer);
+          }
+          global.postMessage({ id: msg.id, ok: true, result }, Array.from(txSet));
+          return;
+        }
+      } else if (msg.cmd === 'initSchContext') {
+        const compPinsMap = new Map(msg.compPinsEntries || []);
+        const { compUpper, netExact, netUpper, netNorm, validNetSet, singlePinComps } = buildSchLookupMaps(
+          msg.validComps || [],
+          msg.validNets || [],
+          compPinsMap
+        );
+        schCtx = { OPS: msg.OPS, compPinsMap, compUpper, netExact, netUpper, netNorm, validNets: validNetSet, singlePinComps };
+        result = true;
+      } else if (msg.cmd === 'analyzePage') {
+        if (!schCtx) throw new Error('Schematic worker context not initialized');
+        result = analyzeSchematicPage(
+          msg.opList,
+          schCtx.OPS,
+          msg.textContent,
+          msg.pw,
+          msg.ph,
+          schCtx.compPinsMap,
+          schCtx.compUpper,
+          schCtx.netExact,
+          schCtx.netUpper,
+          schCtx.netNorm,
+          schCtx.validNets,
+          schCtx.singlePinComps
+        );
+      } else {
+        throw new Error(`Unknown worker command: ${msg.cmd}`);
+      }
+      global.postMessage({ id: msg.id, ok: true, result });
+    } catch (err) {
+      global.postMessage({ id: msg.id, ok: false, error: err?.message || String(err) });
+    }
+  };
+}
+})(typeof globalThis !== 'undefined' ? globalThis : window);
