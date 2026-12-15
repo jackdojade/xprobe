@@ -236,3 +236,8 @@ External Sources (No Code, Text, or Images Included):
   Authors: Ishan Chatterjee, Tadeusz Pforte, Aspen Tng, Farshid Salemi Parizi, Chaoran Chen, and Shwetak Patel (UbiComp Lab, University of Washington, ACM UIST 2022, https://doi.org/10.1145/3526113.3545684).
   License: GNU General Public License, Version 3.0 (GPL-3.0).
   External source for the AR PCB workbench method. xprobe uses different client-side code and does not include GPL-3.0 code.
+
+- KiCad (https://www.kicad.org/)
+  Authors: KiCad Developers Team (https://gitlab.com/kicad/code/kicad).
+  License: GNU General Public License, Version 3.0 or later (GPL-3.0-or-later).
+  External source for GUI layout and element ideas (schematic navigation and PCB appearance panels). xprobe uses independent web UI code and does not include GPL-3.0 code or assets.
