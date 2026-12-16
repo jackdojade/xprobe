@@ -1927,7 +1927,7 @@ CROSSPROBE_PANEL_HTML = r"""
             <div class="cp-pane-head">
               <div class="cp-controls">
                 <div class="cp-pane-mode-wrap" data-view-owner="sch">
-                  <button type="button" class="cp-mini-btn cp-pane-mode-btn" aria-haspopup="menu" aria-expanded="false" aria-label="Change pane mode (SCH)">
+                  <button type="button" class="cp-mini-btn cp-pane-mode-btn" aria-haspopup="menu" aria-expanded="false" aria-label="SCH change pane mode">
                     <span class="cp-pane-mode-ico" aria-hidden="true">
                       <!-- Material Icons: design_services -->
                       <svg viewBox="0 0 24 24" fill="currentColor"><path d="M16.24 11.51l1.57-1.57-3.75-3.75-1.57 1.57-4.14-4.13c-.78-.78-2.05-.78-2.83 0l-1.9 1.9c-.78.78-.78 2.05 0 2.83l4.13 4.13L3 17.25V21h3.75l4.76-4.76 4.13 4.13c.95.95 2.23.6 2.83 0l1.9-1.9c.78-.78.78-2.05 0-2.83l-4.13-4.13zm-7.06-2.44L5.04 4.94l1.9-1.9 4.13 4.13-1.89 1.9zm10.8 9.91l-1.9 1.9-4.13-4.13 1.9-1.9 4.13 4.13z" /></svg>
@@ -2015,7 +2015,7 @@ CROSSPROBE_PANEL_HTML = r"""
             <div class="cp-pane-head">
               <div class="cp-controls">
                 <div class="cp-pane-mode-wrap" data-view-owner="pcb">
-                  <button type="button" class="cp-mini-btn cp-pane-mode-btn" aria-haspopup="menu" aria-expanded="false" aria-label="Change pane mode (PCB)">
+                  <button type="button" class="cp-mini-btn cp-pane-mode-btn" aria-haspopup="menu" aria-expanded="false" aria-label="PCB change pane mode">
                     <span class="cp-pane-mode-ico" aria-hidden="true">
                       <!-- Material Icons: memory -->
                       <svg viewBox="0 0 24 24" fill="currentColor"><path d="M15 9H9v6h6V9zm-2 4h-2v-2h2v2zm8-2V9h-2V7c0-1.1-.9-2-2-2h-2V3h-2v2h-2V3H9v2H7c-1.1 0-2 .9-2 2v2H3v2h2v2H3v2h2v2c0 1.1.9 2 2 2h2v2h2v-2h2v2h2v-2h2c1.1 0 2-.9 2-2v-2h2v-2h-2v-2h2zm-4 6H7V7h10v10z" /></svg>
@@ -2187,7 +2187,7 @@ CROSSPROBE_PANEL_HTML = r"""
           <div class="cp-pane-head">
             <div class="cp-controls">
               <div class="cp-pane-mode-wrap" data-view-owner="3d">
-                <button type="button" class="cp-mini-btn cp-pane-mode-btn" aria-haspopup="menu" aria-expanded="false" aria-label="Change pane mode (3D)">
+                <button type="button" class="cp-mini-btn cp-pane-mode-btn" aria-haspopup="menu" aria-expanded="false" aria-label="3D change pane mode">
                   <span class="cp-pane-mode-ico" aria-hidden="true">
                     <!-- Google Material Symbols: 3d -->
                     <svg viewBox="0 0 24 24" fill="currentColor"><path d="M5 20c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2h14c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H5zm0-2h14V6H5v12zm1.75-2.5H10c.69 0 1.25-.56 1.25-1.25v-1c0-.55-.35-1.02-.85-1.25.5-.23.85-.7.85-1.25v-1c0-.69-.56-1.25-1.25-1.25H6.75V10h3v1.25h-2v1.5h2V14h-3v1.5zm6 0h3c.83 0 1.5-.67 1.5-1.5v-4c0-.83-.67-1.5-1.5-1.5h-3v7zm1.5-1.5v-4h1.5v4h-1.5z" /></svg>
@@ -2341,7 +2341,7 @@ CROSSPROBE_PANEL_HTML = r"""
           <div class="cp-pane-head">
             <div class="cp-controls">
               <div class="cp-pane-mode-wrap" data-view-owner="ar">
-                <button type="button" class="cp-mini-btn cp-pane-mode-btn" aria-haspopup="menu" aria-expanded="false" aria-label="Change pane mode (AR)">
+                <button type="button" class="cp-mini-btn cp-pane-mode-btn" aria-haspopup="menu" aria-expanded="false" aria-label="AR change pane mode">
                   <span class="cp-pane-mode-ico" aria-hidden="true">
                     <!-- Google Material Icons: view_in_ar -->
                     <svg viewBox="0 0 24 24" fill="currentColor"><path d="M18.25 7.6l-5.5-3.18c-.46-.27-1.04-.27-1.5 0L5.75 7.6c-.46.27-.75.76-.75 1.3v6.35c0 .54.29 1.03.75 1.3l5.5 3.18c.46.27 1.04.27 1.5 0l5.5-3.18c.46-.27.75-.76.75-1.3V8.9c0-.54-.29-1.03-.75-1.3zM7 14.96v-4.62l4 2.32v4.61l-4-2.31zm5-4.03L8 8.61l4-2.31 4 2.31-4 2.32zm1 6.34v-4.61l4-2.32v4.62l-4 2.31zM3 4c0-.55.45-1 1-1h2V1H4C2.35 1 1 2.35 1 4v2h2V4zm1 17c-.55 0-1-.45-1-1v-2H1v2c0 1.65 1.35 3 3 3h2v-2H4zm16-20h-2v2h2c.55 0 1 .45 1 1v2h2V4c0-1.65-1.35-3-3-3zm1 19c0 .55-.45 1-1 1h-2v2h2c1.65 0 3-1.35 3-3v-2h-2v2z" /></svg>
@@ -18628,7 +18628,7 @@ __FONT_HEAD_TAGS__
     </button>
 
     <div class="gem-topbar-mode-wrap" id="gem-topbar-mode-wrap">
-      <button type="button" class="gem-topbar-mode-btn" id="gem-topbar-mode-btn" aria-haspopup="menu" aria-expanded="false" aria-label="Change visualization mode">
+      <button type="button" class="gem-topbar-mode-btn" id="gem-topbar-mode-btn" aria-haspopup="menu" aria-expanded="false" aria-label="xprobe Cross-probe, change visualization mode">
         <span class="gem-topbar-title xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span>
         <span class="gem-topbar-mode-label" id="gem-topbar-mode-label">Cross-probe</span>
         <!-- Google Material Icons: arrow_drop_down -->
@@ -18790,7 +18790,7 @@ __FONT_HEAD_TAGS__
         <span class="gem-nav-label">How to use</span>
         <span class="gem-tip">How to use</span>
       </button>
-      <button type="button" class="gem-nav-row active" id="gem-view-split" data-view-mode="split" aria-label="Cross-probe" aria-pressed="true">
+      <button type="button" class="gem-nav-row active" id="gem-view-split" data-view-mode="split" aria-label="Cross-probe SCH • PCB" aria-pressed="true">
         <!-- Material Icons: vertical_split -->
         <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
           <path d="M3 15h8v-2H3v2zm0 4h8v-2H3v2zm0-8h8V9H3v2zm0-6v2h8V5H3zm10 0h8v14h-8V5z" />
@@ -18885,7 +18885,7 @@ __CROSSPROBE_PANEL_HTML__
     <div class="gem-modal-body">
       <div class="gem-add-files-section">
         <span class="gem-field-lbl" id="gem-files-lbl">Design files (VisECAD CCZ, SCH, PCB, BOM, Netlist, or 3D model)</span>
-        <div class="gem-dropzone" id="gem-dropzone" role="button" tabindex="0" aria-labelledby="gem-files-lbl gem-dropzone-title" title="Drag and drop VisECAD (.ccz), Generic (SCH PDF, PCB output, BOM, Netlist), or optional 3D model files here, or click to select files">
+        <div class="gem-dropzone" id="gem-dropzone" role="button" tabindex="0" aria-describedby="gem-files-lbl" title="Drag and drop VisECAD (.ccz), Generic (SCH PDF, PCB output, BOM, Netlist), or optional 3D model files here, or click to select files">
           <span class="gem-dropzone-badge" id="gem-dropzone-badge" aria-hidden="true">
             <svg id="gem-dropzone-icon-upload" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
               <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
@@ -19993,7 +19993,7 @@ GEMINI_SHELL_JS = r"""
   if (searchTipCollapsed) searchTipCollapsed.textContent = searchTipText;
   if (searchBtnTop) searchBtnTop.setAttribute('aria-label', searchTipText);
   if (searchBtn) searchBtn.setAttribute('aria-label', searchTipText);
-  const addFilesTipText = isTouchMobilePlatform() ? 'Add new files' : 'Add new files (A)';
+  const addFilesTipText = isTouchMobilePlatform() ? 'Add files' : 'Add files (A)';
   if (addFilesTip) addFilesTip.textContent = addFilesTipText;
   if (addFilesBtn) addFilesBtn.setAttribute('aria-label', addFilesTipText);
   if (topbarAddBtn) topbarAddBtn.setAttribute('title', addFilesTipText);
@@ -20089,6 +20089,14 @@ GEMINI_SHELL_JS = r"""
     if (sidebarSplitBadge) sidebarSplitBadge.textContent = label;
     if (topbarSplitBadge) topbarSplitBadge.textContent = label;
     if (viewSplitTip) viewSplitTip.textContent = `Cross-probe (${label})`;
+    if (viewSplitBtn) {
+      viewSplitBtn.setAttribute(
+        'aria-label',
+        loadedCount >= 2
+          ? `Cross-probe ${label}`
+          : `Cross-probe ${label}, load at least two file types (Schematic, PCB, or 3D) to enable`,
+      );
+    }
   }
 
   function mountViewsForState() {
@@ -20239,27 +20247,26 @@ GEMINI_SHELL_JS = r"""
     if (viewSplitBtn) {
       viewSplitBtn.disabled = !allowSplit;
       viewSplitBtn.removeAttribute('title');
-      viewSplitBtn.setAttribute('aria-label', allowSplit ? 'Cross-probe' : 'Load at least two file types (Schematic, PCB, or 3D) to enable Cross-probe');
     }
     if (viewSchBtn) {
       viewSchBtn.disabled = !caps.hasSch;
       viewSchBtn.removeAttribute('title');
-      viewSchBtn.setAttribute('aria-label', caps.hasSch ? 'Schematic' : 'Load Schematic (.ccz or .pdf) to enable');
+      viewSchBtn.setAttribute('aria-label', caps.hasSch ? 'Schematic' : 'Schematic, load Schematic (.ccz or .pdf) to enable');
     }
     if (viewPcbBtn) {
       viewPcbBtn.disabled = !caps.hasPcb;
       viewPcbBtn.removeAttribute('title');
-      viewPcbBtn.setAttribute('aria-label', caps.hasPcb ? 'PCB layout' : 'Load PCB (.ccz or Fabrication output file) to enable');
+      viewPcbBtn.setAttribute('aria-label', caps.hasPcb ? 'PCB layout' : 'PCB layout, load PCB (.ccz or Fabrication output file) to enable');
     }
     if (view3dBtn) {
       view3dBtn.disabled = !caps.has3d;
       view3dBtn.removeAttribute('title');
-      view3dBtn.setAttribute('aria-label', caps.has3d ? '3D model' : 'Load PCB or 3D model file to enable');
+      view3dBtn.setAttribute('aria-label', caps.has3d ? '3D model' : '3D model, load PCB or 3D model file to enable');
     }
     if (viewArBtn) {
       viewArBtn.disabled = !hasAnyFile;
       viewArBtn.removeAttribute('title');
-      viewArBtn.setAttribute('aria-label', hasAnyFile ? 'Live AR view' : 'Load design files to enable Live AR view');
+      viewArBtn.setAttribute('aria-label', hasAnyFile ? 'Live AR view' : 'Live AR view, load design files to enable');
     }
     if (modeOptSplit) modeOptSplit.disabled = !allowSplit;
     if (modeOptSch) modeOptSch.disabled = !caps.hasSch;
@@ -20328,7 +20335,9 @@ GEMINI_SHELL_JS = r"""
       btn.classList.toggle('active', on);
       btn.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
-    if (topbarModeLabel) topbarModeLabel.textContent = FULL_MODE[m] || 'Cross-probe';
+    const modeLabel = FULL_MODE[m] || 'Cross-probe';
+    if (topbarModeLabel) topbarModeLabel.textContent = modeLabel;
+    if (topbarModeBtn) topbarModeBtn.setAttribute('aria-label', `xprobe ${modeLabel}, change visualization mode`);
     [
       [modeOptSplit, 'split'],
       [modeOptSch, 'sch'],
