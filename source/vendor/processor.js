@@ -10612,14 +10612,31 @@ function parseU3dBuffer(uint8, fileName, formatLabel = 'U3D') {
     throw new Error(`Invalid U3D header in ${fileName}`);
   }
 
+  const MAX_U3D_FACES = 5_000_000;
+  const pad4 = (n) => Math.ceil(n / 4) * 4;
+  const getMaxPlausibleU3dFaces = (tailLength, posCount) => {
+    const safeTail = Math.max(0, tailLength);
+    if (posCount >= 2) {
+      const minBitsPerFace = 3 * Math.min(Math.log2(posCount), 14);
+      return Math.min(MAX_U3D_FACES, Math.floor((safeTail * 8 + 64) / minBitsPerFace) + 1);
+    }
+    return Math.min(MAX_U3D_FACES, safeTail * 8 + 64);
+  };
+
   const readStr = (buf, off) => {
+    if (off + 2 > buf.length) return { s: '', next: buf.length };
     const slen = new DataView(buf.buffer, buf.byteOffset + off, 2).getUint16(0, true);
-    const s = new TextDecoder('utf-8').decode(buf.subarray(off + 2, off + 2 + slen));
-    return { s, next: off + 2 + slen };
+    const end = Math.min(buf.length, off + 2 + slen);
+    const s = new TextDecoder('utf-8').decode(buf.subarray(off + 2, end));
+    return { s, next: end };
   };
 
   // ECMA-363 Section 9.10.2 BitStreamCompressedX arithmetic decoder
   const decodeU3dFaces = (tail, faceCount, posCount) => {
+    const maxAllowedFaces = getMaxPlausibleU3dFaces(tail.length, posCount);
+    if (!Number.isSafeInteger(faceCount) || faceCount < 0 || faceCount > maxAllowedFaces) {
+      throw new Error(`Invalid U3D face count (${faceCount}) in ${fileName}; exceeds limit (${maxAllowedFaces})`);
+    }
     const wordCount = Math.ceil(tail.length / 4) + 2;
     const words = new Uint32Array(wordCount);
     for (let i = 0; i < tail.length; i += 4) {
@@ -10737,65 +10754,74 @@ function parseU3dBuffer(uint8, fileName, formatLabel = 'U3D') {
     const dStart = pos + 12;
     const dEnd = dStart + dsize;
     if (dEnd > uint8.length) break;
+    const nextPos = dStart + pad4(dsize) + pad4(msize);
+    if (nextPos <= pos) break;
     const block = uint8.subarray(dStart, dEnd);
     const bdv = new DataView(block.buffer, block.byteOffset, block.byteLength);
 
     if (btype === 0xffffff14 && dsize >= 16) {
       // Modifier Chain: parse sub-blocks inside chain
       const { s: chainName, next: n1 } = readStr(block, 0);
-      const chainType = bdv.getUint32(n1, true); // 0=Node, 1=ModelResource, 2=Texture
-      // Pad to 4-byte boundary after chainAttributes + padding
-      let off = n1 + 8;
-      off = (off + 3) & ~3;
-      const modCount = off + 4 <= block.length ? bdv.getUint32(off, true) : 0;
-      off += 4;
-      for (let m = 0; m < modCount && off + 12 <= block.length; m++) {
-        const subType = bdv.getUint32(off, true);
-        const subDsize = bdv.getUint32(off + 4, true);
-        const subMsize = bdv.getUint32(off + 8, true);
-        const subStart = off + 12;
-        const subBuf = block.subarray(subStart, Math.min(block.length, subStart + subDsize));
-        const sdv = new DataView(subBuf.buffer, subBuf.byteOffset, subBuf.byteLength);
-        if ((subType === 0xffffff21 || subType === 0xffffff22) && subBuf.length >= 6) {
-          // Group Node (0xFFFFFF21) or Model Node (0xFFFFFF22)
-          const r1 = readStr(subBuf, 0);
-          let so = r1.next;
-          const parentCnt = so + 4 <= subBuf.length ? sdv.getUint32(so, true) : 0;
-          so += 4;
-          let parentName = '';
-          let mat = m4Identity();
-          if (parentCnt > 0 && so + 2 <= subBuf.length) {
-            const rp = readStr(subBuf, so);
-            parentName = rp.s;
-            so = rp.next;
-            if (so + 64 <= subBuf.length) {
-              mat = new Float64Array(16);
-              for (let k = 0; k < 16; k++) mat[k] = sdv.getFloat32(so + k * 4, true);
-              so += 64;
-            }
-          }
-          let resName = '';
-          if (subType === 0xffffff22 && so + 2 <= subBuf.length) {
-            resName = readStr(subBuf, so).s;
-          }
-          nodes[r1.s] = { name: r1.s, parent: parentName, matrix: mat, resourceName: resName, isModel: subType === 0xffffff22 };
-        } else if (subType === 0xffffff45 && subBuf.length >= 12) {
-          // Shading Modifier: maps node -> shader name
-          const r1 = readStr(subBuf, 0);
-          let so = r1.next + 8; // chainIndex + shadingAttributes
-          const listCnt = so + 4 <= subBuf.length ? sdv.getUint32(so, true) : 0;
-          so += 4;
-          if (listCnt > 0 && so + 4 <= subBuf.length) {
-            const shCnt = sdv.getUint32(so, true);
+      if (n1 + 8 <= block.length) {
+        const chainType = bdv.getUint32(n1, true); // 0=Node, 1=ModelResource, 2=Texture
+        // Pad to 4-byte boundary after chainAttributes + padding
+        let off = pad4(n1 + 8);
+        const rawModCount = off + 4 <= block.length ? bdv.getUint32(off, true) : 0;
+        off += 4;
+        const maxMods = off < block.length ? Math.floor((block.length - off) / 12) : 0;
+        const modCount = Math.min(rawModCount, maxMods);
+        for (let m = 0; m < modCount && off + 12 <= block.length; m++) {
+          const subType = bdv.getUint32(off, true);
+          const subDsize = bdv.getUint32(off + 4, true);
+          const subMsize = bdv.getUint32(off + 8, true);
+          const subStart = off + 12;
+          if (subStart + subDsize > block.length) break;
+          const nextOff = subStart + pad4(subDsize) + pad4(subMsize);
+          if (nextOff <= off) break;
+          const subBuf = block.subarray(subStart, subStart + subDsize);
+          const sdv = new DataView(subBuf.buffer, subBuf.byteOffset, subBuf.byteLength);
+          if ((subType === 0xffffff21 || subType === 0xffffff22) && subBuf.length >= 6) {
+            // Group Node (0xFFFFFF21) or Model Node (0xFFFFFF22)
+            const r1 = readStr(subBuf, 0);
+            let so = r1.next;
+            const parentCnt = so + 4 <= subBuf.length ? sdv.getUint32(so, true) : 0;
             so += 4;
-            if (shCnt > 0 && so + 2 <= subBuf.length) {
-              modelShaders[r1.s] = readStr(subBuf, so).s;
+            let parentName = '';
+            let mat = m4Identity();
+            if (parentCnt > 0 && so + 2 <= subBuf.length) {
+              const rp = readStr(subBuf, so);
+              parentName = rp.s;
+              so = rp.next;
+              if (so + 64 <= subBuf.length) {
+                mat = new Float64Array(16);
+                for (let k = 0; k < 16; k++) mat[k] = sdv.getFloat32(so + k * 4, true);
+                so += 64;
+              }
+            }
+            let resName = '';
+            if (subType === 0xffffff22 && so + 2 <= subBuf.length) {
+              resName = readStr(subBuf, so).s;
+            }
+            nodes[r1.s] = { name: r1.s, parent: parentName, matrix: mat, resourceName: resName, isModel: subType === 0xffffff22 };
+          } else if (subType === 0xffffff45 && subBuf.length >= 12) {
+            // Shading Modifier: maps node -> shader name
+            const r1 = readStr(subBuf, 0);
+            let so = r1.next + 8; // chainIndex + shadingAttributes
+            const listCnt = so + 4 <= subBuf.length ? sdv.getUint32(so, true) : 0;
+            so += 4;
+            if (listCnt > 0 && so + 4 <= subBuf.length) {
+              const shCnt = sdv.getUint32(so, true);
+              so += 4;
+              if (shCnt > 0 && so + 2 <= subBuf.length) {
+                modelShaders[r1.s] = readStr(subBuf, so).s;
+              }
             }
           }
+          if (nextOff >= block.length) break;
+          off = nextOff;
         }
-        off = subStart + ((subDsize + 3) & ~3) + ((subMsize + 3) & ~3);
+        void chainName; void chainType;
       }
-      void chainName; void chainType;
     } else if (btype === 0xffffff53 && dsize >= 16) {
       // Lit Texture Shader -> Material name
       const r1 = readStr(block, 0);
@@ -10834,18 +10860,23 @@ function parseU3dBuffer(uint8, fileName, formatLabel = 'U3D') {
         const texCount = bdv.getUint32(o + 24, true);
         o += 28;
         if (posCount > 0 && faceCount > 0 && o + posCount * 12 <= block.length) {
-          const positions = new Float32Array(posCount * 3);
-          for (let i = 0; i < posCount * 3; i++) positions[i] = bdv.getFloat32(o + i * 4, true);
-          o += posCount * 12 + normCount * 12 + diffCount * 16 + specCount * 16 + texCount * 16;
-          if (o < block.length) {
-            const indices = decodeU3dFaces(block.subarray(o), faceCount, posCount);
+          const faceOffset = o + posCount * 12 + normCount * 12 + diffCount * 16 + specCount * 16 + texCount * 16;
+          if (Number.isSafeInteger(faceOffset) && faceOffset < block.length) {
+            const maxAllowedFaces = getMaxPlausibleU3dFaces(block.length - faceOffset, posCount);
+            if (faceCount > maxAllowedFaces) {
+              throw new Error(`U3D mesh "${r1.s || 'unnamed'}" face count (${faceCount}) exceeds limit (${maxAllowedFaces}) in ${fileName}`);
+            }
+            const positions = new Float32Array(posCount * 3);
+            for (let i = 0; i < posCount * 3; i++) positions[i] = bdv.getFloat32(o + i * 4, true);
+            const indices = decodeU3dFaces(block.subarray(faceOffset), faceCount, posCount);
             meshData[r1.s] = { positions, indices };
           }
         }
       }
     }
 
-    pos = dStart + ((dsize + 3) & ~3) + ((msize + 3) & ~3);
+    if (nextPos >= uint8.length) break;
+    pos = nextPos;
   }
 
   // Compute world matrix & ancestor RefDes for each model node
