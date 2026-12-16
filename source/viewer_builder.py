@@ -1497,7 +1497,7 @@ public class MainActivity extends Activity {{
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(true);
         settings.setAllowFileAccess(false);
-        settings.setAllowContentAccess(true);
+        settings.setAllowContentAccess(false);
         settings.setAllowFileAccessFromFileURLs(false);
         settings.setAllowUniversalAccessFromFileURLs(false);
         settings.setUseWideViewPort(true);
@@ -1510,8 +1510,8 @@ public class MainActivity extends Activity {{
         webView.setWebViewClient(new WebViewClient() {{
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {{
-                Uri uri = request.getUrl();
-                if (uri != null && "https".equalsIgnoreCase(uri.getScheme()) && APP_HOST.equalsIgnoreCase(uri.getHost())) {{
+                Uri uri = request != null ? request.getUrl() : null;
+                if (isTrustedAppOrigin(uri)) {{
                     return serveLocalAsset(uri.getPath());
                 }}
                 return makeErrorResponse(403, "Blocked");
@@ -1519,18 +1519,22 @@ public class MainActivity extends Activity {{
 
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {{
-                Uri uri = request.getUrl();
-                if (uri != null && APP_HOST.equalsIgnoreCase(uri.getHost())) {{
+                Uri uri = request != null ? request.getUrl() : null;
+                if (isTrustedAppOrigin(uri)) {{
                     return false;
                 }}
-                if (uri != null && ("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))) {{
-                    try {{
-                        startActivity(new Intent(Intent.ACTION_VIEW, uri));
-                        return true;
-                    }} catch (Exception ignored) {{
+                if (uri != null) {{
+                    String scheme = uri.getScheme();
+                    if ("http".equalsIgnoreCase(scheme)
+                            || "https".equalsIgnoreCase(scheme)
+                            || "mailto".equalsIgnoreCase(scheme)) {{
+                        try {{
+                            startActivity(new Intent(Intent.ACTION_VIEW, uri));
+                        }} catch (Exception ignored) {{
+                        }}
                     }}
                 }}
-                return false;
+                return true;
             }}
         }});
 
@@ -1539,6 +1543,10 @@ public class MainActivity extends Activity {{
             public void onPermissionRequest(final PermissionRequest request) {{
                 runOnUiThread(() -> {{
                     if (request == null) return;
+                    if (!isTrustedAppOrigin(request.getOrigin())) {{
+                        request.deny();
+                        return;
+                    }}
                     String[] res = request.getResources();
                     boolean wantsVideo = false;
                     if (res != null) {{
@@ -1599,6 +1607,16 @@ public class MainActivity extends Activity {{
         }} else {{
             webView.loadUrl(START_URL);
         }}
+    }}
+
+    private static boolean isTrustedAppOrigin(Uri origin) {{
+        if (origin == null) {{
+            return false;
+        }}
+        int port = origin.getPort();
+        return "https".equalsIgnoreCase(origin.getScheme())
+            && APP_HOST.equalsIgnoreCase(origin.getHost())
+            && (port == -1 || port == 443);
     }}
 
     private WebResourceResponse serveLocalAsset(String rawPath) {{
@@ -1667,7 +1685,7 @@ public class MainActivity extends Activity {{
             pendingWebPermissionRequest = null;
             boolean granted = grantResults != null && grantResults.length > 0
                 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
-            if (granted) {{
+            if (granted && isTrustedAppOrigin(req.getOrigin())) {{
                 req.grant(new String[]{{PermissionRequest.RESOURCE_VIDEO_CAPTURE}});
             }} else {{
                 req.deny();
