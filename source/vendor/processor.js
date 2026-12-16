@@ -26,10 +26,78 @@ const INCH_TO_MM = 25.4;
 
 const MAX_DECOMPRESSED_BYTES = 256 * 1024 * 1024;
 const MAX_ARCHIVE_ENTRIES = 25000;
+const MAX_PDF_DECOMPRESSED_STREAMS = 512;
 const MAX_REFDES_RANGE = 5000;
 const MAX_TOTAL_REFDES = 50000;
 const MAX_SEXPR_DEPTH = 256;
 const MAX_PDF_PAGES = 250;
+
+function createResourceLimitError(message) {
+  const err = new Error(message);
+  err.isResourceLimitError = true;
+  return err;
+}
+
+function isResourceLimitError(err) {
+  return Boolean(err && err.isResourceLimitError);
+}
+
+function formatBudgetLimitMb(limit) {
+  return Math.max(1, Math.round(limit / (1024 * 1024)));
+}
+
+function createDecompressionBudget(limit = MAX_DECOMPRESSED_BYTES) {
+  return {
+    used: 0,
+    limit,
+    consume(byteLength, label = 'Archive') {
+      if (!Number.isFinite(byteLength) || byteLength < 0) return;
+      this.used += byteLength;
+      if (this.used > this.limit) {
+        throw createResourceLimitError(
+          `${label} exceeds maximum allowed decompressed size (${formatBudgetLimitMb(this.limit)} MB).`
+        );
+      }
+    },
+  };
+}
+
+function isDecompressionBudgetExhausted(budget) {
+  if (!budget) return false;
+  if (typeof budget.remaining === 'number') return budget.remaining <= 0;
+  if (typeof budget.used === 'number') {
+    const lim = typeof budget.limit === 'number' ? budget.limit : MAX_DECOMPRESSED_BYTES;
+    return budget.used >= lim;
+  }
+  return false;
+}
+
+function consumeDecompressionBudget(budget, byteLength, label = 'Archive') {
+  if (!budget || !Number.isFinite(byteLength) || byteLength < 0) return;
+  if (typeof budget.consume === 'function') {
+    budget.consume(byteLength, label);
+    return;
+  }
+  if (typeof budget.remaining === 'number') {
+    budget.remaining -= byteLength;
+    if (budget.remaining < 0) {
+      const lim = typeof budget.limit === 'number' ? budget.limit : MAX_DECOMPRESSED_BYTES;
+      throw createResourceLimitError(
+        `${label} exceeds maximum allowed decompressed size (${formatBudgetLimitMb(lim)} MB).`
+      );
+    }
+    return;
+  }
+  if (typeof budget.used === 'number') {
+    budget.used += byteLength;
+    const lim = typeof budget.limit === 'number' ? budget.limit : MAX_DECOMPRESSED_BYTES;
+    if (budget.used > lim) {
+      throw createResourceLimitError(
+        `${label} exceeds maximum allowed decompressed size (${formatBudgetLimitMb(lim)} MB).`
+      );
+    }
+  }
+}
 
 function isUnsafeKey(k) {
   return k === '__proto__' || k === 'constructor' || k === 'prototype';
@@ -321,9 +389,15 @@ function inferDesignId(schName, edifName, bomName, pcbName = '', model3dName = '
 // 2. Native Browser Decompression Helpers (GZIP + TAR + ZIP)
 // ─────────────────────────────────────────────────────────────────────────────
 
-async function decompressStreamBytes(uint8, format) {
+async function decompressStreamBytes(uint8, format, budget = null, label = 'Archive') {
   if (typeof DecompressionStream === 'undefined') {
     throw new Error('This browser does not support DecompressionStream. Please use a modern Chromium/Edge/Safari/Firefox browser.');
+  }
+  if (budget && uint8 && uint8.byteLength > 0 && isDecompressionBudgetExhausted(budget)) {
+    const lim = typeof budget.limit === 'number' ? budget.limit : MAX_DECOMPRESSED_BYTES;
+    throw createResourceLimitError(
+      `${label} exceeds maximum allowed decompressed size (${formatBudgetLimitMb(lim)} MB).`
+    );
   }
   const ds = new DecompressionStream(format);
   const writer = ds.writable.getWriter();
@@ -336,10 +410,18 @@ async function decompressStreamBytes(uint8, format) {
     const { done, value } = await reader.read();
     if (done) break;
     total += value.byteLength;
-    if (total > MAX_DECOMPRESSED_BYTES) {
+    if (budget) {
+      try {
+        consumeDecompressionBudget(budget, value.byteLength, label);
+      } catch (err) {
+        await reader.cancel().catch(() => {});
+        await writer.abort().catch(() => {});
+        throw err;
+      }
+    } else if (total > MAX_DECOMPRESSED_BYTES) {
       await reader.cancel().catch(() => {});
       await writer.abort().catch(() => {});
-      throw new Error('Archive exceeds maximum allowed decompressed size (256 MB).');
+      throw createResourceLimitError(`${label} exceeds maximum allowed decompressed size (256 MB).`);
     }
     chunks.push(value);
   }
@@ -451,11 +533,13 @@ async function parseZip(buffer) {
 
   const cdEntries = view.getUint16(eocd + 10, true);
   if (cdEntries > MAX_ARCHIVE_ENTRIES) {
-    throw new Error(`ZIP archive exceeds maximum entry count (${MAX_ARCHIVE_ENTRIES}).`);
+    throw createResourceLimitError(`ZIP archive exceeds maximum entry count (${MAX_ARCHIVE_ENTRIES}).`);
   }
   let cdOffset = view.getUint32(eocd + 16, true);
   const decoder = new TextDecoder('utf-8');
   const entries = new Map();
+  const memberRanges = [];
+  const seenLocalHeaders = new Set();
 
   for (let idx = 0; idx < cdEntries; idx++) {
     if (cdOffset + 46 > n) break;
@@ -484,19 +568,46 @@ async function parseZip(buffer) {
     if (dataStart > n || compSize > n - dataStart) {
       throw new Error(`Truncated ZIP member: ${name}`);
     }
-    const compBytes = bytes.subarray(dataStart, dataStart + compSize);
+    const dataEnd = dataStart + compSize;
+    if (seenLocalHeaders.has(localHeaderOffset)) {
+      throw createResourceLimitError(
+        `Invalid ZIP archive: overlapping member entries reuse local header offset ${localHeaderOffset} ("${name}").`
+      );
+    }
+    seenLocalHeaders.add(localHeaderOffset);
+    memberRanges.push({ start: localHeaderOffset, end: dataEnd, name });
+    const compBytes = bytes.subarray(dataStart, dataEnd);
 
     const norm = normalizeMemberPath(name);
     entries.set(norm, { method, compBytes });
   }
+
+  // Reject any overlapping [localHeaderOffset, dataEnd) member byte ranges
+  if (memberRanges.length > 1) {
+    memberRanges.sort((a, b) => a.start - b.start || a.end - b.end);
+    for (let i = 1; i < memberRanges.length; i++) {
+      if (memberRanges[i].start < memberRanges[i - 1].end) {
+        throw createResourceLimitError(
+          `Invalid ZIP archive: overlapping member byte ranges ("${memberRanges[i - 1].name}" and "${memberRanges[i].name}").`
+        );
+      }
+    }
+  }
+
+  const budget = createDecompressionBudget(MAX_DECOMPRESSED_BYTES);
 
   return {
     names: Array.from(entries.keys()),
     async readBytes(normName) {
       const e = entries.get(normName);
       if (!e) return null;
-      if (e.method === 0) return e.compBytes;
-      if (e.method === 8) return await decompressStreamBytes(e.compBytes, 'deflate-raw');
+      if (e.method === 0) {
+        budget.consume(e.compBytes.byteLength, 'ZIP archive');
+        return e.compBytes;
+      }
+      if (e.method === 8) {
+        return await decompressStreamBytes(e.compBytes, 'deflate-raw', budget, 'ZIP archive');
+      }
       throw new Error(`Unsupported ZIP compression method ${e.method} for ${normName}`);
     },
     async readText(normName) {
@@ -1127,7 +1238,8 @@ async function isOdbZipFile(file) {
     }
     const zip = await parseZip(buf);
     return zip.names.some((n) => n.toLowerCase() === 'matrix/matrix' || n.toLowerCase().endsWith('/matrix/matrix'));
-  } catch (_) {
+  } catch (err) {
+    if (isResourceLimitError(err)) throw err;
     return false;
   }
 }
@@ -2852,7 +2964,8 @@ async function isGerberZipFile(file) {
       if (isGerberFileName(k)) hits++;
     }
     return hits >= 1;
-  } catch (_) {
+  } catch (err) {
+    if (isResourceLimitError(err)) throw err;
     return false;
   }
 }
@@ -4243,7 +4356,9 @@ async function detectFabricationFormat(file) {
           if (/<IPC-2581\b/i.test(head)) return 'ipc2581';
         }
       }
-    } catch (_) { /* ignore */ }
+    } catch (err) {
+      if (isResourceLimitError(err)) throw err;
+    }
     return null;
   }
   // Sniff unknown extensions
@@ -5429,7 +5544,8 @@ async function isNetlistFile(file) {
       return detectNetlistFormat(text) !== null;
     }
     return false;
-  } catch (_) {
+  } catch (err) {
+    if (isResourceLimitError(err)) throw err;
     return false;
   }
 }
@@ -10932,6 +11048,8 @@ async function parse3dPdfFile(buffer, fileName) {
   const streamRe = /stream\r?\n/g;
   let m;
   let foundPrc = false;
+  const budget = createDecompressionBudget(MAX_DECOMPRESSED_BYTES);
+  let decompressedStreams = 0;
   while ((m = streamRe.exec(latin)) !== null) {
     const start = m.index + m[0].length;
     const end = latin.indexOf('endstream', start);
@@ -10947,15 +11065,23 @@ async function parse3dPdfFile(buffer, fileName) {
     }
     // Try zlib/deflate decompression if header looks like zlib (0x78 ...)
     if (chunk.length > 16 && chunk[0] === 0x78) {
+      if (decompressedStreams >= MAX_PDF_DECOMPRESSED_STREAMS) {
+        throw createResourceLimitError(
+          `3D PDF (${fileName}) exceeds maximum decompressed stream count (${MAX_PDF_DECOMPRESSED_STREAMS}).`
+        );
+      }
+      decompressedStreams++;
       try {
-        const dec = await decompressStreamBytes(chunk, 'deflate');
+        const dec = await decompressStreamBytes(chunk, 'deflate', budget, `3D PDF (${fileName})`);
         if (dec.length >= 12 && dec[0] === 0x55 && dec[1] === 0x33 && dec[2] === 0x44 && dec[3] === 0x00) {
           return parseU3dBuffer(dec, fileName, '3D-PDF');
         }
         if (dec.length >= 4 && dec[0] === 0x50 && dec[1] === 0x52 && dec[2] === 0x43) {
           foundPrc = true;
         }
-      } catch (_) {}
+      } catch (err) {
+        if (isResourceLimitError(err)) throw err;
+      }
     }
   }
   if (foundPrc) {
