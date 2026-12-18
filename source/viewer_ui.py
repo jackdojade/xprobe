@@ -14112,6 +14112,8 @@ CROSSPROBE_JS = r"""
     }
   }
 
+  const AR_PAUSED_HIDDEN_STATUS = 'Status: Live AR paused (tab hidden) — click Start to resume';
+
   function stopLiveAr() {
     arState.running = false;
     arState.torchOn = false;
@@ -14292,8 +14294,12 @@ CROSSPROBE_JS = r"""
       return;
     }
 
-    if (!arState.mounted) {
+    if (!arState.mounted || document.visibilityState === 'hidden') {
+      const hidden = document.visibilityState === 'hidden';
       stopLiveAr();
+      if (hidden && arFooterStatus) {
+        arFooterStatus.textContent = AR_PAUSED_HIDDEN_STATUS;
+      }
       return;
     }
 
@@ -14310,7 +14316,9 @@ CROSSPROBE_JS = r"""
     if (arStatusBadge) arStatusBadge.textContent = 'Loading CV…';
     try {
       await arEnsureCv((msg) => {
-        if (arFooterStatus) arFooterStatus.textContent = `Status: ${msg}`;
+        if (arFooterStatus && arState.stream && document.visibilityState !== 'hidden') {
+          arFooterStatus.textContent = `Status: ${msg}`;
+        }
       });
     } catch (err) {
       stopLiveAr();
@@ -14319,8 +14327,12 @@ CROSSPROBE_JS = r"""
       return;
     }
 
-    if (!arState.mounted) {
-      stopLiveAr();
+    if (!arState.mounted || document.visibilityState === 'hidden' || !arState.stream) {
+      const hidden = document.visibilityState === 'hidden';
+      if (arState.stream || arState.running) stopLiveAr();
+      if (hidden && arFooterStatus) {
+        arFooterStatus.textContent = AR_PAUSED_HIDDEN_STATUS;
+      }
       return;
     }
 
@@ -14332,6 +14344,14 @@ CROSSPROBE_JS = r"""
       arVideo.muted = true;
       arVideo.srcObject = arState.stream;
       try { await arVideo.play(); } catch (_) {}
+    }
+    if (!arState.mounted || document.visibilityState === 'hidden' || !arState.stream) {
+      const hidden = document.visibilityState === 'hidden';
+      if (arState.stream || arState.running) stopLiveAr();
+      if (hidden && arFooterStatus) {
+        arFooterStatus.textContent = AR_PAUSED_HIDDEN_STATUS;
+      }
+      return;
     }
     arState.running = true;
     arState.fpsFrames = 0;
@@ -15790,6 +15810,14 @@ CROSSPROBE_JS = r"""
     }
   }
   window.addEventListener('pagehide', () => { stopLiveAr(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden' && (arState.running || arState.stream)) {
+      stopLiveAr();
+      if (arFooterStatus) {
+        arFooterStatus.textContent = AR_PAUSED_HIDDEN_STATUS;
+      }
+    }
+  });
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && arSetupModal?.classList.contains('open')) {
       e.preventDefault();
