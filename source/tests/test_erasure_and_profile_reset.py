@@ -9,8 +9,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-SOURCE_DIR = REPO_ROOT / "source"
+SOURCE_DIR = Path(__file__).resolve().parent.parent
+REPO_ROOT = SOURCE_DIR.parent
 if str(SOURCE_DIR) not in sys.path:
     sys.path.insert(0, str(SOURCE_DIR))
 

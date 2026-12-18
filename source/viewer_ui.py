@@ -14114,6 +14114,18 @@ CROSSPROBE_JS = r"""
 
   const AR_PAUSED_HIDDEN_STATUS = 'Status: Live AR paused (tab hidden) — click Start to resume';
 
+  function arAbortIfHiddenOrUnmounted() {
+    const hidden = document.visibilityState === 'hidden';
+    if (!arState.mounted || hidden || !arState.stream) {
+      if (arState.stream || arState.running) stopLiveAr();
+      if (hidden && arFooterStatus) {
+        arFooterStatus.textContent = AR_PAUSED_HIDDEN_STATUS;
+      }
+      return true;
+    }
+    return false;
+  }
+
   function stopLiveAr() {
     arState.running = false;
     arState.torchOn = false;
@@ -14294,14 +14306,7 @@ CROSSPROBE_JS = r"""
       return;
     }
 
-    if (!arState.mounted || document.visibilityState === 'hidden') {
-      const hidden = document.visibilityState === 'hidden';
-      stopLiveAr();
-      if (hidden && arFooterStatus) {
-        arFooterStatus.textContent = AR_PAUSED_HIDDEN_STATUS;
-      }
-      return;
-    }
+    if (arAbortIfHiddenOrUnmounted()) return;
 
     // Sync active camera deviceId (e.g. rear environment camera) so refreshCameraList does not overwrite it with cams[0] (front camera on Android).
     try {
@@ -14321,20 +14326,14 @@ CROSSPROBE_JS = r"""
         }
       });
     } catch (err) {
+      if (arAbortIfHiddenOrUnmounted()) return;
       stopLiveAr();
       if (arStatusBadge) arStatusBadge.textContent = 'Engine Error';
       if (arFooterStatus) arFooterStatus.textContent = `Status: ${err.message || 'OpenCV failed to load'}`;
       return;
     }
 
-    if (!arState.mounted || document.visibilityState === 'hidden' || !arState.stream) {
-      const hidden = document.visibilityState === 'hidden';
-      if (arState.stream || arState.running) stopLiveAr();
-      if (hidden && arFooterStatus) {
-        arFooterStatus.textContent = AR_PAUSED_HIDDEN_STATUS;
-      }
-      return;
-    }
+    if (arAbortIfHiddenOrUnmounted()) return;
 
     arEnsureBoardRefs();
     arUpdateCalibLabels();
@@ -14345,14 +14344,7 @@ CROSSPROBE_JS = r"""
       arVideo.srcObject = arState.stream;
       try { await arVideo.play(); } catch (_) {}
     }
-    if (!arState.mounted || document.visibilityState === 'hidden' || !arState.stream) {
-      const hidden = document.visibilityState === 'hidden';
-      if (arState.stream || arState.running) stopLiveAr();
-      if (hidden && arFooterStatus) {
-        arFooterStatus.textContent = AR_PAUSED_HIDDEN_STATUS;
-      }
-      return;
-    }
+    if (arAbortIfHiddenOrUnmounted()) return;
     arState.running = true;
     arState.fpsFrames = 0;
     arState.fpsLastTs = performance.now();
