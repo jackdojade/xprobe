@@ -4639,11 +4639,11 @@ CROSSPROBE_JS = r"""
   }
 
   function loadSavedViewports() {
-    try { return JSON.parse(localStorage.getItem(getViewportStorageKey()) || '{}'); }
+    try { return JSON.parse(sessionStorage.getItem(getViewportStorageKey()) || '{}'); }
     catch (_) { return {}; }
   }
   function saveViewportsMap(map) {
-    try { localStorage.setItem(getViewportStorageKey(), JSON.stringify(map)); } catch (_) {}
+    try { sessionStorage.setItem(getViewportStorageKey(), JSON.stringify(map)); } catch (_) {}
   }
   function refreshViewportsDropdown() {
     const vps = loadSavedViewports();
@@ -13001,6 +13001,10 @@ CROSSPROBE_JS = r"""
   const AR_LS_ARUCO_CFG = 'xprobe_ar_cfg_aruco_v1';
   const AR_LS_CHARUCO_CFG = 'xprobe_ar_cfg_charuco_v1';
   const AR_LS_ALIGN_PREFIX = 'xprobe_ar_align_v1_';
+  const AR_STORAGE_ENVELOPE_VERSION = 1;
+  const AR_CAM_TTL_MS = 30 * 24 * 60 * 60 * 1000;   // 30 days
+  const AR_CFG_TTL_MS = 90 * 24 * 60 * 60 * 1000;   // 90 days
+  const AR_CALIB_TTL_MS = 90 * 24 * 60 * 60 * 1000; // 90 days
 
   const arState = {
     mounted: false,
@@ -13052,18 +13056,125 @@ CROSSPROBE_JS = r"""
     cv: null,
   };
 
-  try { arState.selectedDeviceId = localStorage.getItem(AR_LS_CAM_KEY) || ''; } catch (_) {}
-
-  function arSafeJsonGet(key, fallback) {
+  function arTtlSet(key, value, ttlMs) {
     try {
-      const raw = localStorage.getItem(key);
-      return raw ? Object.assign({}, fallback, JSON.parse(raw)) : Object.assign({}, fallback);
+      const env = {
+        v: AR_STORAGE_ENVELOPE_VERSION,
+        value,
+        expiresAt: Date.now() + ttlMs,
+      };
+      localStorage.setItem(key, JSON.stringify(env));
+    } catch (_) {}
+  }
+
+  function arSetSavedCameraId(deviceId) {
+    try {
+      if (!deviceId || typeof deviceId !== 'string') {
+        localStorage.removeItem(AR_LS_CAM_KEY);
+      } else {
+        arTtlSet(AR_LS_CAM_KEY, deviceId, AR_CAM_TTL_MS);
+      }
+    } catch (_) {}
+  }
+
+  function arGetSavedCameraId() {
+    try {
+      const raw = localStorage.getItem(AR_LS_CAM_KEY);
+      if (raw === null) return '';
+      const trimmed = raw.trim();
+      if (!trimmed) {
+        localStorage.removeItem(AR_LS_CAM_KEY);
+        return '';
+      }
+      if (trimmed.startsWith('{') || trimmed.startsWith('[') || trimmed === 'null' || trimmed === 'true' || trimmed === 'false') {
+        let parsed;
+        try { parsed = JSON.parse(raw); } catch (_) {
+          localStorage.removeItem(AR_LS_CAM_KEY);
+          return '';
+        }
+        if (
+          parsed && typeof parsed === 'object' && !Array.isArray(parsed) &&
+          parsed.v === AR_STORAGE_ENVELOPE_VERSION &&
+          typeof parsed.expiresAt === 'number' && Number.isFinite(parsed.expiresAt) &&
+          parsed.expiresAt > Date.now() &&
+          typeof parsed.value === 'string' && parsed.value.trim().length > 0
+        ) {
+          return parsed.value;
+        }
+        localStorage.removeItem(AR_LS_CAM_KEY);
+        return '';
+      }
+      // Migrate legacy un-enveloped camera deviceId string to a bounded TTL envelope.
+      arTtlSet(AR_LS_CAM_KEY, raw, AR_CAM_TTL_MS);
+      return raw;
     } catch (_) {
-      return Object.assign({}, fallback);
+      return '';
     }
   }
-  function arSafeJsonSet(key, val) {
-    try { localStorage.setItem(key, JSON.stringify(val)); } catch (_) {}
+
+  function arTtlGetObject(key, ttlMs) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (raw === null) return null;
+      let parsed;
+      try { parsed = JSON.parse(raw); } catch (_) {
+        localStorage.removeItem(key);
+        return null;
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        localStorage.removeItem(key);
+        return null;
+      }
+      const hasEnvelopeFields =
+        Object.prototype.hasOwnProperty.call(parsed, 'v') ||
+        Object.prototype.hasOwnProperty.call(parsed, 'expiresAt');
+      if (hasEnvelopeFields) {
+        if (
+          parsed.v === AR_STORAGE_ENVELOPE_VERSION &&
+          typeof parsed.expiresAt === 'number' && Number.isFinite(parsed.expiresAt) &&
+          parsed.expiresAt > Date.now() &&
+          parsed.value && typeof parsed.value === 'object' && !Array.isArray(parsed.value)
+        ) {
+          return parsed.value;
+        }
+        localStorage.removeItem(key);
+        return null;
+      }
+      // Migrate valid legacy un-enveloped object record to a bounded TTL envelope.
+      if (Object.keys(parsed).length === 0) {
+        localStorage.removeItem(key);
+        return null;
+      }
+      arTtlSet(key, parsed, ttlMs);
+      return parsed;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function arPruneExpiredStorage() {
+    try {
+      arGetSavedCameraId();
+      arTtlGetObject(AR_LS_ARUCO_CFG, AR_CFG_TTL_MS);
+      arTtlGetObject(AR_LS_CHARUCO_CFG, AR_CFG_TTL_MS);
+      const calibKeys = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith(AR_LS_CALIB_PREFIX)) calibKeys.push(k);
+      }
+      calibKeys.forEach((k) => { arTtlGetObject(k, AR_CALIB_TTL_MS); });
+    } catch (_) {}
+  }
+
+  arPruneExpiredStorage();
+  arState.selectedDeviceId = arGetSavedCameraId();
+
+  function arSafeJsonGet(key, fallback, ttlMs = AR_CFG_TTL_MS) {
+    const val = arTtlGetObject(key, ttlMs);
+    return val ? Object.assign({}, fallback, val) : Object.assign({}, fallback);
+  }
+  function arSafeJsonSet(key, val, ttlMs = AR_CFG_TTL_MS) {
+    arTtlSet(key, val, ttlMs);
   }
 
   function arEnsureEngineScript() {
@@ -13113,10 +13224,10 @@ CROSSPROBE_JS = r"""
       return;
     }
     try {
-      const raw = localStorage.getItem(AR_LS_ALIGN_PREFIX + fp);
+      const raw = sessionStorage.getItem(AR_LS_ALIGN_PREFIX + fp);
       if (raw) {
         const parsed = JSON.parse(raw);
-        arState.alignData = { top: parsed.top || null, bottom: parsed.bottom || null };
+        arState.alignData = { top: parsed?.top || null, bottom: parsed?.bottom || null };
       } else {
         arState.alignData = { top: null, bottom: null };
       }
@@ -13128,24 +13239,19 @@ CROSSPROBE_JS = r"""
   function arSaveBoardAlignment() {
     const fp = arBoardFingerprint();
     if (!fp) return;
-    arSafeJsonSet(AR_LS_ALIGN_PREFIX + fp, arState.alignData);
+    try { sessionStorage.setItem(AR_LS_ALIGN_PREFIX + fp, JSON.stringify(arState.alignData)); } catch (_) {}
   }
 
   function arGetCalib(deviceId) {
     const key = AR_LS_CALIB_PREFIX + (deviceId || 'default');
-    try {
-      const raw = localStorage.getItem(key);
-      return raw ? JSON.parse(raw) : null;
-    } catch (_) {
-      return null;
-    }
+    return arTtlGetObject(key, AR_CALIB_TTL_MS);
   }
 
   function arSaveCalib(deviceId, calib) {
     const key = AR_LS_CALIB_PREFIX + (deviceId || 'default');
     try {
       if (!calib) localStorage.removeItem(key);
-      else localStorage.setItem(key, JSON.stringify(calib));
+      else arTtlSet(key, calib, AR_CALIB_TTL_MS);
     } catch (_) {}
     arUpdateCalibLabels();
   }
@@ -13768,7 +13874,7 @@ CROSSPROBE_JS = r"""
       const activeId = newStream?.getVideoTracks?.()[0]?.getSettings?.()?.deviceId;
       if (activeId) {
         arState.selectedDeviceId = activeId;
-        try { localStorage.setItem(AR_LS_CAM_KEY, activeId); } catch (_) {}
+        arSetSavedCameraId(activeId);
       }
     } catch (_) {}
     refreshCameraList();
@@ -14197,7 +14303,7 @@ CROSSPROBE_JS = r"""
       const activeId = activeTrack?.getSettings?.()?.deviceId;
       if (activeId) {
         arState.selectedDeviceId = activeId;
-        try { localStorage.setItem(AR_LS_CAM_KEY, activeId); } catch (_) {}
+        arSetSavedCameraId(activeId);
       }
     } catch (_) {}
 
@@ -15390,7 +15496,7 @@ CROSSPROBE_JS = r"""
       const activeId = arState.stream?.getVideoTracks?.()[0]?.getSettings?.()?.deviceId || '';
       if (activeId) {
         arState.selectedDeviceId = activeId;
-        try { localStorage.setItem(AR_LS_CAM_KEY, activeId); } catch (_) {}
+        arSetSavedCameraId(activeId);
       }
       arSetupCamSelect.innerHTML = '';
       if (!cams.length) {
@@ -15404,7 +15510,7 @@ CROSSPROBE_JS = r"""
         const rearCam = cams.find(c => c.deviceId && /back|rear|environment/i.test(c.label || ''));
         if (rearCam) {
           arState.selectedDeviceId = rearCam.deviceId;
-          try { localStorage.setItem(AR_LS_CAM_KEY, arState.selectedDeviceId); } catch (_) {}
+          arSetSavedCameraId(arState.selectedDeviceId);
         }
       }
       cams.forEach((cam, idx) => {
@@ -15560,7 +15666,7 @@ CROSSPROBE_JS = r"""
   if (arSetupCamSelect) {
     arSetupCamSelect.addEventListener('change', () => {
       arState.selectedDeviceId = arSetupCamSelect.value;
-      try { localStorage.setItem(AR_LS_CAM_KEY, arState.selectedDeviceId); } catch (_) {}
+      arSetSavedCameraId(arState.selectedDeviceId);
       arUpdateCalibLabels();
       if (arState.running) {
         stopLiveAr();
@@ -19140,7 +19246,7 @@ __CROSSPROBE_PANEL_HTML__
       <h3>1. Operator and Jurisdiction</h3>
       <p><strong>Viktar Hryhoryeu</strong> (an independent private individual in Poland, with no registered business entity) makes and operates <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> for non-commercial use. The laws of Poland and applicable European Union regulations govern these terms.</p>
       <h3>2. Local Processing, Storage, and Privacy</h3>
-      <p><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> processes all loaded files (schematics, PCB files, BOM files, netlists, and 3D models) only in the temporary memory (RAM) on your device. <strong>The app does not send or upload your files to any remote server.</strong> Live AR camera frames stay in local memory and are not recorded or transmitted. When necessary for speed, <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> can save processed data in isolated local storage (Origin Private File System, OPFS). The app keeps interface settings (theme, last design name, and camera calibration) in local storage. You can erase all local data at any time through <strong>Settings &rarr; Clear Local Data</strong>. When you open the web version over HTTPS, the hosting service or CDN can temporarily record standard connection data (for example, IP address and browser type) for security and delivery.</p>
+      <p><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> processes all loaded files (schematics, PCB files, BOM files, netlists, and 3D models) only in the temporary memory (RAM) on your device. <strong>The app does not send or upload your files to any remote server.</strong> Live AR camera frames stay in local memory and are not recorded or transmitted. When necessary for speed, <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> can save processed data in isolated local storage (Origin Private File System, OPFS), which is cleared on exit or when loading a new design. For returning-user convenience, the app stores only the following preferences in browser <code>localStorage</code> on your device: UI theme preference (retained until you change it or clear local data), Live AR camera selection (retained for up to 30 days), and Live AR ArUco/ChArUco target configurations and per-camera lens calibration (retained for up to 90 days); expired AR entries are removed automatically on startup or read. Temporary engineering session state (saved PCB viewports and Live AR board alignment) is stored only in tab-scoped browser <code>sessionStorage</code> and is discarded automatically when the tab closes. You can erase all local data at any time through <strong>Settings &rarr; Clear Local Data</strong>. When you open the web version over HTTPS, the hosting service or CDN can temporarily record standard connection data (for example, IP address and browser type) for security and delivery.</p>
       <h3>3. Cookies</h3>
       <p><strong><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> does not use cookies.</strong> The app does not store or read tracking, analytics, advertising, or session cookies.</p>
       <h3>4. Voluntary Support (buycoffee.to)</h3>
@@ -19979,7 +20085,6 @@ GEMINI_SHELL_JS = r"""
   if (modalInstallBtn) modalInstallBtn.addEventListener('click', triggerOneClickInstall);
 
   const THEME_KEY = 'sch_odb_viewer_theme_v1';
-  const FOLDER_KEY = 'sch_odb_viewer_folder_v1';
 
   const esc = (s) => String(s ?? '')
     .replace(/&/g, '&amp;')
@@ -21198,7 +21303,6 @@ GEMINI_SHELL_JS = r"""
         ? ` · Saved locally in browser storage (<code>${esc(dataset._derived.path)}/</code>)`
         : ' · Held in RAM for this session — never uploaded or written to disk';
       stagedFiles = { sch: null, odb: null, bom: null, netlist: null, schCcz: null, pcbCcz: null, model3d: null, model3dLib: null };
-      try { localStorage.setItem(FOLDER_KEY, dataset.design_id || 'DESIGN'); } catch (_) {}
       const modelNote = dataset.model3d ? `, 3D ${dataset.model3d.format} (${dataset.model3d.stats.triangles.toLocaleString()} tris)` : '';
       folderStatus.innerHTML =
         `<strong style="color:var(--gem-ink);">Processed &amp; loaded <code>${esc(dataset.design_id)}</code> (${scopeLbl})</strong> ` +
@@ -21326,6 +21430,7 @@ GEMINI_SHELL_JS = r"""
     directFilesInput.addEventListener('change', () => handleSelectedFiles(directFilesInput.files));
   }
 
+  const LEGACY_FOLDER_KEY = 'sch_odb_viewer_folder_v1';
   const ENGINEERING_LS_PREFIXES = ['hw_cp_viewports_', 'xprobe_ar_align_v1_'];
   const AR_SETTINGS_LS_KEYS = [
     'xprobe_ar_camera_id_v1',
@@ -21333,6 +21438,17 @@ GEMINI_SHELL_JS = r"""
     'xprobe_ar_cfg_charuco_v1',
   ];
   const AR_SETTINGS_LS_PREFIXES = ['xprobe_ar_calib_v1_'];
+
+  function clearStorageByPrefixes(storage, prefixes) {
+    try {
+      const toRemove = [];
+      for (let i = 0; i < storage.length; i++) {
+        const k = storage.key(i);
+        if (k && prefixes.some((p) => k.startsWith(p))) toRemove.push(k);
+      }
+      toRemove.forEach((k) => storage.removeItem(k));
+    } catch (_) {}
+  }
 
   function clearOpfsDerivedData() {
     try {
@@ -21351,15 +21467,10 @@ GEMINI_SHELL_JS = r"""
   }
 
   function clearEngineeringLocalStorage() {
-    try {
-      localStorage.removeItem(FOLDER_KEY);
-      const toRemove = [];
-      for (let i = 0; i < localStorage.length; i++) {
-        const k = localStorage.key(i);
-        if (k && ENGINEERING_LS_PREFIXES.some((p) => k.startsWith(p))) toRemove.push(k);
-      }
-      toRemove.forEach((k) => localStorage.removeItem(k));
-    } catch (_) {}
+    try { localStorage.removeItem(LEGACY_FOLDER_KEY); } catch (_) {}
+    try { sessionStorage.removeItem(LEGACY_FOLDER_KEY); } catch (_) {}
+    clearStorageByPrefixes(localStorage, ENGINEERING_LS_PREFIXES);
+    clearStorageByPrefixes(sessionStorage, ENGINEERING_LS_PREFIXES);
   }
 
   async function clearEngineeringFilesLocalData() {
@@ -21370,17 +21481,13 @@ GEMINI_SHELL_JS = r"""
   async function clearAllAppLocalData() {
     await clearOpfsDerivedData();
     try {
-      localStorage.removeItem(FOLDER_KEY);
+      localStorage.removeItem(LEGACY_FOLDER_KEY);
       localStorage.removeItem(THEME_KEY);
       AR_SETTINGS_LS_KEYS.forEach((k) => localStorage.removeItem(k));
-      const prefixes = ENGINEERING_LS_PREFIXES.concat(AR_SETTINGS_LS_PREFIXES);
-      const toRemove = [];
-      for (let i = 0; i < localStorage.length; i++) {
-        const k = localStorage.key(i);
-        if (k && prefixes.some((p) => k.startsWith(p))) toRemove.push(k);
-      }
-      toRemove.forEach((k) => localStorage.removeItem(k));
     } catch (_) {}
+    clearStorageByPrefixes(localStorage, ENGINEERING_LS_PREFIXES.concat(AR_SETTINGS_LS_PREFIXES));
+    try { sessionStorage.removeItem(LEGACY_FOLDER_KEY); } catch (_) {}
+    clearStorageByPrefixes(sessionStorage, ENGINEERING_LS_PREFIXES);
   }
 
   function cleanupEngineeringDataOnExit() {
@@ -21417,6 +21524,9 @@ GEMINI_SHELL_JS = r"""
       }, 1600);
     });
   }
+
+  // One-time legacy cleanup for removed FOLDER_KEY on every startup
+  try { localStorage.removeItem(LEGACY_FOLDER_KEY); } catch (_) {}
 
   // Auto-open Add new files on startup when no design files are loaded
   if (!window.__CROSSPROBE_DATA__) {
