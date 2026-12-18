@@ -30,6 +30,11 @@ xprobe_Web_v1.10.14.zip
 │   ├── pdf.min.mjs                 # Vendored Mozilla PDF.js v4.10.38 library
 │   └── pdf.worker.min.mjs          # Vendored Mozilla PDF.js v4.10.38 web worker
 ├── fonts/
+│   ├── roboto-400.woff2            # Vendored Roboto Regular font
+│   ├── roboto-600.woff2            # Vendored Roboto SemiBold font
+│   ├── roboto-mono-400.woff2       # Vendored Roboto Mono Regular font
+│   ├── roboto-mono-600.woff2       # Vendored Roboto Mono SemiBold font
+│   ├── roboto-mono-700.woff2       # Vendored Roboto Mono Bold font
 │   ├── space-grotesk-500.woff2     # Vendored Space Grotesk Medium font
 │   └── space-grotesk-700.woff2     # Vendored Space Grotesk Bold font
 ├── howto/
@@ -165,7 +170,7 @@ python3 -m http.server 8080 --directory /tmp/xprobe-web
 
 Open the deployed `https://` URL in Chrome or Edge DevTools and do these checks:
 
-1. **Console and Network:** Make sure that there are no 404 errors or MIME errors for `./vendor/pdf.min.mjs`, `./vendor/pdf.worker.min.mjs`, `./vendor/opencv.js`, or `./fonts/space-grotesk-500.woff2`.
+1. **Console and Network:** Make sure that there are no 404 errors or MIME errors for `./vendor/pdf.min.mjs`, `./vendor/pdf.worker.min.mjs`, `./vendor/opencv.js`, or the bundled fonts under `./fonts/` (`roboto-400.woff2`, `roboto-600.woff2`, `roboto-mono-400.woff2`, `roboto-mono-600.woff2`, `roboto-mono-700.woff2`, `space-grotesk-500.woff2`, `space-grotesk-700.woff2`).
 2. **Application → Service Workers:** Make sure that `sw.js` is activated and running.
 3. **Application → Manifest:** Make sure that `manifest.webmanifest` loads with no errors and shows the 192×192 and 512×512 icons.
 4. **Offline Check:** Set **Offline** in DevTools → Network and reload the page. The app must load from the Service Worker cache.
