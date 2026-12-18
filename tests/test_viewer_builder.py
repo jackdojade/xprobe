@@ -104,6 +104,58 @@ class ViewerBuilderFontAndReferrerTests(unittest.TestCase):
                 self.assertIn(f"'{rel_font}'", sw_js, f"Missing font in sw.js APP_SHELL_ASSETS: {rel_font}")
 
 
+class ViewerBuilderAndroidWebViewHardeningTests(unittest.TestCase):
+    @staticmethod
+    def _extract_pwa_header(header_name: str) -> str:
+        prefix = f"{header_name}:"
+        for line in viewer_builder._PWA_HEADERS_FILE.splitlines():
+            stripped = line.strip()
+            if stripped.startswith(prefix):
+                return stripped[len(prefix):].strip()
+        raise AssertionError(f"Header {header_name!r} not found in _PWA_HEADERS_FILE")
+
+    @staticmethod
+    def _viewer_builder_source() -> str:
+        return (SOURCE_DIR / "viewer_builder.py").read_text(encoding="utf-8")
+
+    def test_android_webview_disables_cookies_and_legacy_websql(self) -> None:
+        src = self._viewer_builder_source()
+        self.assertIn("import android.webkit.CookieManager;", src)
+        self.assertNotIn("settings.setDatabaseEnabled(true);", src)
+        self.assertIn("settings.setDomStorageEnabled(true);", src)
+
+        load_idx = src.index("webView.loadUrl(START_URL);")
+        for snippet in (
+            "CookieManager.getInstance()",
+            "setAcceptCookie(false)",
+            "setAcceptThirdPartyCookies(webView, false)",
+            "removeAllCookies(null)",
+        ):
+            idx = src.index(snippet)
+            self.assertLess(idx, load_idx, f"{snippet} must run before webView.loadUrl(START_URL)")
+
+    def test_android_local_asset_headers_match_pwa_policy(self) -> None:
+        src = self._viewer_builder_source()
+
+        pwa_permissions = self._extract_pwa_header("Permissions-Policy")
+        perm_match = re.search(r'headers\.put\("Permissions-Policy",\s*"([^"]+)"\);', src)
+        self.assertIsNotNone(perm_match, "Permissions-Policy header not found in serveLocalAsset")
+        self.assertEqual(perm_match.group(1), pwa_permissions)
+
+        pwa_csp = self._extract_pwa_header("Content-Security-Policy")
+        csp_match = re.search(r'headers\.put\("Content-Security-Policy",\s*"([^"]+)"\);', src)
+        self.assertIsNotNone(csp_match, "Content-Security-Policy header not found in serveLocalAsset")
+        android_csp = csp_match.group(1)
+        self.assertIn("media-src 'self' blob:", android_csp)
+
+        expected_android_csp = "; ".join(
+            part.strip()
+            for part in pwa_csp.split(";")
+            if part.strip() and part.strip() != "upgrade-insecure-requests"
+        )
+        self.assertEqual(android_csp, expected_android_csp)
+
+
 class OfflineLicenseBundlingTests(unittest.TestCase):
     APACHE_MARKER = "Apache License"
     APACHE_GRANT_MARKER = "2. Grant of Copyright License."
