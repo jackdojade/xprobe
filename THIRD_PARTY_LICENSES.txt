@@ -1,0 +1,241 @@
+xprobe Third-Party Software & Font Licenses
+==========================================
+
+This file contains the license notices and full license texts required for
+third-party software components and fonts redistributed with xprobe.
+
+For the xprobe project license (Apache License, Version 2.0), see the
+accompanying LICENSE file.
+
+
+================================================================================
+1. Space Grotesk Font — SIL Open Font License, Version 1.1 (OFL-1.1)
+================================================================================
+
+Files:
+  - fonts/space-grotesk-500.woff2 (source/vendor/fonts/space-grotesk-500.woff2)
+  - fonts/space-grotesk-700.woff2 (source/vendor/fonts/space-grotesk-700.woff2)
+
+Copyright 2018 The Space Grotesk Project Authors (https://github.com/floriankarsten/space-grotesk)
+Copyright Florian Karsten (Florian Karsten Typefaces)
+With Reserved Font Name "Space Grotesk".
+
+This Font Software is licensed under the SIL Open Font License, Version 1.1.
+This license is copied below, and is also available with a FAQ at:
+https://openfontlicense.org
+
+
+-----------------------------------------------------------
+SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
+-----------------------------------------------------------
+
+PREAMBLE
+The goals of the Open Font License (OFL) are to stimulate worldwide
+development of collaborative font projects, to support the font creation
+efforts of academic and linguistic communities, and to provide a free and
+open framework in which fonts may be shared and improved in partnership
+with others.
+
+The OFL allows the licensed fonts to be used, studied, modified and
+redistributed freely as long as they are not sold by themselves. The
+fonts, including any derivative works, can be bundled, embedded,
+redistributed and/or sold with any software provided that any reserved
+names are not used by derivative works. The fonts and derivatives,
+however, cannot be released under any other type of license. The
+requirement for fonts to remain under this license does not apply
+to any document created using the fonts or their derivatives.
+
+DEFINITIONS
+"Font Software" refers to the set of files released by the Copyright
+Holder(s) under this license and clearly marked as such. This may
+include source files, build scripts and documentation.
+
+"Reserved Font Name" refers to any names specified as such after the
+copyright statement(s).
+
+"Original Version" refers to the collection of Font Software components as
+distributed by the Copyright Holder(s).
+
+"Modified Version" refers to any derivative made by adding to, deleting,
+or substituting -- in part or in whole -- any of the components of the
+Original Version, by changing formats or by porting the Font Software to a
+new environment.
+
+"Author" refers to any designer, engineer, programmer, technical
+writer or other person who contributed to the Font Software.
+
+PERMISSION & CONDITIONS
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of the Font Software, to use, study, copy, merge, publish,
+distribute, sublicense, and/or sell copies of the Font Software, and to
+permit persons to whom the Font Software is furnished to do so, subject
+to the following conditions:
+
+1) Neither the Font Software nor any of its individual components,
+in Original or Modified Versions, may be sold by themselves.
+
+2) Original or Modified Versions of the Font Software may be bundled,
+embedded, redistributed and/or sold with any software, provided that
+each copy contains the above copyright notice and this license. These
+can be included either as stand-alone text files, human-readable headers
+or in the appropriate machine-readable metadata fields within text or
+binary files as long as those fields can be easily viewed by the user.
+
+3) No Modified Version of the Font Software may use the Reserved Font
+Name(s) unless explicit written permission is granted by the Copyright
+Holder. This restriction does not apply to a primary user (of the
+document) creating web font subsets.
+
+4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font
+Software shall not be used to endorse or promote products derived from
+the Font Software without explicit written permission.
+
+5) The Font Software, modified or unmodified, in part or in whole,
+must be distributed entirely under this license, and must not be
+distributed under any other license. The requirement for fonts to remain
+under this license does not apply to any document created using the
+Font Software.
+
+TERMINATION
+This license becomes null and void if any of the above conditions are
+not met.
+
+DISCLAIMER
+THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
+OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
+COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
+DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
+OTHER DEALINGS IN THE FONT SOFTWARE.
+
+
+================================================================================
+2. Mozilla PDF.js (v4.10.38) — Apache License, Version 2.0
+================================================================================
+
+Files:
+  - vendor/pdf.min.mjs (source/vendor/pdf.min.mjs)
+  - vendor/pdf.worker.min.mjs (source/vendor/pdf.worker.min.mjs)
+
+Copyright Mozilla Foundation.
+Licensed under the Apache License, Version 2.0.
+The full text of the Apache License, Version 2.0 is provided in the
+accompanying LICENSE file.
+
+
+================================================================================
+3. OpenCV.js (v4.10.0) — Apache License, Version 2.0
+================================================================================
+
+Files:
+  - vendor/opencv.js (source/vendor/opencv.js)
+
+Copyright OpenCV team, Intel Corporation, and contributors (https://opencv.org).
+Licensed under the Apache License, Version 2.0.
+The full text of the Apache License, Version 2.0 is provided in the
+accompanying LICENSE file.
+
+
+================================================================================
+4. Emscripten Runtime (bundled in OpenCV.js) — MIT / NCSA License
+================================================================================
+
+OpenCV.js is compiled with the Emscripten runtime, which is dual-licensed
+under the MIT License and the University of Illinois/NCSA Open Source License.
+
+Copyright (c) 2010-2014 Emscripten authors, see AUTHORS file.
+
+MIT License:
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+University of Illinois/NCSA Open Source License:
+
+Copyright (c) 2010-2014 Emscripten authors. All rights reserved.
+
+Developed by: Emscripten authors (https://emscripten.org)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal with
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+of the Software, and to permit persons to whom the Software is furnished to do
+so, subject to the following conditions:
+
+* Redistributions of source code must retain the above copyright notice, this
+  list of conditions and the following disclaimers.
+* Redistributions in binary form must reproduce the above copyright notice,
+  this list of conditions and the following disclaimers in the documentation
+  and/or other materials provided with the distribution.
+* Neither the names of the Emscripten authors, nor the names of its
+  contributors may be used to endorse or promote products derived from this
+  Software without specific prior written permission.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+CONTRIBUTORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+================================================================================
+5. Roboto and Roboto Mono Fonts — Apache License, Version 2.0
+================================================================================
+
+Files:
+  - fonts/roboto-400.woff2 (source/vendor/fonts/roboto-400.woff2)
+  - fonts/roboto-600.woff2 (source/vendor/fonts/roboto-600.woff2)
+  - fonts/roboto-mono-400.woff2 (source/vendor/fonts/roboto-mono-400.woff2)
+  - fonts/roboto-mono-600.woff2 (source/vendor/fonts/roboto-mono-600.woff2)
+  - fonts/roboto-mono-700.woff2 (source/vendor/fonts/roboto-mono-700.woff2)
+
+Copyright Google LLC.
+Licensed under the Apache License, Version 2.0.
+The full text of the Apache License, Version 2.0 is provided in the
+accompanying LICENSE file.
+
+
+================================================================================
+6. Google Material Icons and Material Symbols — Apache License, Version 2.0
+================================================================================
+
+Included as inline SVG paths in source/viewer_ui.py, index.html, and app.js.
+
+Copyright Google LLC.
+Licensed under the Apache License, Version 2.0.
+The full text of the Apache License, Version 2.0 is provided in the
+accompanying LICENSE file.
+
+
+================================================================================
+7. buycoffee.to Button Graphics — Trademark Notice
+================================================================================
+
+Files:
+  - icons/buycoffee-primary--en.png (source/vendor/icons/buycoffee-primary--en.png)
+  - icons/buycoffee-white--en.png (source/vendor/icons/buycoffee-white--en.png)
+
+Trademarks and brand assets of buycoffee.to (Coffee Cup Sp. z o.o., Poland).
+Used only to link to the author's support page and excluded from the Apache
+License, Version 2.0 grant (Section 6).

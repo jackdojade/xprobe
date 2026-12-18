@@ -41,6 +41,8 @@ SOURCE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SOURCE_DIR.parent
 VENDOR_DIR = SOURCE_DIR / "vendor"
 MACOS_TEMPLATE_DIR = SOURCE_DIR / "macos_template"
+LICENSE_PATH = REPO_ROOT / "LICENSE"
+THIRD_PARTY_LICENSES_PATH = REPO_ROOT / "THIRD_PARTY_LICENSES.txt"
 
 if str(SOURCE_DIR) not in sys.path:
     sys.path.insert(0, str(SOURCE_DIR))
@@ -200,6 +202,8 @@ const APP_SHELL_ASSETS = [
   './howto/mode-pcb.webp',
   './howto/mode-3d.webp',
   './howto/mode-ar.webp',
+  './LICENSE',
+  './THIRD_PARTY_LICENSES.txt',
 ];
 
 async function toNonRedirectedResponse(resp) {
@@ -300,8 +304,8 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Cache-first for allowlisted static vendor assets, icons, and self-hosted fonts
-  const isStaticAsset = /\.(?:js|mjs|css|svg|png|jpe?g|ico|webmanifest|woff2)$/i.test(url.pathname);
+  // Cache-first for allowlisted static vendor assets, icons, self-hosted fonts, and license texts
+  const isStaticAsset = /\\.(?:js|mjs|css|svg|png|jpe?g|webp|ico|webmanifest|woff2|txt)$/i.test(url.pathname) || /(?:^|\\/)LICENSE$/i.test(url.pathname);
   if (!isStaticAsset) return;
   event.respondWith(
     caches.open(CACHE_NAME).then(async (cache) => {
@@ -725,6 +729,12 @@ def render_standalone_viewer_html(
             f"<script>\n{CROSSPROBE_JS.strip()}\n</script>\n"
             f"<script>\n{GEMINI_SHELL_JS.strip()}\n</script>"
         )
+    if not LICENSE_PATH.is_file():
+        raise FileNotFoundError(f"Missing required license file: {LICENSE_PATH}")
+    if not THIRD_PARTY_LICENSES_PATH.is_file():
+        raise FileNotFoundError(f"Missing required third-party license file: {THIRD_PARTY_LICENSES_PATH}")
+    apache_license_text = LICENSE_PATH.read_text(encoding="utf-8").rstrip()
+    third_party_licenses_text = THIRD_PARTY_LICENSES_PATH.read_text(encoding="utf-8").rstrip()
     rendered = (
         STANDALONE_VIEWER_TEMPLATE
         .replace("__HTML_HEADER_COMMENT__", _html_header_comment(version))
@@ -734,6 +744,8 @@ def render_standalone_viewer_html(
         .replace("__CROSSPROBE_CSS__", CROSSPROBE_CSS.strip())
         .replace("__CROSSPROBE_PANEL_HTML__", active_panel.strip())
         .replace("__VIEWER_SCRIPTS__", viewer_scripts)
+        .replace("__OFFLINE_APACHE_LICENSE_TEXT__", html_escape(apache_license_text, quote=False))
+        .replace("__OFFLINE_THIRD_PARTY_LICENSES_TEXT__", html_escape(third_party_licenses_text, quote=False))
     )
     return _minify_html(rendered) if (pwa and dataset is None) else rendered
 
@@ -1665,6 +1677,7 @@ public class MainActivity extends Activity {{
         if (p.endsWith(".png")) return "image/png";
         if (p.endsWith(".webp")) return "image/webp";
         if (p.endsWith(".ico")) return "image/x-icon";
+        if (p.endsWith(".txt") || p.equals("license") || p.endsWith("/license")) return "text/plain";
         return "application/octet-stream";
     }}
 
@@ -1918,6 +1931,8 @@ def write_standalone_pwa(
         (VENDOR_DIR / "howto" / "mode-pcb.webp", howto_out / "mode-pcb.webp"),
         (VENDOR_DIR / "howto" / "mode-3d.webp", howto_out / "mode-3d.webp"),
         (VENDOR_DIR / "howto" / "mode-ar.webp", howto_out / "mode-ar.webp"),
+        (LICENSE_PATH, pwa_dir / "LICENSE"),
+        (THIRD_PARTY_LICENSES_PATH, pwa_dir / "THIRD_PARTY_LICENSES.txt"),
     ]
     for src, dst in required_assets:
         if not src.is_file():
@@ -1948,6 +1963,8 @@ def write_standalone_pwa(
         + app_js_template.encode("utf-8")
         + (pwa_dir / "processor.js").read_bytes()
         + (vendor_out / "ar_engine.js").read_bytes()
+        + (pwa_dir / "LICENSE").read_bytes()
+        + (pwa_dir / "THIRD_PARTY_LICENSES.txt").read_bytes()
         + _PWA_MANIFEST_JSON.encode("utf-8")
         + _PWA_SERVICE_WORKER_BODY.encode("utf-8")
     ).hexdigest()[:10]
