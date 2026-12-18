@@ -132,6 +132,8 @@ class OfflineLicenseBundlingTests(unittest.TestCase):
                 self.assertIn('id="gem-offline-license-viewer"', html)
                 self.assertIn('id="gem-license-apache"', html)
                 self.assertIn('id="gem-license-third-party"', html)
+                self.assertNotRegex(html, r'<details[^>]*id="gem-license-apache"[^>]*\bopen\b')
+                self.assertNotRegex(html, r'<details[^>]*id="gem-license-third-party"[^>]*\bopen\b')
                 self.assertIn(self.APACHE_GRANT_MARKER, html)
                 self.assertIn(self.OFL_HEADER_MARKER, html)
                 self.assertIn(self.OFL_DISCLAIMER_MARKER, html)

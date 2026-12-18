@@ -16864,6 +16864,9 @@ __PWA_HEAD_TAGS__
     .gem-license-details[open] > summary::after {
       content: "Hide";
     }
+    .gem-license-details:not([open]) > .gem-license-pre {
+      display: none;
+    }
     .gem-license-pre {
       margin: 0;
       padding: 10px 12px;
@@ -20776,7 +20779,10 @@ GEMINI_SHELL_JS = r"""
   const termsModal = document.getElementById('gem-terms-modal');
   const termsX = document.getElementById('gem-terms-x');
   function openTerms() {
-    if (termsModal) termsModal.classList.add('open');
+    if (termsModal) {
+      termsModal.querySelectorAll('.gem-license-details[open]').forEach((el) => el.removeAttribute('open'));
+      termsModal.classList.add('open');
+    }
   }
   function closeTerms() {
     if (termsModal) termsModal.classList.remove('open');
