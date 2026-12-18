@@ -16008,6 +16008,9 @@ CROSSPROBE_JS = r"""
     onArMountedChange: (mounted) => {
       onArMountedChange(mounted);
     },
+    stopLiveAr: () => {
+      stopLiveAr();
+    },
     unprojectArScreenToBoard: (clientX, clientY) => unprojectArScreenToBoard(clientX, clientY),
     fitAll: () => {
       const caps = getDataCapabilities(CP_DATA);
@@ -16063,6 +16066,8 @@ CROSSPROBE_JS = r"""
       revokeActiveObjectUrls();
       CP_DATA = null;
       arState.alignData = { top: null, bottom: null };
+      arState.refTopImgData = null;
+      arState.refBotImgData = null;
       arState.refBoardKey = '';
       upload3dModel(null);
       compByRef = Object.create(null);
@@ -17882,6 +17887,19 @@ __PWA_HEAD_TAGS__
       flex: 0.85;
       min-width: 0;
     }
+    .gem-clear-status {
+      margin-top: 10px;
+      font-size: 11.5px;
+      line-height: 1.45;
+      color: var(--gem-muted);
+    }
+    .gem-clear-status code {
+      font-family: 'Roboto Mono', monospace;
+      font-size: 11px;
+      padding: 1px 4px;
+      border-radius: 4px;
+      background: var(--gem-surface-2, rgba(127, 127, 127, 0.12));
+    }
     .gem-field-lbl {
       display: block;
       font-size: 12px;
@@ -19174,8 +19192,11 @@ __CROSSPROBE_PANEL_HTML__
 
         <div class="gem-clear-group">
           <span class="gem-field-lbl" title="xprobe processes files locally in browser memory and does not upload them.">Local memory &middot; No upload</span>
-          <button type="button" class="gem-btn gem-clear-btn" id="gem-clear-data-btn" title="Clear loaded files, session data, and local browser cache">Clear Local Data</button>
+          <button type="button" class="gem-btn gem-clear-btn" id="gem-clear-data-btn" title="Clear loaded files, session data, active AR camera stream, and local browser storage and caches">Clear Local Data</button>
         </div>
+      </div>
+      <div class="gem-clear-status" id="gem-clear-data-status" role="status" aria-live="polite">
+        Clears browser storage, caches, Service Workers, and active Live AR camera streams. Desktop builds also keep a Chromium profile folder outside the web sandbox (Windows: <code>%LOCALAPPDATA%\xprobe\profile</code> via <strong>xprobe (Reset Profile)</strong>; Linux: <code>~/.local/share/xprobe/profile</code> via <code>launch.sh --reset-profile</code>).
       </div>
     </div>
   </div>
@@ -19301,7 +19322,7 @@ __CROSSPROBE_PANEL_HTML__
       <h3>1. Operator and Jurisdiction</h3>
       <p><strong>Viktar Hryhoryeu</strong> (an independent private individual in Poland, with no registered business entity) develops and operates <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> on a non-commercial basis. This non-commercial operation applies only to the author&apos;s hosting and maintenance of the project and does not restrict your rights to use, modify, or redistribute the software&mdash;including for commercial purposes&mdash;under the Apache License, Version 2.0 (see Section 6). The laws of Poland and applicable European Union regulations govern these terms.</p>
       <h3>2. Local Processing, Storage, and Privacy</h3>
-      <p><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> processes all loaded files (schematics, PCB files, BOM files, netlists, and 3D models) only in the temporary memory (RAM) on your device. <strong>The app does not send or upload your files to any remote server.</strong> Live AR camera frames stay in local memory and are not recorded or transmitted. When necessary for speed, <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> can save processed data in isolated local storage (Origin Private File System, OPFS), which is cleared on exit or when loading a new design. For returning-user convenience, the app stores only the following preferences in browser <code>localStorage</code> on your device: UI theme preference (retained until you change it or clear local data), Live AR camera selection (retained for up to 30 days), and Live AR ArUco/ChArUco target configurations and per-camera lens calibration (retained for up to 90 days); expired AR entries are removed automatically on startup or read. Temporary engineering session state (saved PCB viewports and Live AR board alignment) is stored only in tab-scoped browser <code>sessionStorage</code> and is discarded automatically when the tab closes. You can erase all local data at any time through <strong>Settings &rarr; Clear Local Data</strong>. When you open the web version over HTTPS, the hosting service or CDN can temporarily record standard connection data (for example, IP address and browser type) for security and delivery.</p>
+      <p><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> processes all loaded files (schematics, PCB files, BOM files, netlists, and 3D models) only in the temporary memory (RAM) on your device. <strong>The app does not send or upload your files to any remote server.</strong> Live AR camera frames stay in local memory and are not recorded or transmitted. When necessary for speed, <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> can save processed data in isolated local storage (Origin Private File System, OPFS), which is cleared on exit or when loading a new design. For returning-user convenience, the app stores only the following preferences in browser <code>localStorage</code> on your device: UI theme preference (retained until you change it or clear local data), Live AR camera selection (retained for up to 30 days), and Live AR ArUco/ChArUco target configurations and per-camera lens calibration (retained for up to 90 days); expired AR entries are removed automatically on startup or read. Temporary engineering session state (saved PCB viewports and Live AR board alignment) is stored only in tab-scoped browser <code>sessionStorage</code> and is discarded automatically when the tab closes. You can erase all local browser data at any time through <strong>Settings &rarr; Clear Local Data</strong>, which stops active Live AR camera streams, clears loaded design data and AR reference rasters from memory, deletes OPFS (<code>derived/</code>), clears <code>localStorage</code> and <code>sessionStorage</code>, deletes all Cache Storage entries, and unregisters active Service Workers. On Windows and Linux desktop installations, the standalone launcher also keeps a local Chromium profile folder outside the web sandbox (<code>%LOCALAPPDATA%\xprobe\profile</code> on Windows and <code>~/.local/share/xprobe/profile</code> on Linux) that is preserved across normal reinstalls; you can remove it cleanly with the Windows <strong>xprobe (Reset Profile)</strong> shortcut or <code>--reset-profile</code> installer flag, or by running <code>~/.local/share/xprobe/launch.sh --reset-profile</code> on Linux. When you open the web version over HTTPS, the hosting service or CDN can temporarily record standard connection data (for example, IP address and browser type) for security and delivery.</p>
       <h3>3. Cookies</h3>
       <p><strong><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> does not use cookies.</strong> The app does not store or read tracking, analytics, advertising, or session cookies.</p>
       <h3>4. Voluntary Support (buycoffee.to)</h3>
@@ -19723,6 +19744,7 @@ GEMINI_SHELL_JS = r"""
   const directFilesInput = document.getElementById('gem-files-input');
   const folderStatus = document.getElementById('gem-folder-status');
   const clearDataBtn = document.getElementById('gem-clear-data-btn');
+  const clearDataStatus = document.getElementById('gem-clear-data-status');
   const installBtn = document.getElementById('gem-install-btn');
   const installCard = document.getElementById('gem-install-card');
   const modalInstallBtn = document.getElementById('gem-modal-install-btn');
@@ -21545,15 +21567,17 @@ GEMINI_SHELL_JS = r"""
   }
 
   async function clearAllAppLocalData() {
-    await clearOpfsDerivedData();
+    try { await clearOpfsDerivedData(); } catch (_) {}
     try {
       localStorage.removeItem(LEGACY_FOLDER_KEY);
       localStorage.removeItem(THEME_KEY);
       AR_SETTINGS_LS_KEYS.forEach((k) => localStorage.removeItem(k));
     } catch (_) {}
     clearStorageByPrefixes(localStorage, ENGINEERING_LS_PREFIXES.concat(AR_SETTINGS_LS_PREFIXES));
+    try { localStorage.clear(); } catch (_) {}
     try { sessionStorage.removeItem(LEGACY_FOLDER_KEY); } catch (_) {}
     clearStorageByPrefixes(sessionStorage, ENGINEERING_LS_PREFIXES);
+    try { sessionStorage.clear(); } catch (_) {}
   }
 
   function cleanupEngineeringDataOnExit() {
@@ -21565,13 +21589,26 @@ GEMINI_SHELL_JS = r"""
 
   if (clearDataBtn) {
     clearDataBtn.addEventListener('click', async () => {
+      try { window.__CP_API__?.stopLiveAr?.(); } catch (_) {}
       await clearAllAppLocalData();
+      try {
+        if ('caches' in window && window.caches && typeof window.caches.keys === 'function') {
+          const keys = await window.caches.keys();
+          await Promise.all(keys.map((k) => window.caches.delete(k).catch(() => false)));
+        }
+      } catch (_) {}
+      try {
+        if (navigator.serviceWorker && typeof navigator.serviceWorker.getRegistrations === 'function') {
+          const regs = await navigator.serviceWorker.getRegistrations();
+          await Promise.all(regs.map((r) => r.unregister().catch(() => false)));
+        }
+      } catch (_) {}
       applyTheme('auto', { skipPersist: true });
-      window.__CP_API__?.clearArSettingsState?.();
+      try { window.__CP_API__?.clearArSettingsState?.(); } catch (_) {}
       stagedFiles = { sch: null, odb: null, bom: null, netlist: null, schCcz: null, pcbCcz: null, model3d: null, model3dLib: null };
       setDropzoneReady(false);
       if (directFilesInput) directFilesInput.value = '';
-      window.__CP_API__?.clearDataset?.();
+      try { window.__CP_API__?.clearDataset?.(); } catch (_) {}
       syncViewModeAvailability(null);
       searchInput.value = '';
       renderSearchResults();
@@ -21581,8 +21618,10 @@ GEMINI_SHELL_JS = r"""
         folderStatus.removeAttribute('tabindex');
         folderStatus.removeAttribute('title');
       }
-      folderStatus.innerHTML =
-        'Cleared staged files, session design data, saved viewports, theme, camera calibration, AR settings, and any cached browser storage (<code>derived/</code>).';
+      const clearedSummaryHtml =
+        'Cleared staged files, session design data, AR reference rasters, active Live AR camera streams, <code>localStorage</code>, <code>sessionStorage</code>, OPFS (<code>derived/</code>), Cache Storage, and registered Service Workers. On Windows and Linux desktop builds, reset the local Chromium profile outside the web sandbox via <strong>xprobe (Reset Profile)</strong> (<code>%LOCALAPPDATA%\\xprobe\\profile</code>) or <code>~/.local/share/xprobe/launch.sh --reset-profile</code> (<code>~/.local/share/xprobe/profile</code>).';
+      if (folderStatus) folderStatus.innerHTML = clearedSummaryHtml;
+      if (clearDataStatus) clearDataStatus.innerHTML = clearedSummaryHtml;
       clearDataBtn.textContent = 'Local Data Cleared';
       clearTimeout(clearDataBtn._resetTimer);
       clearDataBtn._resetTimer = setTimeout(() => {

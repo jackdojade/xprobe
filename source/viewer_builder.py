@@ -880,13 +880,25 @@ def _write_windows_all_in_one_installer(
 Option Explicit
 
 Dim fso, shell, localAppData, installDir, profileDir
-Dim iconPath, indexPath, pdfFilemodePath, indexUrl, browserExe, launchArgs
-Dim desktopDir, startMenuDir, answer
+Dim iconPath, indexPath, pdfFilemodePath, resetScriptPath, indexUrl, browserExe, launchArgs
+Dim desktopDir, startMenuDir, answer, resetProfileRequested, argIdx, argVal
 
 Set fso = CreateObject("Scripting.FileSystemObject")
 Set shell = CreateObject("WScript.Shell")
 
+resetProfileRequested = False
+For argIdx = 0 To WScript.Arguments.Count - 1
+    argVal = LCase(Trim(WScript.Arguments(argIdx)))
+    If argVal = "--reset-profile" Or argVal = "/reset-profile" Then
+        resetProfileRequested = True
+    End If
+Next
+
 localAppData = shell.ExpandEnvironmentStrings("%LOCALAPPDATA%")
+If localAppData = "" Or localAppData = "%LOCALAPPDATA%" Then
+    MsgBox "Could not resolve %LOCALAPPDATA%.", vbCritical, "xprobe Installer"
+    WScript.Quit 1
+End If
 installDir = fso.BuildPath(localAppData, "xprobe")
 profileDir = fso.BuildPath(installDir, "profile")
 
@@ -894,10 +906,15 @@ If Not fso.FolderExists(installDir) Then
     fso.CreateFolder installDir
 End If
 
-' Clean previous app assets while preserving user profile folder
+' Clean previous app assets while preserving user profile folder by default
 SafeDeleteSubfolder fso.BuildPath(installDir, "vendor")
 SafeDeleteSubfolder fso.BuildPath(installDir, "icons")
 SafeDeleteSubfolder fso.BuildPath(installDir, "howto")
+
+' Only delete the dedicated xprobe\\profile folder when explicitly requested
+If resetProfileRequested Then
+    SafeResetProfileFolder installDir, profileDir
+End If
 
 ' Extract embedded all-in-one ZIP payload into %LOCALAPPDATA%\\xprobe\\
 If Not ExtractEmbeddedPayload(installDir) Then
@@ -932,12 +949,20 @@ Else
     launchArgs = ""
 End If
 
+' Write explicit profile-reset helper script into %LOCALAPPDATA%\\xprobe\\reset_profile.vbs
+resetScriptPath = fso.BuildPath(installDir, "reset_profile.vbs")
+WriteResetProfileHelper resetScriptPath
+
 ' Create Desktop and Start Menu shortcuts
 desktopDir = shell.SpecialFolders("Desktop")
 CreateAppShortcut fso.BuildPath(desktopDir, "xprobe.lnk"), browserExe, launchArgs, installDir, iconPath
 
 startMenuDir = shell.SpecialFolders("Programs")
 CreateAppShortcut fso.BuildPath(startMenuDir, "xprobe.lnk"), browserExe, launchArgs, installDir, iconPath
+CreateAppShortcut fso.BuildPath(startMenuDir, "xprobe (Reset Profile).lnk"), _
+                  shell.ExpandEnvironmentStrings("%SystemRoot%\\System32\\wscript.exe"), _
+                  "//nologo " & Chr(34) & resetScriptPath & Chr(34), _
+                  installDir, iconPath
 
 answer = MsgBox("xprobe v{version} has been installed to:" & vbCrLf & _
                 installDir & vbCrLf & vbCrLf & _
@@ -960,6 +985,61 @@ Sub SafeDeleteSubfolder(folderPath)
         fso.DeleteFolder folderPath, True
     End If
     On Error GoTo 0
+End Sub
+
+Sub SafeResetProfileFolder(expectedInstallDir, targetProfileDir)
+    If expectedInstallDir = "" Or targetProfileDir = "" Then Exit Sub
+    If LCase(fso.GetParentFolderName(targetProfileDir)) <> LCase(expectedInstallDir) Then Exit Sub
+    If LCase(fso.GetFileName(targetProfileDir)) <> "profile" Then Exit Sub
+    SafeDeleteSubfolder targetProfileDir
+End Sub
+
+Sub WriteResetProfileHelper(helperPath)
+    Dim ts
+    Set ts = fso.CreateTextFile(helperPath, True)
+    ts.WriteLine "Option Explicit"
+    ts.WriteLine "Dim fso, shell, localAppData, installDir, profileDir, indexPath, indexUrl, browserExe, launchArgs"
+    ts.WriteLine "Set fso = CreateObject(\"\"Scripting.FileSystemObject\"\")"
+    ts.WriteLine "Set shell = CreateObject(\"\"WScript.Shell\"\")"
+    ts.WriteLine "localAppData = shell.ExpandEnvironmentStrings(\"\"%LOCALAPPDATA%\"\")"
+    ts.WriteLine "If localAppData = \"\"\"\" Or localAppData = \"\"%LOCALAPPDATA%\"\" Then WScript.Quit 1"
+    ts.WriteLine "installDir = fso.BuildPath(localAppData, \"\"xprobe\"\")"
+    ts.WriteLine "profileDir = fso.BuildPath(installDir, \"\"profile\"\")"
+    ts.WriteLine "If LCase(fso.GetParentFolderName(profileDir)) = LCase(installDir) And LCase(fso.GetFileName(profileDir)) = \"\"profile\"\" Then"
+    ts.WriteLine "    If fso.FolderExists(profileDir) Then"
+    ts.WriteLine "        On Error Resume Next"
+    ts.WriteLine "        fso.DeleteFolder profileDir, True"
+    ts.WriteLine "        On Error GoTo 0"
+    ts.WriteLine "    End If"
+    ts.WriteLine "End If"
+    ts.WriteLine "indexPath = fso.BuildPath(installDir, \"\"index.html\"\")"
+    ts.WriteLine "If Not fso.FileExists(indexPath) Then WScript.Quit 0"
+    ts.WriteLine "indexUrl = \"\"file:///\"\" & Replace(Replace(indexPath, \"\"\\\"\", \"\"/\"\"), \"\" \"\", \"\"%20\"\") & \"\"?installed=1\"\"\""
+    ts.WriteLine "Dim candidates, i, p"
+    ts.WriteLine "candidates = Array( _"
+    ts.WriteLine "    shell.ExpandEnvironmentStrings(\"\"%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe\"\"), _"
+    ts.WriteLine "    shell.ExpandEnvironmentStrings(\"\"%ProgramFiles(x86)%\\Google\\Chrome\\Application\\chrome.exe\"\"), _"
+    ts.WriteLine "    shell.ExpandEnvironmentStrings(\"\"%LOCALAPPDATA%\\Google\\Chrome\\Application\\chrome.exe\"\"), _"
+    ts.WriteLine "    shell.ExpandEnvironmentStrings(\"\"%ProgramFiles(x86)%\\Microsoft\\Edge\\Application\\msedge.exe\"\"), _"
+    ts.WriteLine "    shell.ExpandEnvironmentStrings(\"\"%ProgramFiles%\\Microsoft\\Edge\\Application\\msedge.exe\"\"), _"
+    ts.WriteLine "    shell.ExpandEnvironmentStrings(\"\"%ProgramFiles%\\BraveSoftware\\Brave-Browser\\Application\\brave.exe\"\"), _"
+    ts.WriteLine "    shell.ExpandEnvironmentStrings(\"\"%LOCALAPPDATA%\\BraveSoftware\\Brave-Browser\\Application\\brave.exe\"\") _"
+    ts.WriteLine ")"
+    ts.WriteLine "browserExe = \"\"\"\"\""
+    ts.WriteLine "For i = LBound(candidates) To UBound(candidates)"
+    ts.WriteLine "    p = candidates(i)"
+    ts.WriteLine "    If fso.FileExists(p) Then"
+    ts.WriteLine "        browserExe = p"
+    ts.WriteLine "        Exit For"
+    ts.WriteLine "    End If"
+    ts.WriteLine "Next"
+    ts.WriteLine "If browserExe <> \"\"\"\" Then"
+    ts.WriteLine "    launchArgs = \"\"--app=\"\" & Chr(34) & indexUrl & Chr(34) & \"\" --user-data-dir=\"\" & Chr(34) & profileDir & Chr(34) & \"\" --no-first-run --no-default-browser-check\"\"\""
+    ts.WriteLine "    shell.Run Chr(34) & browserExe & Chr(34) & \"\" \"\" & launchArgs, 1, False"
+    ts.WriteLine "Else"
+    ts.WriteLine "    shell.Run Chr(34) & indexPath & Chr(34), 1, False"
+    ts.WriteLine "End If"
+    ts.Close
 End Sub
 
 Function ExtractEmbeddedPayload(targetDir)
@@ -1126,7 +1206,27 @@ set -euo pipefail
 APP_DIR="$HOME/.local/share/xprobe"
 URL="file://${APP_DIR}/index.html?installed=1"
 PROFILE_DIR="${APP_DIR}/profile"
+
+RESET_PROFILE=0
+for arg in "$@"; do
+  case "$arg" in
+    --reset-profile)
+      RESET_PROFILE=1
+      ;;
+  esac
+done
+
+if [ "$RESET_PROFILE" -eq 1 ]; then
+  if [ -n "${HOME:-}" ] && [ "$PROFILE_DIR" = "${HOME}/.local/share/xprobe/profile" ] && [ ! -L "$APP_DIR" ] && [ ! -L "$PROFILE_DIR" ] && [ -d "$PROFILE_DIR" ]; then
+    rm -rf -- "$PROFILE_DIR"
+  fi
+fi
+
 mkdir -p "$PROFILE_DIR"
+
+if [ "${XPROBE_NO_LAUNCH:-0}" = "1" ]; then
+  exit 0
+fi
 
 for cmd in google-chrome google-chrome-stable microsoft-edge microsoft-edge-stable brave-browser chromium chromium-browser; do
   if command -v "$cmd" >/dev/null 2>&1; then
@@ -1149,6 +1249,11 @@ Icon=${INSTALL_DIR}/icons/icon-512.png
 Terminal=false
 Categories=Development;Electronics;Engineering;
 StartupNotify=true
+Actions=reset-profile;
+
+[Desktop Action reset-profile]
+Name=Reset Profile
+Exec=${INSTALL_DIR}/launch.sh --reset-profile
 "
 
 printf '%s' "$DESKTOP_ENTRY" > "$APPS_DIR/xprobe.desktop"
