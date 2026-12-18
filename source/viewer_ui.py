@@ -2581,6 +2581,309 @@ CROSSPROBE_PANEL_HTML = r"""
 """
 
 CROSSPROBE_JS = r"""
+(function initXprobeModalManager() {
+  if (window.__XPROBE_MODAL_MANAGER__) return;
+
+  const FOCUSABLE_SELECTOR = [
+    'a[href]',
+    'area[href]',
+    'button:not([disabled])',
+    'input:not([disabled]):not([type="hidden"])',
+    'select:not([disabled])',
+    'textarea:not([disabled])',
+    'iframe',
+    'summary',
+    '[contenteditable]:not([contenteditable="false"])',
+    '[tabindex]:not([tabindex="-1"])',
+  ].join(',');
+
+  const stack = [];
+
+  function getShellEl() {
+    return document.querySelector('.gem-shell');
+  }
+
+  function setLayerInert(el, isInert) {
+    if (!el) return;
+    if (isInert) {
+      el.inert = true;
+      el.setAttribute('inert', '');
+      el.setAttribute('aria-hidden', 'true');
+    } else {
+      el.inert = false;
+      el.removeAttribute('inert');
+      el.removeAttribute('aria-hidden');
+    }
+  }
+
+  function syncInertState() {
+    const shell = getShellEl();
+    if (stack.length === 0) {
+      setLayerInert(shell, false);
+      return;
+    }
+    setLayerInert(shell, true);
+    for (let i = 0; i < stack.length; i++) {
+      setLayerInert(stack[i].el, i !== stack.length - 1);
+    }
+  }
+
+  function isElementFocusable(el) {
+    if (!el || el.nodeType !== 1 || !el.isConnected) return false;
+    if (el === document.body || el === document.documentElement) return false;
+    if (el.disabled) return false;
+    if (el.hidden || el.closest('[hidden], [inert], .gem-topbar-popup:not(.open)')) return false;
+    const ti = el.getAttribute('tabindex');
+    if (ti !== null && Number(ti) < 0) return false;
+    const style = window.getComputedStyle(el);
+    if (!style || style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse' || style.pointerEvents === 'none') {
+      return false;
+    }
+    if (el.getClientRects().length === 0) return false;
+    const rect = el.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) return false;
+    return true;
+  }
+
+  function getFocusableElements(container) {
+    if (!container) return [];
+    const nodes = container.querySelectorAll(FOCUSABLE_SELECTOR);
+    const result = [];
+    for (let i = 0; i < nodes.length; i++) {
+      if (isElementFocusable(nodes[i])) result.push(nodes[i]);
+    }
+    return result;
+  }
+
+  function resolveElement(ref) {
+    if (!ref) return null;
+    if (typeof ref === 'function') {
+      try { return resolveElement(ref()); } catch (_) { return null; }
+    }
+    if (typeof ref === 'string') return document.querySelector(ref);
+    if (ref.nodeType === 1) return ref;
+    return null;
+  }
+
+  function resolveCandidates(ref) {
+    if (!ref) return [];
+    if (Array.isArray(ref)) {
+      const out = [];
+      for (let i = 0; i < ref.length; i++) {
+        const el = resolveElement(ref[i]);
+        if (el) out.push(el);
+      }
+      return out;
+    }
+    const single = resolveElement(ref);
+    return single ? [single] : [];
+  }
+
+  function focusElement(el, preventScroll) {
+    if (!el || typeof el.focus !== 'function') return false;
+    try {
+      if (preventScroll) el.focus({ preventScroll: true });
+      else el.focus();
+    } catch (_) {
+      try { el.focus(); } catch (__) { return false; }
+    }
+    return document.activeElement === el;
+  }
+
+  function focusModalInitial(modalEl, initialFocusRef) {
+    const explicit = resolveElement(initialFocusRef);
+    if (explicit && modalEl.contains(explicit) && isElementFocusable(explicit)) {
+      focusElement(explicit, false);
+      return;
+    }
+    const focusables = getFocusableElements(modalEl);
+    if (focusables.length > 0) {
+      focusElement(focusables[0], false);
+      return;
+    }
+    if (!modalEl.hasAttribute('tabindex')) {
+      modalEl.setAttribute('tabindex', '-1');
+    }
+    focusElement(modalEl, false);
+  }
+
+  function captureTrigger(modalEl, opts) {
+    if (opts && Object.prototype.hasOwnProperty.call(opts, 'trigger')) {
+      const explicit = resolveElement(opts.trigger);
+      if (explicit && !modalEl.contains(explicit)) return explicit;
+      return null;
+    }
+    const ae = document.activeElement;
+    if (ae && ae.nodeType === 1 && ae !== document.body && ae !== document.documentElement && !modalEl.contains(ae)) {
+      return ae;
+    }
+    return null;
+  }
+
+  function restoreTriggerFocus(entry) {
+    const candidates = [];
+    if (entry.trigger) candidates.push(entry.trigger);
+    const fallbacks = resolveCandidates(entry.fallbackTrigger);
+    for (let i = 0; i < fallbacks.length; i++) {
+      candidates.push(fallbacks[i]);
+    }
+    for (let i = 0; i < candidates.length; i++) {
+      const el = candidates[i];
+      if (isElementFocusable(el) && focusElement(el, true)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function findIndex(modalEl) {
+    for (let i = stack.length - 1; i >= 0; i--) {
+      if (stack[i].el === modalEl) return i;
+    }
+    return -1;
+  }
+
+  function open(modalEl, opts = {}) {
+    if (!modalEl) return false;
+    const existingIdx = findIndex(modalEl);
+    let entry;
+    if (existingIdx >= 0) {
+      entry = stack.splice(existingIdx, 1)[0];
+      if (opts.fallbackTrigger !== undefined) entry.fallbackTrigger = opts.fallbackTrigger;
+      if (opts.initialFocus !== undefined) entry.initialFocus = opts.initialFocus;
+      if (typeof opts.onClose === 'function') entry.onClose = opts.onClose;
+    } else {
+      entry = {
+        el: modalEl,
+        trigger: captureTrigger(modalEl, opts),
+        fallbackTrigger: opts.fallbackTrigger || null,
+        initialFocus: opts.initialFocus || null,
+        onClose: typeof opts.onClose === 'function' ? opts.onClose : null,
+      };
+    }
+    modalEl.classList.add('open');
+    stack.push(entry);
+    syncInertState();
+    if (existingIdx < 0 || !modalEl.contains(document.activeElement) || opts.initialFocus) {
+      focusModalInitial(modalEl, entry.initialFocus);
+    }
+    return true;
+  }
+
+  function close(modalEl, opts = {}) {
+    if (!modalEl) return false;
+    const idx = findIndex(modalEl);
+    if (idx < 0) {
+      modalEl.classList.remove('open');
+      setLayerInert(modalEl, false);
+      return false;
+    }
+    const wasTopmost = idx === stack.length - 1;
+    const entry = stack.splice(idx, 1)[0];
+    modalEl.classList.remove('open');
+    setLayerInert(modalEl, false);
+    syncInertState();
+    if (wasTopmost && opts.restoreFocus !== false) {
+      restoreTriggerFocus(entry);
+    }
+    return true;
+  }
+
+  function closeTop(opts = {}) {
+    if (stack.length === 0) return false;
+    const top = stack[stack.length - 1];
+    if (typeof top.onClose === 'function') {
+      top.onClose(opts);
+      if (findIndex(top.el) >= 0) {
+        close(top.el, opts);
+      }
+      return true;
+    }
+    return close(top.el, opts);
+  }
+
+  function closeAll(opts = {}) {
+    const exceptEl = opts && opts.except ? opts.except : null;
+    let guard = stack.length + 4;
+    while (stack.length > 0 && guard-- > 0) {
+      const top = stack[stack.length - 1];
+      if (exceptEl && top.el === exceptEl) {
+        if (stack.length === 1) break;
+        const lower = stack[stack.length - 2];
+        close(lower.el, { restoreFocus: false });
+        continue;
+      }
+      closeTop(opts);
+    }
+  }
+
+  function isOpen(modalEl) {
+    return findIndex(modalEl) >= 0;
+  }
+
+  function isTopmost(modalEl) {
+    return stack.length > 0 && stack[stack.length - 1].el === modalEl;
+  }
+
+  function hasOpenModal() {
+    return stack.length > 0;
+  }
+
+  function getTop() {
+    return stack.length > 0 ? stack[stack.length - 1].el : null;
+  }
+
+  window.addEventListener('keydown', (e) => {
+    if (stack.length === 0) return;
+    const top = stack[stack.length - 1];
+    if (!top || !top.el || !top.el.classList.contains('open')) return;
+
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      closeTop();
+      return;
+    }
+
+    if (e.key === 'Tab') {
+      const focusables = getFocusableElements(top.el);
+      if (focusables.length === 0) {
+        e.preventDefault();
+        if (!top.el.hasAttribute('tabindex')) top.el.setAttribute('tabindex', '-1');
+        focusElement(top.el, false);
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const ae = document.activeElement;
+      const inside = top.el.contains(ae);
+      if (e.shiftKey) {
+        if (!inside || ae === first || ae === top.el) {
+          e.preventDefault();
+          focusElement(last, false);
+        }
+      } else {
+        if (!inside || ae === last) {
+          e.preventDefault();
+          focusElement(first, false);
+        }
+      }
+    }
+  }, true);
+
+  window.__XPROBE_MODAL_MANAGER__ = {
+    open,
+    close,
+    closeTop,
+    closeAll,
+    isOpen,
+    isTopmost,
+    hasOpenModal,
+    getTop,
+    getFocusableElements,
+  };
+})();
+
 (function initCrossProbe() {
   const panel = document.getElementById('panel-cross-probe');
   if (!panel) return;
@@ -15652,9 +15955,18 @@ CROSSPROBE_JS = r"""
     }
   }
 
-  async function openArSetupModal() {
+  async function openArSetupModal(opts = {}) {
     if (!arSetupModal) return;
-    arSetupModal.classList.add('open');
+    const mm = window.__XPROBE_MODAL_MANAGER__;
+    if (mm) {
+      mm.open(arSetupModal, {
+        trigger: opts.trigger !== undefined ? opts.trigger : arSetupBtn,
+        fallbackTrigger: [arSetupBtn, document.getElementById('gem-view-ar'), document.getElementById('gem-topbar-mode-btn')],
+        onClose: closeArSetupModal,
+      });
+    } else {
+      arSetupModal.classList.add('open');
+    }
     try {
       await arEnsureEngineScript();
       if (!arState.arucoCfg) arState.arucoCfg = arSafeJsonGet(AR_LS_ARUCO_CFG, window.XprobeAR.DEFAULT_ARUCO_CFG);
@@ -15665,12 +15977,15 @@ CROSSPROBE_JS = r"""
     renderGeneratorPreview();
   }
 
-  function closeArSetupModal() {
-    if (arSetupModal) arSetupModal.classList.remove('open');
+  function closeArSetupModal(opts = {}) {
+    if (!arSetupModal) return;
+    const mm = window.__XPROBE_MODAL_MANAGER__;
+    if (mm) mm.close(arSetupModal, opts);
+    else arSetupModal.classList.remove('open');
   }
 
-  if (arSetupBtn) arSetupBtn.addEventListener('click', () => openArSetupModal());
-  if (arSetupClose) arSetupClose.addEventListener('click', closeArSetupModal);
+  if (arSetupBtn) arSetupBtn.addEventListener('click', () => openArSetupModal({ trigger: arSetupBtn }));
+  if (arSetupClose) arSetupClose.addEventListener('click', () => closeArSetupModal());
   if (arSetupModal) {
     arSetupModal.addEventListener('click', (e) => { if (e.target === arSetupModal) closeArSetupModal(); });
   }
@@ -15811,11 +16126,6 @@ CROSSPROBE_JS = r"""
     }
   });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && arSetupModal?.classList.contains('open')) {
-      e.preventDefault();
-      closeArSetupModal();
-      return;
-    }
     if (e.key === 'Escape' && arState.alignWizard) {
       e.preventDefault();
       cancelArAlignWizard();
@@ -20647,14 +20957,14 @@ GEMINI_SHELL_JS = r"""
       moreHowtoBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         closeTopbarPopups();
-        openHowto();
+        openHowto({ trigger: moreHowtoBtn, fallbackTrigger: [topbarMoreBtn, howtoBtn] });
       });
     }
     if (moreTermsBtn) {
       moreTermsBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         closeTopbarPopups();
-        openTerms();
+        openTerms({ trigger: moreTermsBtn, fallbackTrigger: [topbarMoreBtn, addFilesBtn] });
       });
     }
   }
@@ -20705,28 +21015,50 @@ GEMINI_SHELL_JS = r"""
   }
   if (collapseBtn) collapseBtn.addEventListener('click', () => setExpanded(false));
 
-  function openSearch() {
-    if (addFilesModal && addFilesModal.classList.contains('open')) closeAddFiles();
-    if (settingsModal && settingsModal.classList.contains('open')) closeSettings();
-    if (termsModal && termsModal.classList.contains('open')) closeTerms();
-    if (howtoModal && howtoModal.classList.contains('open')) closeHowto();
-    if (searchModal) searchModal.classList.add('open');
+  const modalManager = window.__XPROBE_MODAL_MANAGER__;
+
+  function openSearch(opts = {}) {
+    if (!searchModal) return;
+    if (modalManager) {
+      if (!modalManager.isTopmost(searchModal)) {
+        modalManager.closeAll({ except: searchModal });
+        const openOpts = {
+          fallbackTrigger: opts.fallbackTrigger || [searchBtn, searchBtnTop, topbarMenuBtn, addFilesBtn, topbarAddBtn],
+          initialFocus: searchInput,
+          onClose: closeSearch,
+        };
+        if (opts && Object.prototype.hasOwnProperty.call(opts, 'trigger')) {
+          openOpts.trigger = opts.trigger;
+        }
+        modalManager.open(searchModal, openOpts);
+      }
+    } else {
+      if (termsModal && termsModal.classList.contains('open')) closeTerms();
+      if (addFilesModal && addFilesModal.classList.contains('open')) closeAddFiles();
+      if (settingsModal && settingsModal.classList.contains('open')) closeSettings();
+      if (howtoModal && howtoModal.classList.contains('open')) closeHowto();
+      searchModal.classList.add('open');
+    }
     renderSearchResults();
     if (searchInput) {
       searchInput.focus();
       searchInput.select();
       setTimeout(() => {
-        searchInput.focus();
+        if (!modalManager || modalManager.isTopmost(searchModal)) {
+          searchInput.focus();
+        }
       }, 40);
     }
   }
-  function closeSearch() {
-    if (searchModal) searchModal.classList.remove('open');
+  function closeSearch(opts = {}) {
+    if (!searchModal) return;
+    if (modalManager) modalManager.close(searchModal, opts);
+    else searchModal.classList.remove('open');
   }
 
-  if (searchBtn) searchBtn.addEventListener('click', () => { collapseIfCompact(); openSearch(); });
-  if (searchBtnTop) searchBtnTop.addEventListener('click', () => { collapseIfCompact(); openSearch(); });
-  if (searchClose) searchClose.addEventListener('click', closeSearch);
+  if (searchBtn) searchBtn.addEventListener('click', () => { collapseIfCompact(); openSearch({ trigger: searchBtn, fallbackTrigger: [searchBtn, searchBtnTop, topbarMenuBtn] }); });
+  if (searchBtnTop) searchBtnTop.addEventListener('click', () => { collapseIfCompact(); openSearch({ trigger: searchBtnTop, fallbackTrigger: [searchBtnTop, searchBtn, topbarMenuBtn] }); });
+  if (searchClose) searchClose.addEventListener('click', () => closeSearch());
   if (searchModal) {
     searchModal.addEventListener('click', (e) => {
       if (e.target === searchModal) closeSearch();
@@ -20790,47 +21122,88 @@ GEMINI_SHELL_JS = r"""
   }, 10000);
 
   // ── ADD NEW FILES & SETTINGS MODALS ────────────────────────────────
-  function openAddFiles() {
-    if (addFilesModal) addFilesModal.classList.add('open');
+  function openAddFiles(opts = {}) {
+    if (!addFilesModal) return;
+    if (modalManager) {
+      const openOpts = {
+        fallbackTrigger: opts.fallbackTrigger || [addFilesBtn, topbarAddBtn, topbarMenuBtn],
+        initialFocus: opts.initialFocus !== undefined ? opts.initialFocus : dropzone,
+        onClose: closeAddFiles,
+      };
+      if (opts && Object.prototype.hasOwnProperty.call(opts, 'trigger')) {
+        openOpts.trigger = opts.trigger;
+      }
+      modalManager.open(addFilesModal, openOpts);
+    } else {
+      addFilesModal.classList.add('open');
+    }
   }
-  function closeAddFiles() {
-    if (addFilesModal) addFilesModal.classList.remove('open');
+  function closeAddFiles(opts = {}) {
+    if (!addFilesModal) return;
+    if (modalManager) modalManager.close(addFilesModal, opts);
+    else addFilesModal.classList.remove('open');
   }
-  if (addFilesBtn) addFilesBtn.addEventListener('click', () => { collapseIfCompact(); openAddFiles(); });
-  if (topbarAddBtn) topbarAddBtn.addEventListener('click', () => { closeTopbarPopups(); collapseIfCompact(); openAddFiles(); });
-  if (addFilesX) addFilesX.addEventListener('click', closeAddFiles);
+  if (addFilesBtn) addFilesBtn.addEventListener('click', () => { collapseIfCompact(); openAddFiles({ trigger: addFilesBtn, fallbackTrigger: [addFilesBtn, topbarAddBtn, topbarMenuBtn] }); });
+  if (topbarAddBtn) topbarAddBtn.addEventListener('click', () => { closeTopbarPopups(); collapseIfCompact(); openAddFiles({ trigger: topbarAddBtn, fallbackTrigger: [topbarAddBtn, addFilesBtn] }); });
+  if (addFilesX) addFilesX.addEventListener('click', () => closeAddFiles());
   if (addFilesModal) {
     addFilesModal.addEventListener('click', e => {
       if (e.target === addFilesModal) closeAddFiles();
     });
   }
 
-  function openSettings() {
+  function openSettings(opts = {}) {
+    if (!settingsModal) return;
     syncInstallUiState();
-    settingsModal.classList.add('open');
+    if (modalManager) {
+      const openOpts = {
+        fallbackTrigger: opts.fallbackTrigger || [settingsBtn, topbarMenuBtn],
+        onClose: closeSettings,
+      };
+      if (opts && Object.prototype.hasOwnProperty.call(opts, 'trigger')) {
+        openOpts.trigger = opts.trigger;
+      }
+      modalManager.open(settingsModal, openOpts);
+    } else {
+      settingsModal.classList.add('open');
+    }
   }
-  function closeSettings() {
-    settingsModal.classList.remove('open');
+  function closeSettings(opts = {}) {
+    if (!settingsModal) return;
+    if (modalManager) modalManager.close(settingsModal, opts);
+    else settingsModal.classList.remove('open');
   }
-  settingsBtn.addEventListener('click', () => { collapseIfCompact(); openSettings(); });
-  settingsX.addEventListener('click', closeSettings);
+  settingsBtn.addEventListener('click', () => { collapseIfCompact(); openSettings({ trigger: settingsBtn, fallbackTrigger: [settingsBtn, topbarMenuBtn] }); });
+  settingsX.addEventListener('click', () => closeSettings());
   settingsModal.addEventListener('click', e => {
     if (e.target === settingsModal) closeSettings();
   });
   const termsBtn = document.getElementById('gem-terms-btn');
   const termsModal = document.getElementById('gem-terms-modal');
   const termsX = document.getElementById('gem-terms-x');
-  function openTerms() {
-    if (termsModal) {
-      termsModal.querySelectorAll('.gem-license-details[open]').forEach((el) => el.removeAttribute('open'));
+  function openTerms(opts = {}) {
+    if (!termsModal) return;
+    termsModal.querySelectorAll('.gem-license-details[open]').forEach((el) => el.removeAttribute('open'));
+    if (modalManager) {
+      const openOpts = {
+        fallbackTrigger: opts.fallbackTrigger || [termsBtn, dropzone, addFilesX, topbarMoreBtn, addFilesBtn],
+        onClose: closeTerms,
+      };
+      if (opts && Object.prototype.hasOwnProperty.call(opts, 'trigger')) {
+        openOpts.trigger = opts.trigger;
+      }
+      modalManager.open(termsModal, openOpts);
+    } else {
       termsModal.classList.add('open');
     }
   }
-  function closeTerms() {
-    if (termsModal) termsModal.classList.remove('open');
+  function closeTerms(opts = {}) {
+    if (!termsModal) return;
+    if (modalManager) modalManager.close(termsModal, opts);
+    else termsModal.classList.remove('open');
   }
-  if (termsBtn) termsBtn.addEventListener('click', openTerms);
-  if (termsX) termsX.addEventListener('click', closeTerms);
+  if (termsBtn) termsBtn.addEventListener('click', () => openTerms({ trigger: termsBtn, fallbackTrigger: [termsBtn, dropzone, addFilesX, addFilesBtn] }));
+  if (termsX) termsX.addEventListener('click', () => closeTerms());
   if (termsModal) {
     termsModal.addEventListener('click', e => {
       if (e.target === termsModal) closeTerms();
@@ -20888,23 +21261,37 @@ GEMINI_SHELL_JS = r"""
 
   howtoTabs.forEach((tab, i) => tab.addEventListener('click', () => goToHowtoStep(i)));
 
-  function openHowto() {
+  function openHowto(opts = {}) {
     if (!howtoModal) return;
-    howtoModal.classList.add('open');
     goToHowtoStep(0);
+    if (modalManager) {
+      const openOpts = {
+        fallbackTrigger: opts.fallbackTrigger || [howtoBtn, topbarMoreBtn, topbarMenuBtn],
+        onClose: closeHowto,
+      };
+      if (opts && Object.prototype.hasOwnProperty.call(opts, 'trigger')) {
+        openOpts.trigger = opts.trigger;
+      }
+      modalManager.open(howtoModal, openOpts);
+    } else {
+      howtoModal.classList.add('open');
+    }
   }
-  function closeHowto() {
-    if (howtoModal) howtoModal.classList.remove('open');
+  function closeHowto(opts = {}) {
+    if (!howtoModal) return;
+    if (modalManager) modalManager.close(howtoModal, opts);
+    else howtoModal.classList.remove('open');
   }
-  if (howtoBtn) howtoBtn.addEventListener('click', () => { collapseIfCompact(); openHowto(); });
-  if (howtoX) howtoX.addEventListener('click', closeHowto);
+  if (howtoBtn) howtoBtn.addEventListener('click', () => { collapseIfCompact(); openHowto({ trigger: howtoBtn, fallbackTrigger: [howtoBtn, topbarMoreBtn, topbarMenuBtn] }); });
+  if (howtoX) howtoX.addEventListener('click', () => closeHowto());
   if (howtoModal) {
     howtoModal.addEventListener('click', e => {
       if (e.target === howtoModal) closeHowto();
     });
   }
   window.addEventListener('keydown', e => {
-    if (howtoModal && howtoModal.classList.contains('open')) {
+    const howtoIsTop = modalManager ? modalManager.isTopmost(howtoModal) : Boolean(howtoModal && howtoModal.classList.contains('open'));
+    if (howtoIsTop) {
       if (e.key === 'ArrowRight') {
         e.preventDefault();
         goToHowtoStep(howtoStep + 1);
@@ -20915,36 +21302,6 @@ GEMINI_SHELL_JS = r"""
         goToHowtoStep(howtoStep - 1);
         return;
       }
-    }
-    if (e.key === 'Escape' && searchModal && searchModal.classList.contains('open')) {
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      closeSearch();
-      return;
-    }
-    if (e.key === 'Escape' && howtoModal && howtoModal.classList.contains('open')) {
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      closeHowto();
-      return;
-    }
-    if (e.key === 'Escape' && termsModal && termsModal.classList.contains('open')) {
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      closeTerms();
-      return;
-    }
-    if (e.key === 'Escape' && addFilesModal && addFilesModal.classList.contains('open')) {
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      closeAddFiles();
-      return;
-    }
-    if (e.key === 'Escape' && settingsModal.classList.contains('open')) {
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      closeSettings();
-      return;
     }
     if (e.key === 'Escape' && ((topbarModePopup && topbarModePopup.classList.contains('open')) || (topbarMorePopup && topbarMorePopup.classList.contains('open')))) {
       e.preventDefault();
@@ -20969,6 +21326,7 @@ GEMINI_SHELL_JS = r"""
       const ae = document.activeElement;
       if (ae && (['INPUT', 'SELECT', 'TEXTAREA'].includes(ae.tagName) || ae.isContentEditable)) return;
       const anyModalOpen = Boolean(
+        (modalManager && modalManager.hasOpenModal()) ||
         (addFilesModal && addFilesModal.classList.contains('open')) ||
         (settingsModal && settingsModal.classList.contains('open')) ||
         (searchModal && searchModal.classList.contains('open')) ||
@@ -21663,9 +22021,11 @@ GEMINI_SHELL_JS = r"""
   if (!window.__CROSSPROBE_DATA__) {
     clearEngineeringFilesLocalData();
     syncViewModeAvailability(null);
-    openAddFiles();
+    openAddFiles({ trigger: null, initialFocus: dropzone, fallbackTrigger: [addFilesBtn, topbarAddBtn, topbarMenuBtn] });
     setTimeout(() => {
-      try { dropzone?.focus(); } catch (_) {}
+      if ((!modalManager || modalManager.isTopmost(addFilesModal)) && addFilesModal && !addFilesModal.contains(document.activeElement)) {
+        try { dropzone?.focus(); } catch (_) {}
+      }
     }, 80);
   } else {
     const d = window.__CROSSPROBE_DATA__;
