@@ -16823,6 +16823,61 @@ __PWA_HEAD_TAGS__
     .gem-terms-body a:hover {
       text-decoration: underline;
     }
+    .gem-license-viewer {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin: 4px 0 2px;
+    }
+    .gem-license-details {
+      border: 1px solid var(--gem-border, rgba(128, 128, 128, 0.28));
+      border-radius: 8px;
+      background: var(--gem-surface, rgba(128, 128, 128, 0.06));
+      overflow: hidden;
+    }
+    .gem-license-details > summary {
+      cursor: pointer;
+      padding: 8px 11px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--gem-ink);
+      user-select: none;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .gem-license-details > summary::-webkit-details-marker {
+      display: none;
+    }
+    .gem-license-details > summary::after {
+      content: "Show";
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--gem-ring);
+      flex-shrink: 0;
+    }
+    .gem-license-details[open] > summary {
+      border-bottom: 1px solid var(--gem-border, rgba(128, 128, 128, 0.22));
+    }
+    .gem-license-details[open] > summary::after {
+      content: "Hide";
+    }
+    .gem-license-pre {
+      margin: 0;
+      padding: 10px 12px;
+      max-height: 240px;
+      overflow: auto;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      line-height: 1.45;
+      color: var(--gem-ink);
+      background: var(--gem-bg, rgba(0, 0, 0, 0.14));
+      white-space: pre-wrap;
+      word-break: break-word;
+      user-select: text;
+    }
 
     /* ── HOW-TO-USE MODAL ─────────────────────────────────────────────── */
     .gem-modal.gem-howto-modal {
@@ -19244,7 +19299,7 @@ __CROSSPROBE_PANEL_HTML__
     </div>
     <div class="gem-terms-body">
       <h3>1. Operator and Jurisdiction</h3>
-      <p><strong>Viktar Hryhoryeu</strong> (an independent private individual in Poland, with no registered business entity) makes and operates <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> for non-commercial use. The laws of Poland and applicable European Union regulations govern these terms.</p>
+      <p><strong>Viktar Hryhoryeu</strong> (an independent private individual in Poland, with no registered business entity) develops and operates <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> on a non-commercial basis. This non-commercial operation applies only to the author&apos;s hosting and maintenance of the project and does not restrict your rights to use, modify, or redistribute the software&mdash;including for commercial purposes&mdash;under the Apache License, Version 2.0 (see Section 6). The laws of Poland and applicable European Union regulations govern these terms.</p>
       <h3>2. Local Processing, Storage, and Privacy</h3>
       <p><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> processes all loaded files (schematics, PCB files, BOM files, netlists, and 3D models) only in the temporary memory (RAM) on your device. <strong>The app does not send or upload your files to any remote server.</strong> Live AR camera frames stay in local memory and are not recorded or transmitted. When necessary for speed, <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> can save processed data in isolated local storage (Origin Private File System, OPFS), which is cleared on exit or when loading a new design. For returning-user convenience, the app stores only the following preferences in browser <code>localStorage</code> on your device: UI theme preference (retained until you change it or clear local data), Live AR camera selection (retained for up to 30 days), and Live AR ArUco/ChArUco target configurations and per-camera lens calibration (retained for up to 90 days); expired AR entries are removed automatically on startup or read. Temporary engineering session state (saved PCB viewports and Live AR board alignment) is stored only in tab-scoped browser <code>sessionStorage</code> and is discarded automatically when the tab closes. You can erase all local data at any time through <strong>Settings &rarr; Clear Local Data</strong>. When you open the web version over HTTPS, the hosting service or CDN can temporarily record standard connection data (for example, IP address and browser type) for security and delivery.</p>
       <h3>3. Cookies</h3>
@@ -19254,7 +19309,18 @@ __CROSSPROBE_PANEL_HTML__
       <h3>5. Engineering Verification and Warranty Disclaimer</h3>
       <p>Unless required by applicable law or agreed to in writing, software distributed under the Apache License, Version 2.0 is distributed on an &ldquo;AS IS&rdquo; BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied, including, without limitation, any warranties or conditions of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A PARTICULAR PURPOSE. You are solely responsible for determining the appropriateness of using or redistributing the software and assume any risks associated with your exercise of permissions under the License. Always compare schematic, netlist, BOM, PCB layout, 3D model, and Live AR data against your original design source files before fabrication, assembly, or sign-off.</p>
       <h3>6. Intellectual Property and Third-Party Software</h3>
-      <p><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> v__APP_VERSION__ &middot; Engineered by <strong>Viktar Hryhoryeu</strong> <em>(with Google Gemini)</em>. Copyright 2026 Viktar Hryhoryeu. Licensed under the <strong>Apache License, Version 2.0</strong> (<a href="https://www.apache.org/licenses/LICENSE-2.0" target="_blank" rel="noopener noreferrer">https://www.apache.org/licenses/LICENSE-2.0</a>; refer also to the repository <a href="https://raw.githubusercontent.com/jackdojade/xprobe/refs/heads/main/LICENSE" target="_blank" rel="noopener noreferrer"><code>LICENSE</code></a> file and GitHub <a href="https://github.com/jackdojade/xprobe" target="_blank" rel="noopener noreferrer">repository</a>).</p>
+      <p><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> v__APP_VERSION__ &middot; Engineered by <strong>Viktar Hryhoryeu</strong> <em>(with Google Gemini)</em>. Copyright 2026 Viktar Hryhoryeu. Licensed under the <strong>Apache License, Version 2.0</strong>. Complete offline license texts for xprobe (Apache-2.0) and bundled third-party components, including the full SIL Open Font License, Version 1.1 (OFL-1.1) for Space Grotesk, are embedded below and bundled in the distributed <code>LICENSE</code> and <code>THIRD_PARTY_LICENSES.txt</code> files.</p>
+      <div class="gem-license-viewer" id="gem-offline-license-viewer">
+        <details class="gem-license-details" id="gem-license-apache">
+          <summary>Apache License, Version 2.0 &amp; Project Notices (Offline)</summary>
+          <pre class="gem-license-pre">__OFFLINE_APACHE_LICENSE_TEXT__</pre>
+        </details>
+        <details class="gem-license-details" id="gem-license-third-party">
+          <summary>Third-Party Licenses &amp; SIL OFL-1.1 Full Text (Offline)</summary>
+          <pre class="gem-license-pre">__OFFLINE_THIRD_PARTY_LICENSES_TEXT__</pre>
+        </details>
+      </div>
+      <p><strong>Optional online references:</strong> <a href="https://www.apache.org/licenses/LICENSE-2.0" target="_blank" rel="noopener noreferrer">Apache-2.0 (apache.org)</a> &middot; <a href="https://raw.githubusercontent.com/jackdojade/xprobe/refs/heads/main/LICENSE" target="_blank" rel="noopener noreferrer"><code>LICENSE</code> (GitHub)</a> &middot; <a href="https://github.com/jackdojade/xprobe" target="_blank" rel="noopener noreferrer">GitHub repository</a>.</p>
       <p><strong>Third-Party Components:</strong></p>
       <p>&bull; <strong>Mozilla PDF.js (v4.10.38)</strong> &mdash; Copyright Mozilla Foundation. Licensed under the Apache License, Version 2.0.<br />
       &bull; <strong>OpenCV.js (v4.10.0)</strong> &mdash; Copyright OpenCV team, Intel Corporation, and contributors (compiled with Emscripten, MIT/NCSA). Licensed under the Apache License, Version 2.0.<br />
