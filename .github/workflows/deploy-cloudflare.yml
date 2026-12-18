@@ -1,4 +1,4 @@
-name: Deploy PWA to Cloudflare Pages
+name: Deploy PWA to Cloudflare Workers
 
 on:
   release:
@@ -14,12 +14,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: cloudflare-pages-production
+  group: cloudflare-workers-production
   cancel-in-progress: false
 
 jobs:
   deploy:
-    name: Deploy to Cloudflare Pages
+    name: Deploy to Cloudflare Workers
     runs-on: ubuntu-latest
 
     steps:
@@ -128,9 +128,28 @@ jobs:
           echo "Prepared PWA version metadata:"
           cat "$OUT_DIR/version.json"
 
-      - name: Deploy to Cloudflare Pages
+      - name: Generate temporary Wrangler config
+        env:
+          CLOUDFLARE_PROJECT_NAME: ${{ secrets.CLOUDFLARE_PROJECT_NAME }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib
+          cfg = {
+              "name": os.environ["CLOUDFLARE_PROJECT_NAME"],
+              "compatibility_date": "2026-12-18",
+              "workers_dev": False,
+              "keep_vars": True,
+              "assets": {
+                  "directory": str(pathlib.Path(os.environ["RUNNER_TEMP"]) / "xprobe-web"),
+              },
+          }
+          out_path = pathlib.Path(os.environ["RUNNER_TEMP"]) / "wrangler.json"
+          out_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+          PY
+
+      - name: Deploy to Cloudflare Workers
         uses: cloudflare/wrangler-action@v4
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy ${{ runner.temp }}/xprobe-web --project-name=${{ secrets.CLOUDFLARE_PROJECT_NAME }} --branch=main
+          command: deploy --config ${{ runner.temp }}/wrangler.json
