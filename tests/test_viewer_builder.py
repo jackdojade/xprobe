@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import base64
+import gzip
+import io
+import plistlib
 import re
 import sys
+import tarfile
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -148,6 +154,139 @@ class ViewerBuilderAndroidWebViewHardeningTests(unittest.TestCase):
             if part.strip() and part.strip() != "upgrade-insecure-requests"
         )
         self.assertEqual(android_csp, expected_android_csp)
+
+
+class OfflineLicenseBundlingTests(unittest.TestCase):
+    APACHE_MARKER = "Apache License"
+    APACHE_GRANT_MARKER = "2. Grant of Copyright License."
+    OFL_HEADER_MARKER = "SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007"
+    OFL_DISCLAIMER_MARKER = "THE FONT SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND"
+
+    def test_third_party_licenses_file_contains_full_ofl_and_attributions(self) -> None:
+        third_party = (REPO_ROOT / "THIRD_PARTY_LICENSES.txt").read_text(encoding="utf-8")
+        self.assertIn(self.OFL_HEADER_MARKER, third_party)
+        self.assertIn("PERMISSION & CONDITIONS", third_party)
+        self.assertIn(self.OFL_DISCLAIMER_MARKER, third_party)
+        self.assertIn("Space Grotesk", third_party)
+        self.assertIn("Mozilla PDF.js", third_party)
+        self.assertIn("OpenCV.js", third_party)
+        self.assertIn("Emscripten", third_party)
+        self.assertIn("Google Material Icons", third_party)
+
+    def test_rendered_html_embeds_offline_licenses_and_updates_terms(self) -> None:
+        for label, html in [
+            ("pwa=False", viewer_builder.render_standalone_viewer_html(None, pwa=False)),
+            ("pwa=True", viewer_builder.render_standalone_viewer_html(None, pwa=True)),
+        ]:
+            with self.subTest(mode=label):
+                self.assertNotIn("__OFFLINE_APACHE_LICENSE_TEXT__", html)
+                self.assertNotIn("__OFFLINE_THIRD_PARTY_LICENSES_TEXT__", html)
+                self.assertIn('id="gem-offline-license-viewer"', html)
+                self.assertIn('id="gem-license-apache"', html)
+                self.assertIn('id="gem-license-third-party"', html)
+                self.assertIn(self.APACHE_GRANT_MARKER, html)
+                self.assertIn(self.OFL_HEADER_MARKER, html)
+                self.assertIn(self.OFL_DISCLAIMER_MARKER, html)
+                # Optional remote links must remain present
+                self.assertIn("https://www.apache.org/licenses/LICENSE-2.0", html)
+                self.assertIn("https://raw.githubusercontent.com/jackdojade/xprobe/refs/heads/main/LICENSE", html)
+                self.assertIn("https://github.com/jackdojade/xprobe", html)
+                # Section 1 must clarify non-commercial operation does not restrict commercial use under Apache-2.0
+                self.assertIn("does not restrict your rights to use, modify, or redistribute the software", html)
+                self.assertIn("including for commercial purposes", html)
+                self.assertNotIn("for non-commercial use.", html)
+
+    def test_pwa_and_all_release_targets_bundle_licenses(self) -> None:
+        root_license = (REPO_ROOT / "LICENSE").read_bytes()
+        root_third_party = (REPO_ROOT / "THIRD_PARTY_LICENSES.txt").read_bytes()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_dir = Path(tmpdir) / "viewer"
+            rel_dir = Path(tmpdir) / "release"
+            outputs = viewer_builder.write_standalone_pwa(
+                out_dir=out_dir,
+                release_dir=rel_dir,
+                build_installers=True,
+                skip_apk=True,
+            )
+
+            # 1. PWA viewer/ directory & sw.js
+            self.assertEqual((out_dir / "LICENSE").read_bytes(), root_license)
+            self.assertEqual((out_dir / "THIRD_PARTY_LICENSES.txt").read_bytes(), root_third_party)
+            sw_js = (out_dir / "sw.js").read_text(encoding="utf-8")
+            self.assertIn("'./LICENSE'", sw_js)
+            self.assertIn("'./THIRD_PARTY_LICENSES.txt'", sw_js)
+
+            # _iter_viewer_files includes both license files (used by Windows, Linux, Android, Web ZIP)
+            rel_paths = {rel for _, rel in viewer_builder._iter_viewer_files(out_dir)}
+            self.assertIn("LICENSE", rel_paths)
+            self.assertIn("THIRD_PARTY_LICENSES.txt", rel_paths)
+
+            # 2. Web ZIP package
+            web_zip = outputs["web"]
+            self.assertIsNotNone(web_zip)
+            with zipfile.ZipFile(web_zip, "r") as zf:
+                names = set(zf.namelist())
+                self.assertIn("LICENSE", names)
+                self.assertIn("THIRD_PARTY_LICENSES.txt", names)
+                self.assertEqual(zf.read("LICENSE"), root_license)
+                self.assertEqual(zf.read("THIRD_PARTY_LICENSES.txt"), root_third_party)
+
+            # 3. Windows VBS installer embedded ZIP payload
+            win_vbs = outputs["windows"]
+            self.assertIsNotNone(win_vbs)
+            vbs_text = win_vbs.read_text(encoding="utf-8")
+            b64_lines = [
+                line[1:]
+                for line in vbs_text.splitlines()
+                if line.startswith("'") and re.fullmatch(r"[A-Za-z0-9+/=]+", line[1:])
+            ]
+            win_zip_bytes = base64.b64decode("".join(b64_lines))
+            with zipfile.ZipFile(io.BytesIO(win_zip_bytes), "r") as zf:
+                names = set(zf.namelist())
+                self.assertIn("LICENSE", names)
+                self.assertIn("THIRD_PARTY_LICENSES.txt", names)
+                self.assertEqual(zf.read("LICENSE"), root_license)
+                self.assertEqual(zf.read("THIRD_PARTY_LICENSES.txt"), root_third_party)
+
+            # 4. Linux SH installer embedded tar.gz payload
+            linux_sh = outputs["linux"]
+            self.assertIsNotNone(linux_sh)
+            sh_text = linux_sh.read_text(encoding="utf-8")
+            m_sh = re.search(
+                r"decode_base64 <<'__SCH_PCB_PAYLOAD_EOF__'.*\n([\s\S]+?)\n__SCH_PCB_PAYLOAD_EOF__",
+                sh_text,
+            )
+            self.assertIsNotNone(m_sh, "Could not locate embedded payload in Install_xprobe.sh")
+            tar_bytes = base64.b64decode(m_sh.group(1))
+            with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:gz") as tf:
+                names = set(tf.getnames())
+                self.assertIn("LICENSE", names)
+                self.assertIn("THIRD_PARTY_LICENSES.txt", names)
+                self.assertEqual(tf.extractfile("LICENSE").read(), root_license)
+                self.assertEqual(tf.extractfile("THIRD_PARTY_LICENSES.txt").read(), root_third_party)
+
+            # 5. iOS .mobileconfig WebClip embedded gzipped HTML
+            ios_mc = outputs["ios"]
+            self.assertIsNotNone(ios_mc)
+            plist_data = plistlib.loads(ios_mc.read_bytes())
+            data_url = plist_data["PayloadContent"][0]["URL"]
+            prefix = "data:text/html;charset=UTF-8;base64,"
+            self.assertTrue(data_url.startswith(prefix))
+            bootstrap_html = base64.b64decode(data_url[len(prefix):]).decode("utf-8")
+            m_gz = re.search(r'const s="([A-Za-z0-9+/=]+)";', bootstrap_html)
+            self.assertIsNotNone(m_gz, "Could not locate gzipped HTML payload in .mobileconfig")
+            ios_html = gzip.decompress(base64.b64decode(m_gz.group(1))).decode("utf-8")
+            self.assertIn(self.APACHE_GRANT_MARKER, ios_html)
+            self.assertIn(self.OFL_HEADER_MARKER, ios_html)
+            self.assertIn(self.OFL_DISCLAIMER_MARKER, ios_html)
+
+    def test_android_webview_guess_mime_type_supports_license_and_txt(self) -> None:
+        builder_src = (SOURCE_DIR / "viewer_builder.py").read_text(encoding="utf-8")
+        self.assertIn(
+            'if (p.endsWith(".txt") || p.equals("license") || p.endsWith("/license")) return "text/plain";',
+            builder_src,
+        )
 
 
 if __name__ == "__main__":
