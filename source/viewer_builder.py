@@ -41,6 +41,8 @@ SOURCE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SOURCE_DIR.parent
 VENDOR_DIR = SOURCE_DIR / "vendor"
 MACOS_TEMPLATE_DIR = SOURCE_DIR / "macos_template"
+LICENSE_PATH = REPO_ROOT / "LICENSE"
+THIRD_PARTY_LICENSES_PATH = REPO_ROOT / "THIRD_PARTY_LICENSES.txt"
 
 if str(SOURCE_DIR) not in sys.path:
     sys.path.insert(0, str(SOURCE_DIR))
@@ -53,7 +55,7 @@ from viewer_ui import (  # noqa: E402
     STANDALONE_VIEWER_TEMPLATE,
 )
 
-APP_VERSION = "1.10.14"
+APP_VERSION = "1.11.0"
 STANDALONE_VIEWER_TITLE = "xprobe"
 STANDALONE_PWA_DIRNAME = "viewer"
 DEFAULT_VIEWER_DIR = REPO_ROOT / STANDALONE_PWA_DIRNAME
@@ -101,12 +103,7 @@ def _load_local_env() -> dict[str, str]:
     return env_vals
 
 
-_EXTERNAL_FONT_TAGS = """  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;600&family=Roboto+Mono:wght@400;600&display=swap" rel="stylesheet" />"""
-
-_PWA_HEAD_TAGS = """  <meta name="referrer" content="no-referrer" />
-  <meta name="theme-color" content="#131314" />
+_PWA_HEAD_TAGS = """  <meta name="theme-color" content="#131314" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="xprobe" />
@@ -193,6 +190,11 @@ const APP_SHELL_ASSETS = [
   './icons/icon-512.png',
   './icons/buycoffee-primary--en.png',
   './icons/buycoffee-white--en.png',
+  './fonts/roboto-400.woff2',
+  './fonts/roboto-600.woff2',
+  './fonts/roboto-mono-400.woff2',
+  './fonts/roboto-mono-600.woff2',
+  './fonts/roboto-mono-700.woff2',
   './fonts/space-grotesk-500.woff2',
   './fonts/space-grotesk-700.woff2',
   './howto/mode-cross-probe.webp',
@@ -200,6 +202,8 @@ const APP_SHELL_ASSETS = [
   './howto/mode-pcb.webp',
   './howto/mode-3d.webp',
   './howto/mode-ar.webp',
+  './LICENSE',
+  './THIRD_PARTY_LICENSES.txt',
 ];
 
 async function toNonRedirectedResponse(resp) {
@@ -300,8 +304,8 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Cache-first for allowlisted static vendor assets, icons, and self-hosted fonts
-  const isStaticAsset = /\.(?:js|mjs|css|svg|png|jpe?g|ico|webmanifest|woff2)$/i.test(url.pathname);
+  // Cache-first for allowlisted static vendor assets, icons, self-hosted fonts, and license texts
+  const isStaticAsset = /\\.(?:js|mjs|css|svg|png|jpe?g|webp|ico|webmanifest|woff2|txt)$/i.test(url.pathname) || /(?:^|\\/)LICENSE$/i.test(url.pathname);
   if (!isStaticAsset) return;
   event.respondWith(
     caches.open(CACHE_NAME).then(async (cache) => {
@@ -725,16 +729,23 @@ def render_standalone_viewer_html(
             f"<script>\n{CROSSPROBE_JS.strip()}\n</script>\n"
             f"<script>\n{GEMINI_SHELL_JS.strip()}\n</script>"
         )
+    if not LICENSE_PATH.is_file():
+        raise FileNotFoundError(f"Missing required license file: {LICENSE_PATH}")
+    if not THIRD_PARTY_LICENSES_PATH.is_file():
+        raise FileNotFoundError(f"Missing required third-party license file: {THIRD_PARTY_LICENSES_PATH}")
+    apache_license_text = LICENSE_PATH.read_text(encoding="utf-8").rstrip()
+    third_party_licenses_text = THIRD_PARTY_LICENSES_PATH.read_text(encoding="utf-8").rstrip()
     rendered = (
         STANDALONE_VIEWER_TEMPLATE
         .replace("__HTML_HEADER_COMMENT__", _html_header_comment(version))
         .replace("__TITLE__", html_escape(doc_title))
         .replace("__PWA_HEAD_TAGS__", _PWA_HEAD_TAGS if pwa else "")
-        .replace("__FONT_HEAD_TAGS__", "" if pwa else _EXTERNAL_FONT_TAGS)
         .replace("__APP_VERSION__", html_escape(version))
         .replace("__CROSSPROBE_CSS__", CROSSPROBE_CSS.strip())
         .replace("__CROSSPROBE_PANEL_HTML__", active_panel.strip())
         .replace("__VIEWER_SCRIPTS__", viewer_scripts)
+        .replace("__OFFLINE_APACHE_LICENSE_TEXT__", html_escape(apache_license_text, quote=False))
+        .replace("__OFFLINE_THIRD_PARTY_LICENSES_TEXT__", html_escape(third_party_licenses_text, quote=False))
     )
     return _minify_html(rendered) if (pwa and dataset is None) else rendered
 
@@ -869,13 +880,25 @@ def _write_windows_all_in_one_installer(
 Option Explicit
 
 Dim fso, shell, localAppData, installDir, profileDir
-Dim iconPath, indexPath, pdfFilemodePath, indexUrl, browserExe, launchArgs
-Dim desktopDir, startMenuDir, answer
+Dim iconPath, indexPath, pdfFilemodePath, resetScriptPath, indexUrl, browserExe, launchArgs
+Dim desktopDir, startMenuDir, answer, resetProfileRequested, argIdx, argVal
 
 Set fso = CreateObject("Scripting.FileSystemObject")
 Set shell = CreateObject("WScript.Shell")
 
+resetProfileRequested = False
+For argIdx = 0 To WScript.Arguments.Count - 1
+    argVal = LCase(Trim(WScript.Arguments(argIdx)))
+    If argVal = "--reset-profile" Or argVal = "/reset-profile" Then
+        resetProfileRequested = True
+    End If
+Next
+
 localAppData = shell.ExpandEnvironmentStrings("%LOCALAPPDATA%")
+If localAppData = "" Or localAppData = "%LOCALAPPDATA%" Then
+    MsgBox "Could not resolve %LOCALAPPDATA%.", vbCritical, "xprobe Installer"
+    WScript.Quit 1
+End If
 installDir = fso.BuildPath(localAppData, "xprobe")
 profileDir = fso.BuildPath(installDir, "profile")
 
@@ -883,10 +906,15 @@ If Not fso.FolderExists(installDir) Then
     fso.CreateFolder installDir
 End If
 
-' Clean previous app assets while preserving user profile folder
+' Clean previous app assets while preserving user profile folder by default
 SafeDeleteSubfolder fso.BuildPath(installDir, "vendor")
 SafeDeleteSubfolder fso.BuildPath(installDir, "icons")
 SafeDeleteSubfolder fso.BuildPath(installDir, "howto")
+
+' Only delete the dedicated xprobe\\profile folder when explicitly requested
+If resetProfileRequested Then
+    SafeResetProfileFolder installDir, profileDir
+End If
 
 ' Extract embedded all-in-one ZIP payload into %LOCALAPPDATA%\\xprobe\\
 If Not ExtractEmbeddedPayload(installDir) Then
@@ -921,12 +949,20 @@ Else
     launchArgs = ""
 End If
 
+' Write explicit profile-reset helper script into %LOCALAPPDATA%\\xprobe\\reset_profile.vbs
+resetScriptPath = fso.BuildPath(installDir, "reset_profile.vbs")
+WriteResetProfileHelper resetScriptPath
+
 ' Create Desktop and Start Menu shortcuts
 desktopDir = shell.SpecialFolders("Desktop")
 CreateAppShortcut fso.BuildPath(desktopDir, "xprobe.lnk"), browserExe, launchArgs, installDir, iconPath
 
 startMenuDir = shell.SpecialFolders("Programs")
 CreateAppShortcut fso.BuildPath(startMenuDir, "xprobe.lnk"), browserExe, launchArgs, installDir, iconPath
+CreateAppShortcut fso.BuildPath(startMenuDir, "xprobe (Reset Profile).lnk"), _
+                  shell.ExpandEnvironmentStrings("%SystemRoot%\\System32\\wscript.exe"), _
+                  "//nologo " & Chr(34) & resetScriptPath & Chr(34), _
+                  installDir, iconPath
 
 answer = MsgBox("xprobe v{version} has been installed to:" & vbCrLf & _
                 installDir & vbCrLf & vbCrLf & _
@@ -949,6 +985,71 @@ Sub SafeDeleteSubfolder(folderPath)
         fso.DeleteFolder folderPath, True
     End If
     On Error GoTo 0
+End Sub
+
+Sub SafeResetProfileFolder(expectedInstallDir, targetProfileDir)
+    If expectedInstallDir = "" Or targetProfileDir = "" Then Exit Sub
+    If LCase(fso.GetParentFolderName(targetProfileDir)) <> LCase(expectedInstallDir) Then Exit Sub
+    If LCase(fso.GetFileName(targetProfileDir)) <> "profile" Then Exit Sub
+    SafeDeleteSubfolder targetProfileDir
+    If fso.FolderExists(targetProfileDir) Then
+        MsgBox "Could not fully reset the xprobe profile folder because some files are still in use:" & vbCrLf & _
+               targetProfileDir & vbCrLf & vbCrLf & _
+               "Close all xprobe/Chromium windows and run the installer with --reset-profile again.", _
+               vbExclamation, "xprobe Profile Reset"
+    End If
+End Sub
+
+Sub WriteResetProfileHelper(helperPath)
+    Dim ts
+    Set ts = fso.CreateTextFile(helperPath, True)
+    ts.WriteLine "Option Explicit"
+    ts.WriteLine "Dim fso, shell, localAppData, installDir, profileDir, indexPath, indexUrl, browserExe, launchArgs"
+    ts.WriteLine "Set fso = CreateObject(\"\"Scripting.FileSystemObject\"\")"
+    ts.WriteLine "Set shell = CreateObject(\"\"WScript.Shell\"\")"
+    ts.WriteLine "localAppData = shell.ExpandEnvironmentStrings(\"\"%LOCALAPPDATA%\"\")"
+    ts.WriteLine "If localAppData = \"\"\"\" Or localAppData = \"\"%LOCALAPPDATA%\"\" Then WScript.Quit 1"
+    ts.WriteLine "installDir = fso.BuildPath(localAppData, \"\"xprobe\"\")"
+    ts.WriteLine "profileDir = fso.BuildPath(installDir, \"\"profile\"\")"
+    ts.WriteLine "If LCase(fso.GetParentFolderName(profileDir)) = LCase(installDir) And LCase(fso.GetFileName(profileDir)) = \"\"profile\"\" Then"
+    ts.WriteLine "    If fso.FolderExists(profileDir) Then"
+    ts.WriteLine "        On Error Resume Next"
+    ts.WriteLine "        fso.DeleteFolder profileDir, True"
+    ts.WriteLine "        On Error GoTo 0"
+    ts.WriteLine "        If fso.FolderExists(profileDir) Then"
+    ts.WriteLine "            MsgBox \"\"Could not fully reset the xprobe profile folder because some files are still in use.\"\" & vbCrLf & vbCrLf & \"\"Close all xprobe/Chromium windows and run xprobe (Reset Profile) again.\"\", vbExclamation, \"\"xprobe Reset Profile\"\""
+    ts.WriteLine "            WScript.Quit 1"
+    ts.WriteLine "        End If"
+    ts.WriteLine "    End If"
+    ts.WriteLine "End If"
+    ts.WriteLine "indexPath = fso.BuildPath(installDir, \"\"index.html\"\")"
+    ts.WriteLine "If Not fso.FileExists(indexPath) Then WScript.Quit 0"
+    ts.WriteLine "indexUrl = \"\"file:///\"\" & Replace(Replace(indexPath, \"\"\\\"\", \"\"/\"\"), \"\" \"\", \"\"%20\"\") & \"\"?installed=1\"\""
+    ts.WriteLine "Dim candidates, i, p"
+    ts.WriteLine "candidates = Array( _"
+    ts.WriteLine "    shell.ExpandEnvironmentStrings(\"\"%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe\"\"), _"
+    ts.WriteLine "    shell.ExpandEnvironmentStrings(\"\"%ProgramFiles(x86)%\\Google\\Chrome\\Application\\chrome.exe\"\"), _"
+    ts.WriteLine "    shell.ExpandEnvironmentStrings(\"\"%LOCALAPPDATA%\\Google\\Chrome\\Application\\chrome.exe\"\"), _"
+    ts.WriteLine "    shell.ExpandEnvironmentStrings(\"\"%ProgramFiles(x86)%\\Microsoft\\Edge\\Application\\msedge.exe\"\"), _"
+    ts.WriteLine "    shell.ExpandEnvironmentStrings(\"\"%ProgramFiles%\\Microsoft\\Edge\\Application\\msedge.exe\"\"), _"
+    ts.WriteLine "    shell.ExpandEnvironmentStrings(\"\"%ProgramFiles%\\BraveSoftware\\Brave-Browser\\Application\\brave.exe\"\"), _"
+    ts.WriteLine "    shell.ExpandEnvironmentStrings(\"\"%LOCALAPPDATA%\\BraveSoftware\\Brave-Browser\\Application\\brave.exe\"\") _"
+    ts.WriteLine ")"
+    ts.WriteLine "browserExe = \"\"\"\""
+    ts.WriteLine "For i = LBound(candidates) To UBound(candidates)"
+    ts.WriteLine "    p = candidates(i)"
+    ts.WriteLine "    If fso.FileExists(p) Then"
+    ts.WriteLine "        browserExe = p"
+    ts.WriteLine "        Exit For"
+    ts.WriteLine "    End If"
+    ts.WriteLine "Next"
+    ts.WriteLine "If browserExe <> \"\"\"\" Then"
+    ts.WriteLine "    launchArgs = \"\"--app=\"\" & Chr(34) & indexUrl & Chr(34) & \"\" --user-data-dir=\"\" & Chr(34) & profileDir & Chr(34) & \"\" --no-first-run --no-default-browser-check\"\""
+    ts.WriteLine "    shell.Run Chr(34) & browserExe & Chr(34) & \"\" \"\" & launchArgs, 1, False"
+    ts.WriteLine "Else"
+    ts.WriteLine "    shell.Run Chr(34) & indexPath & Chr(34), 1, False"
+    ts.WriteLine "End If"
+    ts.Close
 End Sub
 
 Function ExtractEmbeddedPayload(targetDir)
@@ -1115,7 +1216,27 @@ set -euo pipefail
 APP_DIR="$HOME/.local/share/xprobe"
 URL="file://${APP_DIR}/index.html?installed=1"
 PROFILE_DIR="${APP_DIR}/profile"
+
+RESET_PROFILE=0
+for arg in "$@"; do
+  case "$arg" in
+    --reset-profile)
+      RESET_PROFILE=1
+      ;;
+  esac
+done
+
+if [ "$RESET_PROFILE" -eq 1 ]; then
+  if [ -n "${HOME:-}" ] && [ "$PROFILE_DIR" = "${HOME}/.local/share/xprobe/profile" ] && [ ! -L "$APP_DIR" ] && [ ! -L "$PROFILE_DIR" ] && [ -d "$PROFILE_DIR" ]; then
+    rm -rf -- "$PROFILE_DIR"
+  fi
+fi
+
 mkdir -p "$PROFILE_DIR"
+
+if [ "${XPROBE_NO_LAUNCH:-0}" = "1" ]; then
+  exit 0
+fi
 
 for cmd in google-chrome google-chrome-stable microsoft-edge microsoft-edge-stable brave-browser chromium chromium-browser; do
   if command -v "$cmd" >/dev/null 2>&1; then
@@ -1133,11 +1254,16 @@ Version=1.0
 Type=Application
 Name=xprobe
 Comment=Standalone Offline Schematic <-> PCB Cross-Probe Viewer
-Exec=${INSTALL_DIR}/launch.sh
+Exec=\\"${INSTALL_DIR}/launch.sh\\"
 Icon=${INSTALL_DIR}/icons/icon-512.png
 Terminal=false
 Categories=Development;Electronics;Engineering;
 StartupNotify=true
+Actions=reset-profile;
+
+[Desktop Action reset-profile]
+Name=Reset Profile
+Exec=\\"${INSTALL_DIR}/launch.sh\\" --reset-profile
 "
 
 printf '%s' "$DESKTOP_ENTRY" > "$APPS_DIR/xprobe.desktop"
@@ -1432,6 +1558,7 @@ import android.os.Bundle;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
+import android.webkit.CookieManager;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -1495,9 +1622,8 @@ public class MainActivity extends Activity {{
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
-        settings.setDatabaseEnabled(true);
         settings.setAllowFileAccess(false);
-        settings.setAllowContentAccess(true);
+        settings.setAllowContentAccess(false);
         settings.setAllowFileAccessFromFileURLs(false);
         settings.setAllowUniversalAccessFromFileURLs(false);
         settings.setUseWideViewPort(true);
@@ -1507,11 +1633,16 @@ public class MainActivity extends Activity {{
         settings.setDisplayZoomControls(false);
         settings.setMediaPlaybackRequiresUserGesture(false);
 
+        CookieManager cookieManager = CookieManager.getInstance();
+        cookieManager.setAcceptCookie(false);
+        cookieManager.setAcceptThirdPartyCookies(webView, false);
+        cookieManager.removeAllCookies(null);
+
         webView.setWebViewClient(new WebViewClient() {{
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {{
-                Uri uri = request.getUrl();
-                if (uri != null && "https".equalsIgnoreCase(uri.getScheme()) && APP_HOST.equalsIgnoreCase(uri.getHost())) {{
+                Uri uri = request != null ? request.getUrl() : null;
+                if (isTrustedAppOrigin(uri)) {{
                     return serveLocalAsset(uri.getPath());
                 }}
                 return makeErrorResponse(403, "Blocked");
@@ -1519,18 +1650,22 @@ public class MainActivity extends Activity {{
 
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {{
-                Uri uri = request.getUrl();
-                if (uri != null && APP_HOST.equalsIgnoreCase(uri.getHost())) {{
+                Uri uri = request != null ? request.getUrl() : null;
+                if (isTrustedAppOrigin(uri)) {{
                     return false;
                 }}
-                if (uri != null && ("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))) {{
-                    try {{
-                        startActivity(new Intent(Intent.ACTION_VIEW, uri));
-                        return true;
-                    }} catch (Exception ignored) {{
+                if (uri != null) {{
+                    String scheme = uri.getScheme();
+                    if ("http".equalsIgnoreCase(scheme)
+                            || "https".equalsIgnoreCase(scheme)
+                            || "mailto".equalsIgnoreCase(scheme)) {{
+                        try {{
+                            startActivity(new Intent(Intent.ACTION_VIEW, uri));
+                        }} catch (Exception ignored) {{
+                        }}
                     }}
                 }}
-                return false;
+                return true;
             }}
         }});
 
@@ -1539,6 +1674,10 @@ public class MainActivity extends Activity {{
             public void onPermissionRequest(final PermissionRequest request) {{
                 runOnUiThread(() -> {{
                     if (request == null) return;
+                    if (!isTrustedAppOrigin(request.getOrigin())) {{
+                        request.deny();
+                        return;
+                    }}
                     String[] res = request.getResources();
                     boolean wantsVideo = false;
                     if (res != null) {{
@@ -1601,6 +1740,16 @@ public class MainActivity extends Activity {{
         }}
     }}
 
+    private static boolean isTrustedAppOrigin(Uri origin) {{
+        if (origin == null) {{
+            return false;
+        }}
+        int port = origin.getPort();
+        return "https".equalsIgnoreCase(origin.getScheme())
+            && APP_HOST.equalsIgnoreCase(origin.getHost())
+            && (port == -1 || port == 443);
+    }}
+
     private WebResourceResponse serveLocalAsset(String rawPath) {{
         String rel = (rawPath == null || rawPath.isEmpty() || "/".equals(rawPath))
             ? "index.html"
@@ -1618,8 +1767,8 @@ public class MainActivity extends Activity {{
             headers.put("Cache-Control", "no-cache");
             headers.put("X-Content-Type-Options", "nosniff");
             headers.put("Referrer-Policy", "no-referrer");
-            headers.put("Permissions-Policy", "camera=(self)");
-            headers.put("Content-Security-Policy", "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; worker-src 'self' blob:; connect-src 'self' data: blob:; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+            headers.put("Permissions-Policy", "camera=(self), microphone=(), geolocation=(), payment=(), usb=(), bluetooth=()");
+            headers.put("Content-Security-Policy", "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; worker-src 'self' blob:; connect-src 'self' data: blob:; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
             return new WebResourceResponse(mime, encoding, 200, "OK", headers, stream);
         }} catch (IOException e) {{
             return makeErrorResponse(404, "Not Found");
@@ -1648,6 +1797,7 @@ public class MainActivity extends Activity {{
         if (p.endsWith(".png")) return "image/png";
         if (p.endsWith(".webp")) return "image/webp";
         if (p.endsWith(".ico")) return "image/x-icon";
+        if (p.endsWith(".txt") || p.equals("license") || p.endsWith("/license")) return "text/plain";
         return "application/octet-stream";
     }}
 
@@ -1667,7 +1817,7 @@ public class MainActivity extends Activity {{
             pendingWebPermissionRequest = null;
             boolean granted = grantResults != null && grantResults.length > 0
                 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
-            if (granted) {{
+            if (granted && isTrustedAppOrigin(req.getOrigin())) {{
                 req.grant(new String[]{{PermissionRequest.RESOURCE_VIDEO_CAPTURE}});
             }} else {{
                 req.deny();
@@ -1889,6 +2039,11 @@ def write_standalone_pwa(
         (VENDOR_DIR / "icons" / "icon-512.png", icons_out / "icon-512.png"),
         (VENDOR_DIR / "icons" / "buycoffee-primary--en.png", icons_out / "buycoffee-primary--en.png"),
         (VENDOR_DIR / "icons" / "buycoffee-white--en.png", icons_out / "buycoffee-white--en.png"),
+        (VENDOR_DIR / "fonts" / "roboto-400.woff2", fonts_out / "roboto-400.woff2"),
+        (VENDOR_DIR / "fonts" / "roboto-600.woff2", fonts_out / "roboto-600.woff2"),
+        (VENDOR_DIR / "fonts" / "roboto-mono-400.woff2", fonts_out / "roboto-mono-400.woff2"),
+        (VENDOR_DIR / "fonts" / "roboto-mono-600.woff2", fonts_out / "roboto-mono-600.woff2"),
+        (VENDOR_DIR / "fonts" / "roboto-mono-700.woff2", fonts_out / "roboto-mono-700.woff2"),
         (VENDOR_DIR / "fonts" / "space-grotesk-500.woff2", fonts_out / "space-grotesk-500.woff2"),
         (VENDOR_DIR / "fonts" / "space-grotesk-700.woff2", fonts_out / "space-grotesk-700.woff2"),
         (VENDOR_DIR / "howto" / "mode-cross-probe.webp", howto_out / "mode-cross-probe.webp"),
@@ -1896,6 +2051,8 @@ def write_standalone_pwa(
         (VENDOR_DIR / "howto" / "mode-pcb.webp", howto_out / "mode-pcb.webp"),
         (VENDOR_DIR / "howto" / "mode-3d.webp", howto_out / "mode-3d.webp"),
         (VENDOR_DIR / "howto" / "mode-ar.webp", howto_out / "mode-ar.webp"),
+        (LICENSE_PATH, pwa_dir / "LICENSE"),
+        (THIRD_PARTY_LICENSES_PATH, pwa_dir / "THIRD_PARTY_LICENSES.txt"),
     ]
     for src, dst in required_assets:
         if not src.is_file():
@@ -1926,6 +2083,8 @@ def write_standalone_pwa(
         + app_js_template.encode("utf-8")
         + (pwa_dir / "processor.js").read_bytes()
         + (vendor_out / "ar_engine.js").read_bytes()
+        + (pwa_dir / "LICENSE").read_bytes()
+        + (pwa_dir / "THIRD_PARTY_LICENSES.txt").read_bytes()
         + _PWA_MANIFEST_JSON.encode("utf-8")
         + _PWA_SERVICE_WORKER_BODY.encode("utf-8")
     ).hexdigest()[:10]

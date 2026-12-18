@@ -26,8 +26,17 @@ release/
 *.log
 *.tmp
 
-# Local agent workflow instructions
+# Local agent workflow instructions & Stitch Loop data
 AGENTS.md
+stitch/
+
+# Cloudflare local state & config (keep deployment IDs/tokens out of git)
+.wrangler/
+.dev.vars
+.dev.vars.*
+wrangler.toml
+wrangler.json
+wrangler.jsonc
 
 # Confidential data: credentials, passwords, logins, keys, certificates, env files
 .env
