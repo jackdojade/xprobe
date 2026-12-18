@@ -992,6 +992,12 @@ Sub SafeResetProfileFolder(expectedInstallDir, targetProfileDir)
     If LCase(fso.GetParentFolderName(targetProfileDir)) <> LCase(expectedInstallDir) Then Exit Sub
     If LCase(fso.GetFileName(targetProfileDir)) <> "profile" Then Exit Sub
     SafeDeleteSubfolder targetProfileDir
+    If fso.FolderExists(targetProfileDir) Then
+        MsgBox "Could not fully reset the xprobe profile folder because some files are still in use:" & vbCrLf & _
+               targetProfileDir & vbCrLf & vbCrLf & _
+               "Close all xprobe/Chromium windows and run the installer with --reset-profile again.", _
+               vbExclamation, "xprobe Profile Reset"
+    End If
 End Sub
 
 Sub WriteResetProfileHelper(helperPath)
@@ -1010,11 +1016,15 @@ Sub WriteResetProfileHelper(helperPath)
     ts.WriteLine "        On Error Resume Next"
     ts.WriteLine "        fso.DeleteFolder profileDir, True"
     ts.WriteLine "        On Error GoTo 0"
+    ts.WriteLine "        If fso.FolderExists(profileDir) Then"
+    ts.WriteLine "            MsgBox \"\"Could not fully reset the xprobe profile folder because some files are still in use.\"\" & vbCrLf & vbCrLf & \"\"Close all xprobe/Chromium windows and run xprobe (Reset Profile) again.\"\", vbExclamation, \"\"xprobe Reset Profile\"\""
+    ts.WriteLine "            WScript.Quit 1"
+    ts.WriteLine "        End If"
     ts.WriteLine "    End If"
     ts.WriteLine "End If"
     ts.WriteLine "indexPath = fso.BuildPath(installDir, \"\"index.html\"\")"
     ts.WriteLine "If Not fso.FileExists(indexPath) Then WScript.Quit 0"
-    ts.WriteLine "indexUrl = \"\"file:///\"\" & Replace(Replace(indexPath, \"\"\\\"\", \"\"/\"\"), \"\" \"\", \"\"%20\"\") & \"\"?installed=1\"\"\""
+    ts.WriteLine "indexUrl = \"\"file:///\"\" & Replace(Replace(indexPath, \"\"\\\"\", \"\"/\"\"), \"\" \"\", \"\"%20\"\") & \"\"?installed=1\"\""
     ts.WriteLine "Dim candidates, i, p"
     ts.WriteLine "candidates = Array( _"
     ts.WriteLine "    shell.ExpandEnvironmentStrings(\"\"%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe\"\"), _"
@@ -1025,7 +1035,7 @@ Sub WriteResetProfileHelper(helperPath)
     ts.WriteLine "    shell.ExpandEnvironmentStrings(\"\"%ProgramFiles%\\BraveSoftware\\Brave-Browser\\Application\\brave.exe\"\"), _"
     ts.WriteLine "    shell.ExpandEnvironmentStrings(\"\"%LOCALAPPDATA%\\BraveSoftware\\Brave-Browser\\Application\\brave.exe\"\") _"
     ts.WriteLine ")"
-    ts.WriteLine "browserExe = \"\"\"\"\""
+    ts.WriteLine "browserExe = \"\"\"\""
     ts.WriteLine "For i = LBound(candidates) To UBound(candidates)"
     ts.WriteLine "    p = candidates(i)"
     ts.WriteLine "    If fso.FileExists(p) Then"
@@ -1034,7 +1044,7 @@ Sub WriteResetProfileHelper(helperPath)
     ts.WriteLine "    End If"
     ts.WriteLine "Next"
     ts.WriteLine "If browserExe <> \"\"\"\" Then"
-    ts.WriteLine "    launchArgs = \"\"--app=\"\" & Chr(34) & indexUrl & Chr(34) & \"\" --user-data-dir=\"\" & Chr(34) & profileDir & Chr(34) & \"\" --no-first-run --no-default-browser-check\"\"\""
+    ts.WriteLine "    launchArgs = \"\"--app=\"\" & Chr(34) & indexUrl & Chr(34) & \"\" --user-data-dir=\"\" & Chr(34) & profileDir & Chr(34) & \"\" --no-first-run --no-default-browser-check\"\""
     ts.WriteLine "    shell.Run Chr(34) & browserExe & Chr(34) & \"\" \"\" & launchArgs, 1, False"
     ts.WriteLine "Else"
     ts.WriteLine "    shell.Run Chr(34) & indexPath & Chr(34), 1, False"
@@ -1244,7 +1254,7 @@ Version=1.0
 Type=Application
 Name=xprobe
 Comment=Standalone Offline Schematic <-> PCB Cross-Probe Viewer
-Exec=${INSTALL_DIR}/launch.sh
+Exec=\\"${INSTALL_DIR}/launch.sh\\"
 Icon=${INSTALL_DIR}/icons/icon-512.png
 Terminal=false
 Categories=Development;Electronics;Engineering;
@@ -1253,7 +1263,7 @@ Actions=reset-profile;
 
 [Desktop Action reset-profile]
 Name=Reset Profile
-Exec=${INSTALL_DIR}/launch.sh --reset-profile
+Exec=\\"${INSTALL_DIR}/launch.sh\\" --reset-profile
 "
 
 printf '%s' "$DESKTOP_ENTRY" > "$APPS_DIR/xprobe.desktop"

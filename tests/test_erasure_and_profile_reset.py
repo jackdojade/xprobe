@@ -17,6 +17,46 @@ if str(SOURCE_DIR) not in sys.path:
 import viewer_builder  # noqa: E402
 
 
+def _extract_vbs_string_literal(literal: str) -> tuple[str, str]:
+    """Parse one VBScript double-quoted string literal and return (value, remainder)."""
+    if not literal.startswith('"'):
+        raise AssertionError(f"Expected opening quote in VBScript literal: {literal!r}")
+    i = 1
+    chars: list[str] = []
+    while i < len(literal):
+        ch = literal[i]
+        if ch == '"':
+            if i + 1 < len(literal) and literal[i + 1] == '"':
+                chars.append('"')
+                i += 2
+            else:
+                return "".join(chars), literal[i + 1 :]
+        else:
+            chars.append(ch)
+            i += 1
+    raise AssertionError(f"Unterminated VBScript string literal: {literal!r}")
+
+
+def _assert_vbs_strings_well_formed(testcase: unittest.TestCase, text: str, label: str) -> None:
+    """Validate that every non-comment, non-payload line has balanced VBScript string literals."""
+    for lineno, line in enumerate(text.splitlines(), 1):
+        stripped = line.lstrip()
+        if not stripped or stripped.startswith("'"):
+            continue
+        i = 0
+        while i < len(stripped):
+            if stripped[i] == "'":
+                break
+            if stripped[i] == '"':
+                _, rest = _extract_vbs_string_literal(stripped[i:])
+                stripped = rest
+                i = 0
+                continue
+            i += 1
+        # Unclosed strings raise AssertionError above; double-check no stray odd quotes remain
+        testcase.assertNotIn('"', stripped, f"{label} line {lineno} has malformed quote state")
+
+
 class ErasureAndDesktopProfileResetTests(unittest.TestCase):
     def test_clear_local_data_covers_all_eight_surfaces_and_disclosures(self) -> None:
         html_inline = viewer_builder.render_standalone_viewer_html(None, pwa=False)
@@ -70,7 +110,7 @@ class ErasureAndDesktopProfileResetTests(unittest.TestCase):
                 version="test",
             )
 
-            fake_home = tmp_path / "home"
+            fake_home = tmp_path / "fake home"
             fake_home.mkdir()
             unrelated_dir = fake_home / ".local" / "share" / "unrelated_app"
             unrelated_dir.mkdir(parents=True)
@@ -91,8 +131,10 @@ class ErasureAndDesktopProfileResetTests(unittest.TestCase):
 
             self.assertTrue(launch_sh.is_file())
             self.assertTrue(profile_dir.is_dir())
-            self.assertIn("[Desktop Action reset-profile]", desktop_file.read_text(encoding="utf-8"))
-            self.assertIn("launch.sh --reset-profile", desktop_file.read_text(encoding="utf-8"))
+            desktop_text = desktop_file.read_text(encoding="utf-8")
+            self.assertIn(f'Exec="{launch_sh}"', desktop_text)
+            self.assertIn("[Desktop Action reset-profile]", desktop_text)
+            self.assertIn(f'Exec="{launch_sh}" --reset-profile', desktop_text)
 
             # Seed profile data
             profile_marker = profile_dir / "Local State"
@@ -140,13 +182,47 @@ class ErasureAndDesktopProfileResetTests(unittest.TestCase):
             self.assertIn('resetScriptPath = fso.BuildPath(installDir, "reset_profile.vbs")', vbs_text)
             self.assertIn("WriteResetProfileHelper resetScriptPath", vbs_text)
             self.assertIn('"xprobe (Reset Profile).lnk"', vbs_text)
-            # Guards deletion strictly to xprobe\profile
+            # Guards deletion strictly to xprobe\profile and warns if locked
             self.assertIn('LCase(fso.GetParentFolderName(targetProfileDir)) <> LCase(expectedInstallDir)', vbs_text)
             self.assertIn('LCase(fso.GetFileName(targetProfileDir)) <> "profile"', vbs_text)
+            self.assertIn("If fso.FolderExists(targetProfileDir) Then", vbs_text)
             self.assertIn(
                 'LCase(fso.GetParentFolderName(profileDir)) = LCase(installDir) And LCase(fso.GetFileName(profileDir)) = ""profile""',
                 vbs_text,
             )
+
+            # Strict VBScript string-literal validation on outer installer
+            _assert_vbs_strings_well_formed(self, vbs_text, "Install_xprobe.vbs")
+
+            # Extract and validate every line emitted into reset_profile.vbs
+            helper_lines: list[str] = []
+            in_helper = False
+            for line in vbs_text.splitlines():
+                stripped = line.strip()
+                if stripped.startswith("Sub WriteResetProfileHelper"):
+                    in_helper = True
+                    continue
+                if in_helper and stripped == "End Sub":
+                    break
+                if in_helper and stripped.startswith("ts.WriteLine "):
+                    val, rest = _extract_vbs_string_literal(stripped.split("ts.WriteLine ", 1)[1])
+                    self.assertEqual(rest.strip(), "", f"Unexpected trailing tokens after ts.WriteLine: {rest!r}")
+                    helper_lines.append(val)
+
+            self.assertGreater(len(helper_lines), 20)
+            helper_text = "\n".join(helper_lines)
+            _assert_vbs_strings_well_formed(self, helper_text, "reset_profile.vbs")
+            self.assertIn(
+                'indexUrl = "file:///" & Replace(Replace(indexPath, "\\", "/"), " ", "%20") & "?installed=1"',
+                helper_text,
+            )
+            self.assertIn('browserExe = ""', helper_text)
+            self.assertIn(
+                'launchArgs = "--app=" & Chr(34) & indexUrl & Chr(34) & " --user-data-dir=" & Chr(34) & profileDir & Chr(34) & " --no-first-run --no-default-browser-check"',
+                helper_text,
+            )
+            self.assertIn("MsgBox \"Could not fully reset the xprobe profile folder", helper_text)
+            self.assertIn("WScript.Quit 1", helper_text)
 
 
 if __name__ == "__main__":
