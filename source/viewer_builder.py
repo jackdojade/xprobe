@@ -101,12 +101,7 @@ def _load_local_env() -> dict[str, str]:
     return env_vals
 
 
-_EXTERNAL_FONT_TAGS = """  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;600&family=Roboto+Mono:wght@400;600&display=swap" rel="stylesheet" />"""
-
-_PWA_HEAD_TAGS = """  <meta name="referrer" content="no-referrer" />
-  <meta name="theme-color" content="#131314" />
+_PWA_HEAD_TAGS = """  <meta name="theme-color" content="#131314" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="xprobe" />
@@ -193,6 +188,11 @@ const APP_SHELL_ASSETS = [
   './icons/icon-512.png',
   './icons/buycoffee-primary--en.png',
   './icons/buycoffee-white--en.png',
+  './fonts/roboto-400.woff2',
+  './fonts/roboto-600.woff2',
+  './fonts/roboto-mono-400.woff2',
+  './fonts/roboto-mono-600.woff2',
+  './fonts/roboto-mono-700.woff2',
   './fonts/space-grotesk-500.woff2',
   './fonts/space-grotesk-700.woff2',
   './howto/mode-cross-probe.webp',
@@ -730,7 +730,6 @@ def render_standalone_viewer_html(
         .replace("__HTML_HEADER_COMMENT__", _html_header_comment(version))
         .replace("__TITLE__", html_escape(doc_title))
         .replace("__PWA_HEAD_TAGS__", _PWA_HEAD_TAGS if pwa else "")
-        .replace("__FONT_HEAD_TAGS__", "" if pwa else _EXTERNAL_FONT_TAGS)
         .replace("__APP_VERSION__", html_escape(version))
         .replace("__CROSSPROBE_CSS__", CROSSPROBE_CSS.strip())
         .replace("__CROSSPROBE_PANEL_HTML__", active_panel.strip())
@@ -1907,6 +1906,11 @@ def write_standalone_pwa(
         (VENDOR_DIR / "icons" / "icon-512.png", icons_out / "icon-512.png"),
         (VENDOR_DIR / "icons" / "buycoffee-primary--en.png", icons_out / "buycoffee-primary--en.png"),
         (VENDOR_DIR / "icons" / "buycoffee-white--en.png", icons_out / "buycoffee-white--en.png"),
+        (VENDOR_DIR / "fonts" / "roboto-400.woff2", fonts_out / "roboto-400.woff2"),
+        (VENDOR_DIR / "fonts" / "roboto-600.woff2", fonts_out / "roboto-600.woff2"),
+        (VENDOR_DIR / "fonts" / "roboto-mono-400.woff2", fonts_out / "roboto-mono-400.woff2"),
+        (VENDOR_DIR / "fonts" / "roboto-mono-600.woff2", fonts_out / "roboto-mono-600.woff2"),
+        (VENDOR_DIR / "fonts" / "roboto-mono-700.woff2", fonts_out / "roboto-mono-700.woff2"),
         (VENDOR_DIR / "fonts" / "space-grotesk-500.woff2", fonts_out / "space-grotesk-500.woff2"),
         (VENDOR_DIR / "fonts" / "space-grotesk-700.woff2", fonts_out / "space-grotesk-700.woff2"),
         (VENDOR_DIR / "howto" / "mode-cross-probe.webp", howto_out / "mode-cross-probe.webp"),

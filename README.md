@@ -102,6 +102,6 @@ python3 source/launch_viewer.py --open
 
 ## License and Third-Party Components
 
-Copyright 2026 Viktar Hryhoryeu. Licensed under the **Apache License, Version 2.0**. Refer to [LICENSE](LICENSE) for full license terms and third-party notices (Mozilla PDF.js, OpenCV.js, Space Grotesk, Google Material Icons and Material Symbols, and buycoffee.to brand assets).
+Copyright 2026 Viktar Hryhoryeu. Licensed under the **Apache License, Version 2.0**. Refer to [LICENSE](LICENSE) for full license terms and third-party notices (Mozilla PDF.js, OpenCV.js, Roboto, Roboto Mono, Space Grotesk, Google Material Icons and Material Symbols, and buycoffee.to brand assets).
 
 External sources (no code or files included): `arucogrid.com` (Sebastian Bitsch, all rights reserved), `ARDW` (`ubicomplab/ar-debug-workbench`, GPL-3.0), and `KiCad` (`kicad.org`, GPL-3.0-or-later).

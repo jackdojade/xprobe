@@ -16024,10 +16024,45 @@ __HTML_HEADER_COMMENT__<html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="referrer" content="no-referrer" />
   <title>__TITLE__</title>
 __PWA_HEAD_TAGS__
-__FONT_HEAD_TAGS__
   <style>
+    @font-face {
+      font-family: 'Roboto';
+      font-style: normal;
+      font-weight: 400;
+      font-display: swap;
+      src: url('./fonts/roboto-400.woff2') format('woff2');
+    }
+    @font-face {
+      font-family: 'Roboto';
+      font-style: normal;
+      font-weight: 600;
+      font-display: swap;
+      src: url('./fonts/roboto-600.woff2') format('woff2');
+    }
+    @font-face {
+      font-family: 'Roboto Mono';
+      font-style: normal;
+      font-weight: 400;
+      font-display: swap;
+      src: url('./fonts/roboto-mono-400.woff2') format('woff2');
+    }
+    @font-face {
+      font-family: 'Roboto Mono';
+      font-style: normal;
+      font-weight: 600;
+      font-display: swap;
+      src: url('./fonts/roboto-mono-600.woff2') format('woff2');
+    }
+    @font-face {
+      font-family: 'Roboto Mono';
+      font-style: normal;
+      font-weight: 700;
+      font-display: swap;
+      src: url('./fonts/roboto-mono-700.woff2') format('woff2');
+    }
     @font-face {
       font-family: 'Space Grotesk';
       font-style: normal;
@@ -19117,6 +19152,7 @@ __CROSSPROBE_PANEL_HTML__
       <p><strong>Third-Party Components:</strong></p>
       <p>&bull; <strong>Mozilla PDF.js (v4.10.38)</strong> &mdash; Copyright Mozilla Foundation. Licensed under the Apache License, Version 2.0.<br />
       &bull; <strong>OpenCV.js (v4.10.0)</strong> &mdash; Copyright OpenCV team, Intel Corporation, and contributors (compiled with Emscripten, MIT/NCSA). Licensed under the Apache License, Version 2.0.<br />
+      &bull; <strong>Roboto and Roboto Mono Fonts</strong> &mdash; Copyright Google LLC. Licensed under the Apache License, Version 2.0.<br />
       &bull; <strong>Space Grotesk Font</strong> &mdash; Copyright Florian Karsten. Licensed under the SIL Open Font License, Version 1.1 (OFL-1.1).<br />
       &bull; <strong>Google Material Icons and Material Symbols</strong> &mdash; Copyright Google LLC. Licensed under the Apache License, Version 2.0.<br />
       &bull; <strong>buycoffee.to Button Graphics</strong> &mdash; Trademarks and brand assets of buycoffee.to (Coffee Cup Sp. z o.o.). Used only to link to the author&apos;s support page and excluded from the Apache-2.0 license.</p>
