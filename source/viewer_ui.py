@@ -17735,18 +17735,28 @@ __PWA_HEAD_TAGS__
       scrollbar-width: thin;
       scrollbar-color: var(--gem-hover) transparent;
     }
+    .gem-search-results[hidden] {
+      display: none;
+    }
     .gem-search-section-lbl {
-      padding: 8px 12px 6px;
+      padding: 12px 26px 6px;
       font-size: 12.5px;
       font-weight: 500;
       color: var(--gem-muted);
+      flex-shrink: 0;
+    }
+    .gem-search-section-lbl[hidden] {
+      display: none;
     }
     .gem-search-no-results {
-      padding: 28px 16px;
+      padding: 32px 30px;
       text-align: center;
       font-size: 14px;
       line-height: 1.5;
       color: var(--gem-muted);
+    }
+    .gem-search-no-results:empty {
+      padding: 0;
     }
     .gem-search-item {
       display: flex;
@@ -19811,7 +19821,7 @@ __CROSSPROBE_PANEL_HTML__
       <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
         <path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z" />
       </svg>
-      <input type="text" id="gem-search-input" placeholder="Search items" autocomplete="off" spellcheck="false" />
+      <input type="text" id="gem-search-input" placeholder="Search items" aria-label="Search items" role="combobox" aria-autocomplete="list" aria-controls="gem-search-results" aria-expanded="false" autocomplete="off" spellcheck="false" />
       <button type="button" class="gem-search-clear-btn" id="gem-search-clear" aria-label="Clear search">Clear</button>
       <button type="button" class="gem-search-close-btn" id="gem-search-close" aria-label="Close search">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
@@ -19820,7 +19830,9 @@ __CROSSPROBE_PANEL_HTML__
         </svg>
       </button>
     </div>
-    <div class="gem-search-results" id="gem-search-results" role="listbox" aria-label="Search results"></div>
+    <div class="gem-search-section-lbl" id="gem-search-section-lbl" hidden></div>
+    <div class="gem-search-no-results" id="gem-search-status" role="status" aria-live="polite"></div>
+    <div class="gem-search-results" id="gem-search-results" role="listbox" aria-label="Search results" hidden></div>
   </div>
 </div>
 
@@ -20174,6 +20186,8 @@ GEMINI_SHELL_JS = r"""
   const searchClose = document.getElementById('gem-search-close');
   const searchInput = document.getElementById('gem-search-input');
   const searchClear = document.getElementById('gem-search-clear');
+  const searchSectionLbl = document.getElementById('gem-search-section-lbl');
+  const searchStatus = document.getElementById('gem-search-status');
   const searchResults = document.getElementById('gem-search-results');
   const settingsBtn = document.getElementById('gem-settings-btn');
   const settingsModal = document.getElementById('gem-settings-modal');
@@ -21174,6 +21188,11 @@ GEMINI_SHELL_JS = r"""
     if (!searchModal) return;
     if (modalManager) modalManager.close(searchModal, opts);
     else searchModal.classList.remove('open');
+    activeResultIdx = -1;
+    if (searchInput) {
+      searchInput.setAttribute('aria-expanded', 'false');
+      searchInput.removeAttribute('aria-activedescendant');
+    }
   }
 
   if (searchBtn) searchBtn.addEventListener('click', () => { collapseIfCompact(); openSearch({ trigger: searchBtn, fallbackTrigger: [searchBtn, searchBtnTop, topbarMenuBtn] }); });
@@ -22277,6 +22296,32 @@ GEMINI_SHELL_JS = r"""
     return sel.some(s => s.type === m.type && s.id === m.id);
   }
 
+  function syncSearchActiveDescendant() {
+    if (!searchInput) return;
+    const isOpen = Boolean(searchModal && searchModal.classList.contains('open'));
+    if (!isOpen || searchResults.hidden || activeResultIdx < 0 || activeResultIdx >= currentMatches.length) {
+      searchInput.removeAttribute('aria-activedescendant');
+      return;
+    }
+    const optId = `gem-search-opt-${activeResultIdx}`;
+    if (document.getElementById(optId)) {
+      searchInput.setAttribute('aria-activedescendant', optId);
+    } else {
+      searchInput.removeAttribute('aria-activedescendant');
+    }
+  }
+
+  function syncSearchActiveOption(scrollIntoView = false) {
+    searchResults.querySelectorAll('.gem-search-item').forEach((el) => {
+      const idx = Number(el.dataset.srIdx);
+      const isActive = idx === activeResultIdx;
+      el.classList.toggle('active', isActive);
+      el.setAttribute('aria-selected', isActive ? 'true' : 'false');
+      if (isActive && scrollIntoView) el.scrollIntoView({ block: 'nearest' });
+    });
+    syncSearchActiveDescendant();
+  }
+
   function syncSearchSelectionHighlight() {
     searchResults.querySelectorAll('[data-sr-idx]').forEach(el => {
       const idx = Number(el.dataset.srIdx);
@@ -22285,6 +22330,7 @@ GEMINI_SHELL_JS = r"""
       el.classList.toggle('active', on);
       el.setAttribute('aria-selected', on ? 'true' : 'false');
     });
+    syncSearchActiveDescendant();
   }
 
   function appendSearchChunk() {
@@ -22303,6 +22349,7 @@ GEMINI_SHELL_JS = r"""
     const q = rawVal.trim().toLowerCase();
     searchClear.classList.toggle('visible', rawVal.length > 0);
     const allItems = buildSearchItems();
+    const isOpen = Boolean(searchModal && searchModal.classList.contains('open'));
     renderedMatchCount = 0;
     searchResults.scrollTop = 0;
 
@@ -22313,13 +22360,31 @@ GEMINI_SHELL_JS = r"""
       }));
       activeResultIdx = -1;
       if (!currentMatches.length) {
-        searchResults.innerHTML = `<div class="gem-search-no-results">No items loaded. Open Add new files to load design files.</div>`;
+        if (searchSectionLbl) {
+          searchSectionLbl.textContent = '';
+          searchSectionLbl.hidden = true;
+        }
+        if (searchStatus) {
+          searchStatus.textContent = 'No items loaded. Open Add new files to load design files.';
+        }
+        searchResults.innerHTML = '';
+        searchResults.hidden = true;
+        searchInput.setAttribute('aria-expanded', 'false');
+        searchInput.removeAttribute('aria-activedescendant');
         return;
       }
       const compCnt = allItems.filter(x => x.type === 'comp').length;
       const netCnt = allItems.filter(x => x.type === 'net').length;
-      searchResults.innerHTML = `<div class="gem-search-section-lbl">All items (${compCnt} components, ${netCnt} nets)</div>`;
+      if (searchStatus) searchStatus.textContent = '';
+      if (searchSectionLbl) {
+        searchSectionLbl.textContent = `All items (${compCnt} components, ${netCnt} nets)`;
+        searchSectionLbl.hidden = false;
+      }
+      searchResults.innerHTML = '';
+      searchResults.hidden = false;
       appendSearchChunk();
+      searchInput.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+      syncSearchActiveDescendant();
       return;
     }
 
@@ -22332,12 +22397,25 @@ GEMINI_SHELL_JS = r"""
     currentMatches = hits;
     activeResultIdx = currentMatches.length ? 0 : -1;
 
+    if (searchSectionLbl) {
+      searchSectionLbl.textContent = '';
+      searchSectionLbl.hidden = true;
+    }
+
     if (!currentMatches.length) {
-      searchResults.innerHTML = `<div class="gem-search-no-results">No results found</div>`;
+      if (searchStatus) searchStatus.textContent = 'No results found';
+      searchResults.innerHTML = '';
+      searchResults.hidden = true;
+      searchInput.setAttribute('aria-expanded', 'false');
+      searchInput.removeAttribute('aria-activedescendant');
       return;
     }
+    if (searchStatus) searchStatus.textContent = '';
     searchResults.innerHTML = '';
+    searchResults.hidden = false;
     appendSearchChunk();
+    searchInput.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+    syncSearchActiveDescendant();
   }
 
   function renderResultHtml(m, idx) {
@@ -22346,7 +22424,7 @@ GEMINI_SHELL_JS = r"""
     const isSel = isMatchSelected(m) || (activeResultIdx >= 0 && idx === activeResultIdx && !(window.__CP_API__?.getSelection?.() || []).length);
     const actCls = isSel ? ' active' : '';
     return `
-      <button type="button" class="gem-search-item${actCls}" data-sr-idx="${idx}" role="option" aria-selected="${isSel}">
+      <button type="button" id="gem-search-opt-${idx}" class="gem-search-item${actCls}" data-sr-idx="${idx}" role="option" aria-selected="${isSel ? 'true' : 'false'}">
         <div class="gem-search-item-top">
           <span class="gem-search-id">${esc(m.id)}</span>
           <span class="gem-search-pills">
@@ -22386,23 +22464,17 @@ GEMINI_SHELL_JS = r"""
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       activeResultIdx = (activeResultIdx + 1) % currentMatches.length;
-      if (activeResultIdx >= renderedMatchCount) appendSearchChunk();
-      searchResults.querySelectorAll('.gem-search-item').forEach((el, i) => {
-        el.classList.toggle('active', i === activeResultIdx);
-        if (i === activeResultIdx) el.scrollIntoView({ block: 'nearest' });
-      });
+      while (renderedMatchCount <= activeResultIdx && renderedMatchCount < currentMatches.length) {
+        appendSearchChunk();
+      }
+      syncSearchActiveOption(true);
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
-      activeResultIdx = (activeResultIdx - 1 + currentMatches.length) % currentMatches.length;
-      if (activeResultIdx >= renderedMatchCount) {
-        while (renderedMatchCount <= activeResultIdx && renderedMatchCount < currentMatches.length) {
-          appendSearchChunk();
-        }
+      activeResultIdx = activeResultIdx <= 0 ? currentMatches.length - 1 : activeResultIdx - 1;
+      while (renderedMatchCount <= activeResultIdx && renderedMatchCount < currentMatches.length) {
+        appendSearchChunk();
       }
-      searchResults.querySelectorAll('.gem-search-item').forEach((el, i) => {
-        el.classList.toggle('active', i === activeResultIdx);
-        if (i === activeResultIdx) el.scrollIntoView({ block: 'nearest' });
-      });
+      syncSearchActiveOption(true);
     } else if (e.key === 'Enter' && activeResultIdx >= 0) {
       e.preventDefault();
       selectMatch(currentMatches[activeResultIdx]);
