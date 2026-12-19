@@ -877,6 +877,17 @@ body.cp-fullwidth #panel-cross-probe {
   stroke: currentColor;
   stroke-width: 1.7;
 }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
 .cp-kc-lname {
   flex: 1;
   min-width: 0;
@@ -2158,6 +2169,7 @@ CROSSPROBE_PANEL_HTML = r"""
                 <!-- Appearance -> Nets -->
                 <div class="cp-kc-tabpane" id="cp-app-nets" role="tabpanel" aria-labelledby="cp-pcb-tab-btn-nets">
                   <div style="padding:4px 8px;">
+                    <label for="cp-net-filter" class="sr-only">Filter PCB nets</label>
                     <input type="search" id="cp-net-filter" class="cp-kc-sel-dark" style="margin-bottom:0;" placeholder="Filter nets..." />
                   </div>
                   <div class="cp-kc-scroll" id="cp-kc-nets-list" style="flex:1 1 55%;"></div>
@@ -2327,6 +2339,7 @@ CROSSPROBE_PANEL_HTML = r"""
               <!-- 3D Appearance -> Parts -->
               <div class="cp-kc-tabpane" id="cp-3d-tab-parts" role="tabpanel" aria-labelledby="cp-3d-tab-btn-parts">
                 <div style="padding:4px 8px;">
+                  <label for="cp-3d-comp-filter" class="sr-only">Filter 3D components</label>
                   <input type="search" id="cp-3d-comp-filter" class="cp-kc-sel-dark" style="margin-bottom:0;" placeholder="Filter components..." />
                 </div>
                 <div class="cp-kc-scroll" id="cp-3d-comp-list" style="flex:1 1 auto;"></div>
@@ -2335,6 +2348,7 @@ CROSSPROBE_PANEL_HTML = r"""
               <!-- 3D Appearance -> Nets -->
               <div class="cp-kc-tabpane" id="cp-3d-tab-nets" role="tabpanel" aria-labelledby="cp-3d-tab-btn-nets">
                 <div style="padding:4px 8px;">
+                  <label for="cp-3d-net-filter" class="sr-only">Filter 3D nets</label>
                   <input type="search" id="cp-3d-net-filter" class="cp-kc-sel-dark" style="margin-bottom:0;" placeholder="Filter nets..." />
                 </div>
                 <div class="cp-kc-scroll" id="cp-3d-nets-list" style="flex:1 1 auto;"></div>
@@ -2567,6 +2581,7 @@ CROSSPROBE_PANEL_HTML = r"""
               <!-- Live AR -> Parts -->
               <div class="cp-kc-tabpane" id="cp-ar-tab-parts" role="tabpanel" aria-labelledby="cp-ar-tab-btn-parts">
                 <div style="padding:4px 8px;">
+                  <label for="cp-ar-comp-filter" class="sr-only">Filter Live AR components</label>
                   <input type="search" id="cp-ar-comp-filter" class="cp-kc-sel-dark" style="margin-bottom:0;" placeholder="Filter components..." />
                 </div>
                 <div class="cp-kc-scroll" id="cp-ar-comp-list" style="flex:1 1 auto;"></div>
@@ -2575,6 +2590,7 @@ CROSSPROBE_PANEL_HTML = r"""
               <!-- Live AR -> Nets -->
               <div class="cp-kc-tabpane" id="cp-ar-tab-nets" role="tabpanel" aria-labelledby="cp-ar-tab-btn-nets">
                 <div style="padding:4px 8px;">
+                  <label for="cp-ar-net-filter" class="sr-only">Filter Live AR nets</label>
                   <input type="search" id="cp-ar-net-filter" class="cp-kc-sel-dark" style="margin-bottom:0;" placeholder="Filter nets..." />
                 </div>
                 <div class="cp-kc-scroll" id="cp-ar-nets-list" style="flex:1 1 auto;"></div>
@@ -3083,8 +3099,31 @@ window.initAccessibleTablist = initAccessibleTablist;
   let pendingPageNum = null;
   let pendingFocusSch = false;
 
-  const EYE_OPEN_SVG = '<svg viewBox="0 0 24 24"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg>';
-  const EYE_OFF_SVG = '<svg viewBox="0 0 24 24"><path d="M17.94 17.94A10.9 10.9 0 0 1 12 19c-7 0-11-7-11-7a21.8 21.8 0 0 1 5.06-5.94M9.9 4.24A9.1 9.1 0 0 1 12 4c7 0 11 8 11 8a21.8 21.8 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
+  const EYE_OPEN_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg>';
+  const EYE_OFF_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M17.94 17.94A10.9 10.9 0 0 1 12 19c-7 0-11-7-11-7a21.8 21.8 0 0 1 5.06-5.94M9.9 4.24A9.1 9.1 0 0 1 12 4c7 0 11 8 11 8a21.8 21.8 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
+
+  function syncVisibilityToggle(btn, itemName, isVisible) {
+    const visible = Boolean(isVisible);
+    btn.className = 'cp-kc-eye' + (visible ? '' : ' off');
+    btn.setAttribute('aria-label', `${itemName} visibility`);
+    btn.setAttribute('aria-pressed', visible ? 'true' : 'false');
+    btn.title = visible ? `Hide ${itemName}` : `Show ${itemName}`;
+    btn.innerHTML = visible ? EYE_OPEN_SVG : EYE_OFF_SVG;
+  }
+
+  function createVisibilityToggle(itemName, isVisible, onToggle) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    syncVisibilityToggle(btn, itemName, isVisible);
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      const nextVis = onToggle(e);
+      if (typeof nextVis === 'boolean') {
+        syncVisibilityToggle(btn, itemName, nextVis);
+      }
+    });
+    return btn;
+  }
 
   const state = {
     pageIdx: 0,
@@ -4440,22 +4479,14 @@ window.initAccessibleTablist = initAccessibleTablist;
       swLab.appendChild(colInp);
 
       const vis = state.layerVis[l.name] !== false;
-      const eye = document.createElement('button');
-      eye.type = 'button';
-      eye.className = 'cp-kc-eye' + (vis ? '' : ' off');
-      eye.title = vis ? `Hide ${l.name}` : `Show ${l.name}`;
-      eye.innerHTML = vis ? EYE_OPEN_SVG : EYE_OFF_SVG;
-      eye.addEventListener('click', e => {
-        e.stopPropagation();
+      const eye = createVisibilityToggle(l.name, vis, () => {
         const nextVis = !(state.layerVis[l.name] !== false);
         state.layerVis[l.name] = nextVis;
-        eye.className = 'cp-kc-eye' + (nextVis ? '' : ' off');
-        eye.title = nextVis ? `Hide ${l.name}` : `Show ${l.name}`;
-        eye.innerHTML = nextVis ? EYE_OPEN_SVG : EYE_OFF_SVG;
         invalidatePcbCache();
         updatePcbHint();
         updateFooters();
         scheduleRenderPcb();
+        return nextVis;
       });
 
       const nm = document.createElement('span');
@@ -4490,15 +4521,12 @@ window.initAccessibleTablist = initAccessibleTablist;
       row.className = 'cp-kc-obj-row';
 
       const vis = !!state.objects[it.key];
-      const eye = document.createElement('button');
-      eye.type = 'button';
-      eye.className = 'cp-kc-eye' + (vis ? '' : ' off');
-      eye.innerHTML = vis ? EYE_OPEN_SVG : EYE_OFF_SVG;
-      eye.addEventListener('click', () => {
-        state.objects[it.key] = !state.objects[it.key];
-        buildKcObjectsPanel();
+      const eye = createVisibilityToggle(it.label, vis, () => {
+        const nextVis = !state.objects[it.key];
+        state.objects[it.key] = nextVis;
         updateFooters();
         renderPcb();
+        return nextVis;
       });
 
       const lbl = document.createElement('span');
@@ -4515,6 +4543,7 @@ window.initAccessibleTablist = initAccessibleTablist;
         slider.max = '100';
         slider.value = String(Math.round((state.objects[it.alphaKey] || 1) * 100));
         slider.className = 'cp-kc-slider';
+        slider.setAttribute('aria-label', `${it.label} opacity`);
         slider.addEventListener('input', () => {
           state.objects[it.alphaKey] = Number(slider.value) / 100;
           scheduleRenderPcb({ interacting: true });
@@ -4539,17 +4568,13 @@ window.initAccessibleTablist = initAccessibleTablist;
 
       if (showEye) {
         const vis = !state.hiddenNets.has(name);
-        const eye = document.createElement('button');
-        eye.type = 'button';
-        eye.className = 'cp-kc-eye' + (vis ? '' : ' off');
-        eye.innerHTML = vis ? EYE_OPEN_SVG : EYE_OFF_SVG;
-        eye.addEventListener('click', e => {
-          e.stopPropagation();
-          if (state.hiddenNets.has(name)) state.hiddenNets.delete(name);
+        const eye = createVisibilityToggle(name, vis, () => {
+          const nextVis = state.hiddenNets.has(name);
+          if (nextVis) state.hiddenNets.delete(name);
           else state.hiddenNets.add(name);
           rebuildNetVisMask();
-          buildKcNetsPanel();
           renderPcb();
+          return nextVis;
         });
         row.appendChild(eye);
       }
@@ -4573,16 +4598,13 @@ window.initAccessibleTablist = initAccessibleTablist;
       const row = document.createElement('div');
       row.className = 'cp-kc-layer-row';
       const vis = !state.hiddenClasses.has(cls);
-      const eye = document.createElement('button');
-      eye.type = 'button';
-      eye.className = 'cp-kc-eye' + (vis ? '' : ' off');
-      eye.innerHTML = vis ? EYE_OPEN_SVG : EYE_OFF_SVG;
-      eye.addEventListener('click', () => {
-        if (state.hiddenClasses.has(cls)) state.hiddenClasses.delete(cls);
+      const eye = createVisibilityToggle(cls, vis, () => {
+        const nextVis = state.hiddenClasses.has(cls);
+        if (nextVis) state.hiddenClasses.delete(cls);
         else state.hiddenClasses.add(cls);
         rebuildNetVisMask();
-        buildKcNetsPanel();
         renderPcb();
+        return nextVis;
       });
       const nm = document.createElement('span');
       nm.className = 'cp-kc-lname';
@@ -8948,6 +8970,10 @@ window.initAccessibleTablist = initAccessibleTablist;
         return;
       }
       if (e.key === ' ' && (activePane === '3d' || (!isSchMounted && !isPcbMounted && !isArMounted))) {
+        const tgt = e.target;
+        if (tgt && tgt.closest && tgt.closest('button, a[href], summary, [role="button"], [role="tab"], [role="menuitem"], [role="menuitemradio"], [role="checkbox"], [role="switch"]')) {
+          return;
+        }
         e.preventDefault();
         set3dViewPreset('top', true);
         return;
@@ -10145,20 +10171,12 @@ window.initAccessibleTablist = initAccessibleTablist;
       });
       swLab.appendChild(colInp);
 
-      const eye = document.createElement('button');
-      eye.type = 'button';
-      eye.className = 'cp-kc-eye' + (vis ? '' : ' off');
       const dispName = e.name === V3D_BOARD_KEY ? 'Board (FR-4)' : e.name;
-      eye.title = vis ? `Hide ${dispName}` : `Show ${dispName}`;
-      eye.innerHTML = vis ? EYE_OPEN_SVG : EYE_OFF_SVG;
-      eye.addEventListener('click', (ev) => {
-        ev.stopPropagation();
+      const eye = createVisibilityToggle(dispName, vis, () => {
         const nextVis = !is3dLayerVis(e.name);
         v3d.pcbLayerVis[e.name] = nextVis;
-        eye.className = 'cp-kc-eye' + (nextVis ? '' : ' off');
-        eye.title = nextVis ? `Hide ${dispName}` : `Show ${dispName}`;
-        eye.innerHTML = nextVis ? EYE_OPEN_SVG : EYE_OFF_SVG;
         schedulePcb3dTextureRefresh(true);
+        return nextVis;
       });
 
       const nm = document.createElement('span');
