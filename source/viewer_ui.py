@@ -893,6 +893,37 @@ body.cp-fullwidth #panel-cross-probe {
   border-left-color: #60A5FA;
   color: #FFFFFF;
 }
+.cp-kc-layer-row.cp-sb-row {
+  padding: 0 6px 0 0;
+  gap: 4px;
+  cursor: default;
+}
+.cp-kc-layer-row.cp-sb-row > .cp-sb-row-btn {
+  padding: 3px 4px 3px 8px;
+}
+.cp-sb-row-btn {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 3px 8px;
+  background: transparent;
+  border: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+  border-radius: 3px;
+}
+.cp-sb-row-btn:focus-visible,
+.cp-tree-root:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+  border-radius: 3px;
+}
 .cp-kc-arrow {
   width: 10px;
   font-size: 10px;
@@ -922,6 +953,11 @@ body.cp-fullwidth #panel-cross-probe {
 .cp-kc-swatch-pick:hover {
   transform: scale(1.18);
   box-shadow: 0 0 0 1.5px rgba(96, 165, 250, 0.9);
+}
+.cp-kc-swatch-pick:has(input:focus-visible) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  transform: scale(1.18);
 }
 .cp-kc-swatch-pick input[type="color"] {
   position: absolute;
@@ -987,6 +1023,12 @@ body.cp-fullwidth #panel-cross-probe {
 }
 .cp-kc-eye.off {
   opacity: 0.32;
+}
+.cp-kc-eye:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+  border-radius: 3px;
+  opacity: 1;
 }
 .cp-kc-eye svg {
   width: 14px;
@@ -1401,6 +1443,13 @@ body.cp-fullwidth #panel-cross-probe {
   color: #D1D5DB;
   cursor: pointer;
   user-select: none;
+}
+.cp-tree-node.cp-sb-row {
+  padding: 0;
+  cursor: default;
+}
+.cp-tree-node.cp-sb-row > .cp-sb-row-btn {
+  padding: 3px 10px 3px 20px;
 }
 .cp-tree-node:hover {
   background: #36383B;
@@ -2188,7 +2237,7 @@ CROSSPROBE_PANEL_HTML = r"""
 
                 <div class="cp-kc-sec cp-sch-hier-sec open" id="cp-sch-hier-sec">
                   <button type="button" class="cp-kc-sec-summary" id="cp-sch-hier-toggle" aria-expanded="true">Schematic Hierarchy</button>
-                  <div class="cp-sch-hier-wrap cp-kc-scroll" id="cp-sch-hierarchy"></div>
+                  <div class="cp-sch-hier-wrap cp-kc-scroll" id="cp-sch-hierarchy" role="list" aria-labelledby="cp-sch-hier-toggle"></div>
                 </div>
 
                 <details class="cp-kc-sec" open>
@@ -2295,7 +2344,7 @@ CROSSPROBE_PANEL_HTML = r"""
 
                 <!-- Appearance -> Layers -->
                 <div class="cp-kc-tabpane active" id="cp-app-layers" role="tabpanel" aria-labelledby="cp-pcb-tab-btn-layers">
-                  <div class="cp-kc-scroll" id="cp-kc-layers-list"></div>
+                  <div class="cp-kc-scroll" id="cp-kc-layers-list" role="list" aria-label="PCB layers"></div>
 
                   <details class="cp-kc-sec" open>
                     <summary>Layer Display Options</summary>
@@ -2352,7 +2401,7 @@ CROSSPROBE_PANEL_HTML = r"""
                     <label for="cp-net-filter" class="sr-only">Filter PCB nets</label>
                     <input type="search" id="cp-net-filter" class="cp-kc-sel-dark" style="margin-bottom:0;" placeholder="Filter nets..." />
                   </div>
-                  <div class="cp-kc-scroll" id="cp-kc-nets-list" style="flex:1 1 55%;"></div>
+                  <div class="cp-kc-scroll" id="cp-kc-nets-list" role="list" aria-label="PCB nets" style="flex:1 1 55%;"></div>
                   <details class="cp-kc-sec" open>
                     <summary>Net Classes</summary>
                     <div id="cp-kc-netclasses"></div>
@@ -2499,7 +2548,7 @@ CROSSPROBE_PANEL_HTML = r"""
 
               <!-- 3D Appearance -> Layers -->
               <div class="cp-kc-tabpane active" id="cp-3d-tab-layers" role="tabpanel" aria-labelledby="cp-3d-tab-btn-layers">
-                <div class="cp-kc-scroll" id="cp-3d-layers-list"></div>
+                <div class="cp-kc-scroll" id="cp-3d-layers-list" role="list" aria-label="3D PCB layers"></div>
                 <details class="cp-kc-sec" id="cp-3d-layers-opts" open>
                   <summary>Layer Display Options</summary>
                   <label class="cp-kc-chk" style="margin:4px 0 4px;">
@@ -2522,7 +2571,7 @@ CROSSPROBE_PANEL_HTML = r"""
                   <label for="cp-3d-comp-filter" class="sr-only">Filter 3D components</label>
                   <input type="search" id="cp-3d-comp-filter" class="cp-kc-sel-dark" style="margin-bottom:0;" placeholder="Filter components..." />
                 </div>
-                <div class="cp-kc-scroll" id="cp-3d-comp-list" style="flex:1 1 auto;"></div>
+                <div class="cp-kc-scroll" id="cp-3d-comp-list" role="list" aria-label="3D components" style="flex:1 1 auto;"></div>
               </div>
 
               <!-- 3D Appearance -> Nets -->
@@ -2531,7 +2580,7 @@ CROSSPROBE_PANEL_HTML = r"""
                   <label for="cp-3d-net-filter" class="sr-only">Filter 3D nets</label>
                   <input type="search" id="cp-3d-net-filter" class="cp-kc-sel-dark" style="margin-bottom:0;" placeholder="Filter nets..." />
                 </div>
-                <div class="cp-kc-scroll" id="cp-3d-nets-list" style="flex:1 1 auto;"></div>
+                <div class="cp-kc-scroll" id="cp-3d-nets-list" role="list" aria-label="3D nets" style="flex:1 1 auto;"></div>
               </div>
 
               <!-- 3D Appearance -> Props (3D Properties when nothing selected) -->
@@ -2764,7 +2813,7 @@ CROSSPROBE_PANEL_HTML = r"""
                   <label for="cp-ar-comp-filter" class="sr-only">Filter Live AR components</label>
                   <input type="search" id="cp-ar-comp-filter" class="cp-kc-sel-dark" style="margin-bottom:0;" placeholder="Filter components..." />
                 </div>
-                <div class="cp-kc-scroll" id="cp-ar-comp-list" style="flex:1 1 auto;"></div>
+                <div class="cp-kc-scroll" id="cp-ar-comp-list" role="list" aria-label="Live AR components" style="flex:1 1 auto;"></div>
               </div>
 
               <!-- Live AR -> Nets -->
@@ -2773,7 +2822,7 @@ CROSSPROBE_PANEL_HTML = r"""
                   <label for="cp-ar-net-filter" class="sr-only">Filter Live AR nets</label>
                   <input type="search" id="cp-ar-net-filter" class="cp-kc-sel-dark" style="margin-bottom:0;" placeholder="Filter nets..." />
                 </div>
-                <div class="cp-kc-scroll" id="cp-ar-nets-list" style="flex:1 1 auto;"></div>
+                <div class="cp-kc-scroll" id="cp-ar-nets-list" role="list" aria-label="Live AR nets" style="flex:1 1 auto;"></div>
               </div>
 
               <!-- Live AR -> Properties -->
@@ -4774,31 +4823,214 @@ window.initAccessibleTablist = initAccessibleTablist;
     document.documentElement.style.setProperty('--cp-masthead-h', `${mh}px`);
   }
 
+  // ── SHARED ACCESSIBLE SIDEBAR LIST HELPER ────────────────────────────
+  function captureSidebarListFocus(listEl) {
+    if (!listEl) return null;
+    const ae = document.activeElement;
+    if (!ae || !listEl.contains(ae)) return null;
+    if (ae.classList.contains('cp-tree-root')) return { key: '__root__', role: 'root' };
+    const row = ae.closest('[data-sb-item-key]');
+    if (!row) return null;
+    const key = row.getAttribute('data-sb-item-key');
+    let role = 'primary';
+    if (ae.classList.contains('cp-kc-eye')) role = 'eye';
+    else if (ae.tagName === 'INPUT' && ae.type === 'color') role = 'color';
+    return { key, role };
+  }
+
+  function syncSidebarListRovingTabindex(listEl, preferredKey = null) {
+    if (!listEl) return;
+    const rows = Array.from(listEl.querySelectorAll('.cp-sb-row'));
+    if (!rows.length) return;
+    let targetRow = null;
+    if (preferredKey !== null && preferredKey !== undefined) {
+      const k = String(preferredKey);
+      targetRow = rows.find(r => r.getAttribute('data-sb-item-key') === k) || null;
+    }
+    if (!targetRow && document.activeElement && listEl.contains(document.activeElement)) {
+      targetRow = document.activeElement.closest('.cp-sb-row');
+    }
+    if (!targetRow) {
+      targetRow = rows.find(r => r.classList.contains('active')) || rows[0];
+    }
+    rows.forEach(r => {
+      const isTarget = r === targetRow;
+      const ti = isTarget ? 0 : -1;
+      const btn = r.querySelector('.cp-sb-row-btn');
+      if (btn) btn.tabIndex = ti;
+      r.querySelectorAll('.cp-kc-eye, input[type="color"]').forEach(ctrl => {
+        ctrl.tabIndex = ti;
+      });
+    });
+  }
+
+  function restoreSidebarListFocus(listEl, focusSnap) {
+    if (!listEl || !focusSnap) return;
+    let target = null;
+    if (focusSnap.role === 'root') {
+      target = listEl.querySelector('.cp-tree-root');
+    } else {
+      const row = Array.from(listEl.querySelectorAll('[data-sb-item-key]'))
+        .find(el => el.getAttribute('data-sb-item-key') === focusSnap.key);
+      if (row) {
+        syncSidebarListRovingTabindex(listEl, focusSnap.key);
+        if (focusSnap.role === 'eye') target = row.querySelector('.cp-kc-eye');
+        else if (focusSnap.role === 'color') target = row.querySelector('input[type="color"]');
+        else target = row.querySelector('.cp-sb-row-btn');
+      }
+    }
+    if (target && typeof target.focus === 'function') {
+      target.focus({ preventScroll: true });
+    }
+  }
+
+  function createSidebarListRow({
+    rowClass = 'cp-kc-layer-row',
+    active = false,
+    itemKey = '',
+    dataset = null,
+    attrs = null,
+    title = '',
+    ariaState = null,
+    primaryContent = [],
+    trailingControls = [],
+    onActivate = null,
+  }) {
+    const row = document.createElement('div');
+    row.setAttribute('role', 'listitem');
+    row.className = `${rowClass} cp-sb-row${active ? ' active' : ''}`;
+    row.setAttribute('data-sb-item-key', String(itemKey));
+    if (dataset) {
+      for (const [k, v] of Object.entries(dataset)) row.dataset[k] = v;
+    }
+    if (attrs) {
+      for (const [k, v] of Object.entries(attrs)) row.setAttribute(k, v);
+    }
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'cp-sb-row-btn';
+    btn.tabIndex = -1;
+    if (title) btn.title = title;
+    if (ariaState === 'current-page') {
+      if (active) btn.setAttribute('aria-current', 'page');
+    } else if (ariaState === 'current-true') {
+      if (active) btn.setAttribute('aria-current', 'true');
+    } else if (ariaState === 'pressed') {
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+
+    primaryContent.forEach(node => {
+      if (node) btn.appendChild(node);
+    });
+    if (typeof onActivate === 'function') {
+      btn.addEventListener('click', onActivate);
+    }
+    row.appendChild(btn);
+
+    trailingControls.forEach(ctrl => {
+      if (ctrl) row.appendChild(ctrl);
+    });
+
+    return { row, btn };
+  }
+
+  function bindSidebarListKeyboardNav(listEl, { selectOnFocus = false } = {}) {
+    if (!listEl || listEl.dataset.sbNavBound === '1') return;
+    listEl.dataset.sbNavBound = '1';
+    listEl.dataset.sbSelectOnFocus = selectOnFocus ? '1' : '0';
+
+    listEl.addEventListener('focusin', (e) => {
+      const row = e.target && e.target.closest ? e.target.closest('.cp-sb-row') : null;
+      if (row && listEl.contains(row)) {
+        syncSidebarListRovingTabindex(listEl, row.getAttribute('data-sb-item-key'));
+      }
+    });
+
+    listEl.addEventListener('keydown', (e) => {
+      const target = e.target;
+      if (!target || !listEl.contains(target)) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      const isPrimaryBtn = target.classList && target.classList.contains('cp-sb-row-btn');
+      if (!isPrimaryBtn) {
+        if ([' ', 'Enter', 'Home', 'End', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+          e.stopPropagation();
+        }
+        return;
+      }
+
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End') {
+        const btns = Array.from(listEl.querySelectorAll('.cp-sb-row-btn'));
+        const idx = btns.indexOf(target);
+        if (idx < 0 || !btns.length) return;
+        let nextIdx = idx;
+        if (e.key === 'ArrowDown') nextIdx = Math.min(btns.length - 1, idx + 1);
+        else if (e.key === 'ArrowUp') nextIdx = Math.max(0, idx - 1);
+        else if (e.key === 'Home') nextIdx = 0;
+        else if (e.key === 'End') nextIdx = btns.length - 1;
+
+        e.preventDefault();
+        e.stopPropagation();
+
+        if (nextIdx !== idx && btns[nextIdx]) {
+          const nextBtn = btns[nextIdx];
+          const nextRow = nextBtn.closest('.cp-sb-row');
+          if (nextRow) syncSidebarListRovingTabindex(listEl, nextRow.getAttribute('data-sb-item-key'));
+          nextBtn.focus();
+          nextBtn.scrollIntoView({ block: 'nearest' });
+          if (listEl.dataset.sbSelectOnFocus === '1') {
+            nextBtn.click();
+          }
+        }
+        return;
+      }
+
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        e.stopPropagation();
+        target.dispatchEvent(new MouseEvent('click', {
+          bubbles: true,
+          cancelable: true,
+          shiftKey: e.shiftKey,
+        }));
+      }
+    });
+  }
+
   // ── KICAD PCB APPEARANCE PANEL BUILDERS ─────────────────────────────
   function buildKcLayersPanel() {
+    const focusSnap = captureSidebarListFocus(kcLayersList);
+    bindSidebarListKeyboardNav(kcLayersList, { selectOnFocus: true });
     kcLayersList.innerHTML = '';
     const ordered = getOrderedLayers();
     ordered.forEach(l => {
-      const row = document.createElement('div');
-      row.className = 'cp-kc-layer-row' + (l.name === state.activeLayer ? ' active' : '');
-      row.dataset.layer = l.name;
-      row.title = l.label;
+      const isAct = l.name === state.activeLayer;
 
       const arrow = document.createElement('span');
       arrow.className = 'cp-kc-arrow';
-      arrow.textContent = l.name === state.activeLayer ? '▶' : '';
+      arrow.setAttribute('aria-hidden', 'true');
+      arrow.textContent = isAct ? '▶' : '';
+
+      const nm = document.createElement('span');
+      nm.className = 'cp-kc-lname';
+      nm.textContent = l.name;
 
       const swLab = document.createElement('label');
       swLab.className = 'cp-kc-swatch-pick';
       swLab.style.background = l.color;
       swLab.title = `Change ${l.name} color`;
-      swLab.addEventListener('click', ev => ev.stopPropagation());
 
       const colInp = document.createElement('input');
       colInp.type = 'color';
       colInp.value = /^#[0-9a-f]{6}$/i.test(l.color || '') ? l.color : '#888888';
       colInp.setAttribute('aria-label', swLab.title);
-      colInp.addEventListener('click', ev => ev.stopPropagation());
       colInp.addEventListener('input', ev => {
         const nextCol = ev.target.value;
         l.color = nextCol;
@@ -4824,17 +5056,21 @@ window.initAccessibleTablist = initAccessibleTablist;
         return nextVis;
       });
 
-      const nm = document.createElement('span');
-      nm.className = 'cp-kc-lname';
-      nm.textContent = l.name;
-
-      row.appendChild(arrow);
-      row.appendChild(swLab);
-      row.appendChild(eye);
-      row.appendChild(nm);
-      row.addEventListener('click', () => setActiveLayer(l.name));
+      const { row } = createSidebarListRow({
+        rowClass: 'cp-kc-layer-row',
+        active: isAct,
+        itemKey: l.name,
+        dataset: { layer: l.name },
+        title: l.label,
+        ariaState: 'current-true',
+        primaryContent: [arrow, nm],
+        trailingControls: [swLab, eye],
+        onActivate: () => setActiveLayer(l.name),
+      });
       kcLayersList.appendChild(row);
     });
+    syncSidebarListRovingTabindex(kcLayersList, state.activeLayer);
+    restoreSidebarListFocus(kcLayersList, focusSnap);
   }
 
   function buildKcObjectsPanel() {
@@ -4897,6 +5133,8 @@ window.initAccessibleTablist = initAccessibleTablist;
 
   function renderNetsInto(listEl, classesEl, filterTxt, { showEye = true } = {}) {
     if (!CP_DATA || !listEl) return;
+    const focusSnap = captureSidebarListFocus(listEl);
+    bindSidebarListKeyboardNav(listEl, { selectOnFocus: false });
     listEl.innerHTML = '';
     const selNetNames = new Set();
     for (const s of state.selection) {
@@ -4905,14 +5143,17 @@ window.initAccessibleTablist = initAccessibleTablist;
     const nets = (CP_DATA.pcb.nets || []).filter(n => n && n !== '$NONE$' && (!filterTxt || n.toLowerCase().includes(filterTxt)));
     const listFrag = document.createDocumentFragment();
     nets.forEach(name => {
-      const row = document.createElement('div');
-      row.className = 'cp-kc-layer-row' + (selNetNames.has(name) ? ' active' : '');
-      row.dataset.netName = name;
+      const isAct = selNetNames.has(name);
       const sw = document.createElement('span');
       sw.className = 'cp-kc-swatch';
+      sw.setAttribute('aria-hidden', 'true');
       sw.style.background = netColor(name);
-      row.appendChild(sw);
 
+      const nm = document.createElement('span');
+      nm.className = 'cp-kc-lname';
+      nm.textContent = name;
+
+      const trailingControls = [];
       if (showEye) {
         const vis = !state.hiddenNets.has(name);
         const eye = createVisibilityToggle(name, vis, () => {
@@ -4923,17 +5164,24 @@ window.initAccessibleTablist = initAccessibleTablist;
           renderPcb();
           return nextVis;
         });
-        row.appendChild(eye);
+        trailingControls.push(eye);
       }
 
-      const nm = document.createElement('span');
-      nm.className = 'cp-kc-lname';
-      nm.textContent = name;
-
-      row.appendChild(nm);
+      const { row } = createSidebarListRow({
+        rowClass: 'cp-kc-layer-row',
+        active: isAct,
+        itemKey: name,
+        dataset: { netName: name },
+        title: name,
+        ariaState: 'pressed',
+        primaryContent: [sw, nm],
+        trailingControls,
+      });
       listFrag.appendChild(row);
     });
     listEl.appendChild(listFrag);
+    syncSidebarListRovingTabindex(listEl, focusSnap ? focusSnap.key : null);
+    restoreSidebarListFocus(listEl, focusSnap);
 
     if (!classesEl) return;
     const classes = ['Power', 'High-Speed / Clock', 'Control / Bus', 'Default'];
@@ -4990,7 +5238,10 @@ window.initAccessibleTablist = initAccessibleTablist;
       const rows = listEl.querySelectorAll('[data-net-name]');
       for (let i = 0; i < rows.length; i++) {
         const row = rows[i];
-        row.classList.toggle('active', selNetNames.has(row.dataset.netName));
+        const active = selNetNames.has(row.dataset.netName);
+        row.classList.toggle('active', active);
+        const btn = row.querySelector('.cp-sb-row-btn');
+        if (btn) btn.setAttribute('aria-pressed', active ? 'true' : 'false');
       }
     };
     updateList(kcNetsList);
@@ -5025,29 +5276,50 @@ window.initAccessibleTablist = initAccessibleTablist;
   // ── KICAD SCHEMATIC PANEL BUILDERS (READ-ONLY PROJECT DATA) ─────────
   function buildSchHierarchy() {
     if (!CP_DATA) return;
+    const focusSnap = captureSidebarListFocus(schHierarchy);
+    bindSidebarListKeyboardNav(schHierarchy, { selectOnFocus: true });
     const rootName = CP_DATA.design_id || CP_DATA.schematic?.source || 'Schematic';
     const pages = CP_DATA.schematic?.pages || [];
     schHierarchy.innerHTML = '';
+    const rootItem = document.createElement('div');
+    rootItem.setAttribute('role', 'listitem');
     const rootEl = document.createElement('button');
     rootEl.type = 'button';
     rootEl.className = 'cp-tree-root';
     rootEl.setAttribute('aria-expanded', state.hierExpanded ? 'true' : 'false');
-    rootEl.innerHTML = `<span>${state.hierExpanded ? '▾' : '▸'}</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(rootName)}</span>`;
+    rootEl.innerHTML = `<span aria-hidden="true">${state.hierExpanded ? '▾' : '▸'}</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(rootName)}</span>`;
     rootEl.addEventListener('click', () => {
       state.hierExpanded = !state.hierExpanded;
       buildSchHierarchy();
     });
-    schHierarchy.appendChild(rootEl);
+    rootItem.appendChild(rootEl);
+    schHierarchy.appendChild(rootItem);
 
     if (state.hierExpanded) {
       pages.forEach((pg, idx) => {
-        const node = document.createElement('div');
-        node.className = 'cp-tree-node' + (idx === state.pageIdx ? ' active' : '');
-        node.innerHTML = `<span class="cp-tree-dot"></span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(pg.title)} (page ${pg.page})</span>`;
-        node.addEventListener('click', () => loadSchematicPage(idx));
-        schHierarchy.appendChild(node);
+        const dot = document.createElement('span');
+        dot.className = 'cp-tree-dot';
+        dot.setAttribute('aria-hidden', 'true');
+
+        const lbl = document.createElement('span');
+        lbl.style.overflow = 'hidden';
+        lbl.style.textOverflow = 'ellipsis';
+        lbl.style.whiteSpace = 'nowrap';
+        lbl.textContent = `${pg.title} (page ${pg.page})`;
+
+        const { row } = createSidebarListRow({
+          rowClass: 'cp-tree-node',
+          active: idx === state.pageIdx,
+          itemKey: String(idx),
+          ariaState: 'current-page',
+          primaryContent: [dot, lbl],
+          onActivate: () => loadSchematicPage(idx),
+        });
+        schHierarchy.appendChild(row);
       });
     }
+    syncSidebarListRovingTabindex(schHierarchy, String(state.pageIdx));
+    restoreSidebarListFocus(schHierarchy, focusSnap);
   }
 
   function propRow(label, valHtml) {
@@ -5435,7 +5707,13 @@ window.initAccessibleTablist = initAccessibleTablist;
       r.classList.toggle('active', act);
       const arr = r.querySelector('.cp-kc-arrow');
       if (arr) arr.textContent = act ? '▶' : '';
+      const btn = r.querySelector('.cp-sb-row-btn');
+      if (btn) {
+        if (act) btn.setAttribute('aria-current', 'true');
+        else btn.removeAttribute('aria-current');
+      }
     });
+    syncSidebarListRovingTabindex(kcLayersList, layerName);
     updatePcbLayerNavButtons();
     if (!opts.skipRender) {
       updatePcbHint();
@@ -9270,6 +9548,13 @@ window.initAccessibleTablist = initAccessibleTablist;
     }
     const ae = document.activeElement;
     if (ae && (['INPUT', 'SELECT', 'TEXTAREA'].includes(ae.tagName || '') || ae.isContentEditable)) return;
+    const inSidebarList = Boolean(
+      ae &&
+      ae.closest('#cp-sch-hierarchy, #cp-kc-layers-list, #cp-kc-nets-list, #cp-3d-layers-list, #cp-3d-comp-list, #cp-3d-nets-list, #cp-ar-comp-list, #cp-ar-nets-list')
+    );
+    if (inSidebarList && [' ', 'Enter', 'Home', 'End', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+      return;
+    }
     const gemSettingsOpen = document.getElementById('gem-settings-modal')?.classList.contains('open');
     const gemAddFilesOpen = document.getElementById('gem-add-files-modal')?.classList.contains('open');
     const gemSearchOpen = document.getElementById('gem-search-modal')?.classList.contains('open');
@@ -10845,9 +11130,11 @@ window.initAccessibleTablist = initAccessibleTablist;
 
   function render3dPcbLayersPanel() {
     if (!view3dLayersList) return;
+    const focusSnap = captureSidebarListFocus(view3dLayersList);
+    bindSidebarListKeyboardNav(view3dLayersList, { selectOnFocus: true });
     const entries = get3dOrderedPcbLayerEntries();
     if (!entries.length) {
-      view3dLayersList.innerHTML = '<div class="cp-empty-state" style="padding:10px;font-size:11.5px;">No PCB file loaded.</div>';
+      view3dLayersList.innerHTML = '<div class="cp-empty-state" role="listitem" style="padding:10px;font-size:11.5px;">No PCB file loaded.</div>';
       if (view3dResetColorsBtn) view3dResetColorsBtn.hidden = true;
       return;
     }
@@ -10858,27 +11145,26 @@ window.initAccessibleTablist = initAccessibleTablist;
       const isAct = e.name === v3d.pcbActiveLayer;
       const vis = is3dLayerVis(e.name);
       const col = get3dLayerColor(e.name, e.defColor);
-
-      const row = document.createElement('div');
-      row.className = 'cp-kc-layer-row' + (isAct ? ' active' : '');
-      row.dataset.layer3d = e.name;
-      row.title = e.label;
+      const dispName = e.name === V3D_BOARD_KEY ? 'Board (FR-4)' : e.name;
 
       const arrow = document.createElement('span');
       arrow.className = 'cp-kc-arrow';
+      arrow.setAttribute('aria-hidden', 'true');
       arrow.textContent = isAct ? '▶' : '';
+
+      const nm = document.createElement('span');
+      nm.className = 'cp-kc-lname';
+      nm.textContent = dispName;
 
       const swLab = document.createElement('label');
       swLab.className = 'cp-kc-swatch-pick';
       swLab.style.background = col;
-      swLab.title = `Change ${e.name === V3D_BOARD_KEY ? 'Board (FR-4)' : e.name} color`;
-      swLab.addEventListener('click', (ev) => ev.stopPropagation());
+      swLab.title = `Change ${dispName} color`;
 
       const colInp = document.createElement('input');
       colInp.type = 'color';
       colInp.value = /^#[0-9a-f]{6}$/i.test(col) ? col : '#888888';
       colInp.setAttribute('aria-label', swLab.title);
-      colInp.addEventListener('click', (ev) => ev.stopPropagation());
       colInp.addEventListener('input', (ev) => {
         const nextCol = ev.target.value;
         v3d.pcbLayerColors[e.name] = nextCol;
@@ -10889,7 +11175,6 @@ window.initAccessibleTablist = initAccessibleTablist;
       });
       swLab.appendChild(colInp);
 
-      const dispName = e.name === V3D_BOARD_KEY ? 'Board (FR-4)' : e.name;
       const eye = createVisibilityToggle(dispName, vis, () => {
         const nextVis = !is3dLayerVis(e.name);
         v3d.pcbLayerVis[e.name] = nextVis;
@@ -10897,21 +11182,25 @@ window.initAccessibleTablist = initAccessibleTablist;
         return nextVis;
       });
 
-      const nm = document.createElement('span');
-      nm.className = 'cp-kc-lname';
-      nm.textContent = dispName;
-
-      row.appendChild(arrow);
-      row.appendChild(swLab);
-      row.appendChild(eye);
-      row.appendChild(nm);
-      row.addEventListener('click', () => {
-        v3d.pcbActiveLayer = e.name;
-        render3dPcbLayersPanel();
-        request3dRender();
+      const { row } = createSidebarListRow({
+        rowClass: 'cp-kc-layer-row',
+        active: isAct,
+        itemKey: e.name,
+        dataset: { layer3d: e.name },
+        title: e.label,
+        ariaState: 'current-true',
+        primaryContent: [arrow, nm],
+        trailingControls: [swLab, eye],
+        onActivate: () => {
+          v3d.pcbActiveLayer = e.name;
+          render3dPcbLayersPanel();
+          request3dRender();
+        },
       });
       view3dLayersList.appendChild(row);
     }
+    syncSidebarListRovingTabindex(view3dLayersList, v3d.pcbActiveLayer);
+    restoreSidebarListFocus(view3dLayersList, focusSnap);
   }
 
   function schedulePcb3dTextureRefresh(immediate = false) {
@@ -12252,22 +12541,46 @@ window.initAccessibleTablist = initAccessibleTablist;
   function render3dNetsList() {
     if (!view3dNetsList) return;
     v3d.netsListDirty = false;
+    const focusSnap = captureSidebarListFocus(view3dNetsList);
+    bindSidebarListKeyboardNav(view3dNetsList, { selectOnFocus: false });
     const nets = (CP_DATA?.pcb?.nets || []).filter(n => n && n !== '$NONE$');
     if (!nets.length) {
-      view3dNetsList.innerHTML = '<div class="cp-empty-state" style="padding:8px;font-size:11px;">No PCB nets loaded.</div>';
+      view3dNetsList.innerHTML = '<div class="cp-empty-state" role="listitem" style="padding:8px;font-size:11px;">No PCB nets loaded.</div>';
       return;
     }
     const q = (view3dNetFilter?.value || '').trim().toLowerCase();
     const selNets = getSelectedNetNameSet();
     const list = q ? nets.filter(n => n.toLowerCase().includes(q)) : nets;
-    view3dNetsList.innerHTML = list.slice(0, 600).map((n) => {
+    view3dNetsList.innerHTML = '';
+    const frag = document.createDocumentFragment();
+    list.slice(0, 600).forEach((n) => {
       const active = selNets.has(n);
-      const col = netColor(n);
-      return `<div class="cp-kc-layer-row${active ? ' active' : ''}" data-3d-net="${escHtml(n)}" title="${escHtml(n)}">` +
-        `<span class="cp-kc-swatch" style="background:${col};"></span>` +
-        `<span class="cp-kc-lname">${escHtml(n)}</span>` +
-        `</div>`;
-    }).join('');
+      const sw = document.createElement('span');
+      sw.className = 'cp-kc-swatch';
+      sw.setAttribute('aria-hidden', 'true');
+      sw.style.background = netColor(n);
+
+      const nm = document.createElement('span');
+      nm.className = 'cp-kc-lname';
+      nm.textContent = n;
+
+      const { row } = createSidebarListRow({
+        rowClass: 'cp-kc-layer-row',
+        active,
+        itemKey: n,
+        attrs: { 'data-3d-net': n },
+        title: n,
+        ariaState: 'pressed',
+        primaryContent: [sw, nm],
+        onActivate: (e) => {
+          selectEntity('net', n, { hitKind: 'Net', jumpSchPage: true, multi: !!e.shiftKey, from3d: true });
+        },
+      });
+      frag.appendChild(row);
+    });
+    view3dNetsList.appendChild(frag);
+    syncSidebarListRovingTabindex(view3dNetsList, focusSnap ? focusSnap.key : null);
+    restoreSidebarListFocus(view3dNetsList, focusSnap);
   }
   function sync3dNetsListSelection() {
     if (!view3dNetsList) return;
@@ -12280,20 +12593,14 @@ window.initAccessibleTablist = initAccessibleTablist;
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i];
       const netName = row.getAttribute('data-3d-net');
-      row.classList.toggle('active', Boolean(netName && selNets.has(netName)));
+      const active = Boolean(netName && selNets.has(netName));
+      row.classList.toggle('active', active);
+      const btn = row.querySelector('.cp-sb-row-btn');
+      if (btn) btn.setAttribute('aria-pressed', active ? 'true' : 'false');
     }
   }
   if (view3dNetFilter) {
     view3dNetFilter.addEventListener('input', () => render3dNetsList());
-  }
-  if (view3dNetsList) {
-    view3dNetsList.addEventListener('click', (e) => {
-      const row = e.target.closest('[data-3d-net]');
-      if (!row) return;
-      const netName = row.getAttribute('data-3d-net');
-      if (!netName) return;
-      selectEntity('net', netName, { hitKind: 'Net', jumpSchPage: true, multi: !!e.shiftKey, from3d: true });
-    });
   }
 
   function sync3dSelection(shouldFocus = false) {
@@ -12470,29 +12777,63 @@ window.initAccessibleTablist = initAccessibleTablist;
     view3dProps.innerHTML = html;
   }
 
-  function renderComponentListInto(listEl, filterEl, selectedRefs, dataAttr) {
+  function renderComponentListInto(listEl, filterEl, selectedRefs, dataAttr, onSelectComp) {
     if (!listEl) return;
+    const focusSnap = captureSidebarListFocus(listEl);
+    bindSidebarListKeyboardNav(listEl, { selectOnFocus: false });
     const m = v3d.model;
     const rawList = (m && m.components && m.components.length)
       ? m.components.map((c) => ({ refdes: c.refdes, side: c.side, pkg: c.packageName || (c.native ? '3D' : 'XY') }))
       : (CP_DATA?.pcb?.components || []).map((c) => ({ refdes: c.refdes, side: String(c.side || '').toLowerCase().startsWith('b') ? 'bottom' : 'top', pkg: c.pkg || 'PCB' }));
     if (!rawList.length) {
-      listEl.innerHTML = '<div class="cp-empty-state" style="padding:8px;font-size:11px;">No named or mapped components loaded.</div>';
+      listEl.innerHTML = '<div class="cp-empty-state" role="listitem" style="padding:8px;font-size:11px;">No named or mapped components loaded.</div>';
       return;
     }
     const q = (filterEl?.value || '').trim().toLowerCase();
     const list = q
       ? rawList.filter((c) => c.refdes.toLowerCase().includes(q) || (c.pkg || '').toLowerCase().includes(q))
       : rawList;
-    listEl.innerHTML = list.map((c) => {
+    listEl.innerHTML = '';
+    const frag = document.createDocumentFragment();
+    list.forEach((c) => {
       const active = selectedRefs.has(c.refdes);
       const sideBadge = c.side === 'bottom' ? 'B' : 'T';
-      return `<div class="cp-kc-layer-row${active ? ' active' : ''}" ${dataAttr}="${escHtml(c.refdes)}" title="${escHtml(c.refdes)}${c.pkg ? ' · ' + escHtml(c.pkg) : ''}">` +
-        `<span class="cp-kc-arrow">${sideBadge}</span>` +
-        `<span class="cp-kc-lname">${escHtml(c.refdes)}</span>` +
-        `<span class="cp-meta-muted" style="font-size:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:96px;">${escHtml(c.pkg)}</span>` +
-        `</div>`;
-    }).join('');
+
+      const arr = document.createElement('span');
+      arr.className = 'cp-kc-arrow';
+      arr.setAttribute('aria-hidden', 'true');
+      arr.textContent = sideBadge;
+
+      const nm = document.createElement('span');
+      nm.className = 'cp-kc-lname';
+      nm.textContent = c.refdes;
+
+      const pkg = document.createElement('span');
+      pkg.className = 'cp-meta-muted';
+      pkg.style.fontSize = '10px';
+      pkg.style.overflow = 'hidden';
+      pkg.style.textOverflow = 'ellipsis';
+      pkg.style.whiteSpace = 'nowrap';
+      pkg.style.maxWidth = '96px';
+      pkg.textContent = c.pkg;
+
+      const { row } = createSidebarListRow({
+        rowClass: 'cp-kc-layer-row',
+        active,
+        itemKey: c.refdes,
+        attrs: { [dataAttr]: c.refdes },
+        title: `${c.refdes}${c.pkg ? ' · ' + c.pkg : ''}`,
+        ariaState: 'pressed',
+        primaryContent: [arr, nm, pkg],
+        onActivate: (e) => {
+          if (typeof onSelectComp === 'function') onSelectComp(c.refdes, e);
+        },
+      });
+      frag.appendChild(row);
+    });
+    listEl.appendChild(frag);
+    syncSidebarListRovingTabindex(listEl, focusSnap ? focusSnap.key : null);
+    restoreSidebarListFocus(listEl, focusSnap);
   }
 
   function syncComponentListSelection(listEl, selectedRefs, dataAttr) {
@@ -12501,44 +12842,33 @@ window.initAccessibleTablist = initAccessibleTablist;
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i];
       const ref = row.getAttribute(dataAttr);
-      row.classList.toggle('active', Boolean(ref && selectedRefs.has(ref)));
+      const active = Boolean(ref && selectedRefs.has(ref));
+      row.classList.toggle('active', active);
+      const btn = row.querySelector('.cp-sb-row-btn');
+      if (btn) btn.setAttribute('aria-pressed', active ? 'true' : 'false');
     }
   }
 
   function render3dComponentList() {
     v3d.compListDirty = false;
-    renderComponentListInto(view3dCompList, view3dCompFilter, v3d.selectedRefs, 'data-3d-ref');
+    renderComponentListInto(view3dCompList, view3dCompFilter, v3d.selectedRefs, 'data-3d-ref', (ref, e) => {
+      selectEntity('comp', ref, { jumpSchPage: true, multi: !!e.shiftKey, from3d: true });
+      focus3dComponent(ref);
+    });
   }
 
   function renderArComponentList() {
     arCompListDirty = false;
-    renderComponentListInto(arCompList, arCompFilter, v3d.selectedRefs, 'data-ar-ref');
+    renderComponentListInto(arCompList, arCompFilter, v3d.selectedRefs, 'data-ar-ref', (ref, e) => {
+      selectEntity('comp', ref, { jumpSchPage: true, multi: !!e.shiftKey, fromAr: true });
+    });
   }
 
   if (view3dCompFilter) {
     view3dCompFilter.addEventListener('input', () => render3dComponentList());
   }
-  if (view3dCompList) {
-    view3dCompList.addEventListener('click', (e) => {
-      const row = e.target.closest('[data-3d-ref]');
-      if (!row) return;
-      const ref = row.getAttribute('data-3d-ref');
-      if (!ref) return;
-      selectEntity('comp', ref, { jumpSchPage: true, multi: !!e.shiftKey, from3d: true });
-      focus3dComponent(ref);
-    });
-  }
   if (arCompFilter) {
     arCompFilter.addEventListener('input', () => renderArComponentList());
-  }
-  if (arCompList) {
-    arCompList.addEventListener('click', (e) => {
-      const row = e.target.closest('[data-ar-ref]');
-      if (!row) return;
-      const ref = row.getAttribute('data-ar-ref');
-      if (!ref) return;
-      selectEntity('comp', ref, { jumpSchPage: true, multi: !!e.shiftKey, fromAr: true });
-    });
   }
 
   function render3dFrame() {
