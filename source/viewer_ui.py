@@ -14394,6 +14394,7 @@ window.initAccessibleTablist = initAccessibleTablist;
   const arState = {
     mounted: false,
     running: false,
+    sessionToken: 0,
     torchOn: false,
     stream: null,
     rafId: 0,
@@ -15534,6 +15535,7 @@ window.initAccessibleTablist = initAccessibleTablist;
   }
 
   function stopLiveAr() {
+    arState.sessionToken += 1;
     const wasActive = arState.running || Boolean(arState.stream) || arState.lastDiscreteStatus === 'requesting' || arState.lastDiscreteStatus === 'loading-cv';
     arState.running = false;
     arState.torchOn = false;
@@ -15557,6 +15559,12 @@ window.initAccessibleTablist = initAccessibleTablist;
       const ctx = arCanvas.getContext('2d');
       if (ctx) ctx.clearRect(0, 0, arCanvas.width, arCanvas.height);
     }
+    if (arState.procCanvas) {
+      const pCtx = arState.procCanvas.getContext('2d');
+      if (pCtx) pCtx.clearRect(0, 0, arState.procCanvas.width, arState.procCanvas.height);
+      arState.procCanvas.width = 0;
+      arState.procCanvas.height = 0;
+    }
     arState.fpsVal = 0;
     arState.lastMarkers = [];
     arState.lastHMatToImg = null;
@@ -15579,6 +15587,7 @@ window.initAccessibleTablist = initAccessibleTablist;
   async function startLiveAr() {
     if (!arState.mounted) return;
     if (arState.running) return;
+    const sessionToken = ++arState.sessionToken;
     arHidePermCard();
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       arSetDiscreteStatus('no-camera-api', 'No Camera API', 'Live AR: No Camera API. Camera API unavailable (requires HTTPS or localhost).', 'assertive');
@@ -15620,9 +15629,11 @@ window.initAccessibleTablist = initAccessibleTablist;
         return navigator.mediaDevices.getUserMedia({ audio: false, video: true });
       });
 
+    let stream = null;
     try {
-      arState.stream = await streamPromise;
+      stream = await streamPromise;
     } catch (err) {
+      if (sessionToken !== arState.sessionToken) return;
       const errName = err?.name || 'PermissionDenied';
       const errMsg = String(err?.message || '').trim();
       const errLower = errMsg.toLowerCase();
@@ -15632,10 +15643,12 @@ window.initAccessibleTablist = initAccessibleTablist;
       try {
         if (navigator.permissions?.query) {
           const p = await navigator.permissions.query({ name: 'camera' });
+          if (sessionToken !== arState.sessionToken) return;
           permState = p?.state || 'unknown';
           arAttachCameraPermWatcher(p);
         }
       } catch (_) {}
+      if (sessionToken !== arState.sessionToken) return;
 
       const host = location.host || 'this site';
       const isAndroid = /android/i.test(navigator.userAgent || '');
@@ -15720,6 +15733,14 @@ window.initAccessibleTablist = initAccessibleTablist;
       return;
     }
 
+    if (sessionToken !== arState.sessionToken) {
+      if (stream) {
+        try { stream.getTracks().forEach(t => t.stop()); } catch (_) {}
+      }
+      return;
+    }
+    arState.stream = stream;
+
     if (arAbortIfHiddenOrUnmounted()) return;
 
     // Sync active camera deviceId (e.g. rear environment camera) so refreshCameraList does not overwrite it with cams[0] (front camera on Android).
@@ -15736,17 +15757,20 @@ window.initAccessibleTablist = initAccessibleTablist;
     try {
       await arEnsureCv((msg) => {
         if (arFooterStatus && arState.stream && document.visibilityState !== 'hidden') {
+          if (sessionToken !== arState.sessionToken) return;
           arFooterStatus.textContent = `Status: ${msg}`;
         }
       });
     } catch (err) {
       if (arAbortIfHiddenOrUnmounted()) return;
+      if (sessionToken !== arState.sessionToken) return;
       stopLiveAr();
       arSetDiscreteStatus('engine-error', 'Engine Error', `Live AR: Engine Error. ${err.message || 'OpenCV failed to load'}`, 'assertive');
       if (arFooterStatus) arFooterStatus.textContent = `Status: ${err.message || 'OpenCV failed to load'}`;
       return;
     }
 
+    if (sessionToken !== arState.sessionToken) return;
     if (arAbortIfHiddenOrUnmounted()) return;
 
     arEnsureBoardRefs();
@@ -15758,6 +15782,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       arVideo.srcObject = arState.stream;
       try { await arVideo.play(); } catch (_) {}
     }
+    if (sessionToken !== arState.sessionToken) return;
     if (arAbortIfHiddenOrUnmounted()) return;
     arState.running = true;
     arState.fpsFrames = 0;
@@ -16946,8 +16971,10 @@ window.initAccessibleTablist = initAccessibleTablist;
   // ── Camera Selection, ChArUco Calibration & Target Generators Modal ──
   async function refreshCameraList() {
     if (!arSetupCamSelect || !navigator.mediaDevices?.enumerateDevices) return;
+    const sessionToken = arState.sessionToken;
     try {
       const devices = await navigator.mediaDevices.enumerateDevices();
+      if (sessionToken !== arState.sessionToken) return;
       const cams = devices.filter(d => d.kind === 'videoinput');
       const activeId = arState.stream?.getVideoTracks?.()[0]?.getSettings?.()?.deviceId || '';
       if (activeId) {
@@ -16966,7 +16993,6 @@ window.initAccessibleTablist = initAccessibleTablist;
         const rearCam = cams.find(c => c.deviceId && /back|rear|environment/i.test(c.label || ''));
         if (rearCam) {
           arState.selectedDeviceId = rearCam.deviceId;
-          arSetSavedCameraId(arState.selectedDeviceId);
         }
       }
       cams.forEach((cam, idx) => {
@@ -17556,6 +17582,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       syncArSelection();
     },
     clearArSettingsState: () => {
+      arState.sessionToken += 1;
       arState.selectedDeviceId = '';
       arState.alignData = { top: null, bottom: null };
       arState.calibSamples = [];
@@ -17569,6 +17596,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       releaseOverviewCanvases();
       revokeActiveObjectUrls();
       CP_DATA = null;
+      window.__CROSSPROBE_DATA__ = null;
       arState.alignData = { top: null, bottom: null };
       arState.refTopImgData = null;
       arState.refBotImgData = null;
@@ -17619,6 +17647,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       }
       updateSchPageNavButtons();
       updatePcbLayerNavButtons();
+      refreshViewportsDropdown();
       pcbHint.hidden = true;
       pcbHint.innerHTML = '';
       renderAll();
@@ -20858,7 +20887,7 @@ __CROSSPROBE_PANEL_HTML__
         </div>
       </div>
       <div class="gem-clear-status" id="gem-clear-data-status" role="status" aria-live="polite">
-        Clears browser storage, caches, Service Workers, and active Live AR camera streams. Desktop builds also keep a Chromium profile folder outside the web sandbox (Windows: <code>%LOCALAPPDATA%\xprobe\profile</code> via <strong>xprobe (Reset Profile)</strong>; Linux: <code>~/.local/share/xprobe/profile</code> via <code>launch.sh --reset-profile</code>).
+        Clears browser storage, caches, Service Workers, and active Live AR camera streams. Desktop builds also keep persistent storage outside the web sandbox (Windows: <code>%LOCALAPPDATA%\xprobe\profile</code> via <strong>xprobe (Reset Profile)</strong>; Linux: <code>~/.local/share/xprobe/profile</code> via <code>launch.sh --reset-profile</code>; macOS <code>WKWebView</code>: <code>~/Library/WebKit/top.jackdojade.xprobe</code>, <code>~/Library/Caches/top.jackdojade.xprobe</code>, and <code>~/Library/HTTPStorages/top.jackdojade.xprobe</code> via <code>~/Applications/xprobe.app/Contents/Resources/reset-profile.sh</code>).
       </div>
     </div>
   </div>
@@ -20984,7 +21013,7 @@ __CROSSPROBE_PANEL_HTML__
       <h3>1. Operator and Jurisdiction</h3>
       <p><strong>Viktar Hryhoryeu</strong> (an independent private individual in Poland, with no registered business entity) develops and operates <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> on a non-commercial basis. This non-commercial operation applies only to the author&apos;s hosting and maintenance of the project and does not restrict your rights to use, modify, or redistribute the software&mdash;including for commercial purposes&mdash;under the Apache License, Version 2.0 (see Section 6). The laws of Poland and applicable European Union regulations govern these terms.</p>
       <h3>2. Local Processing, Storage, and Privacy</h3>
-      <p><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> processes all loaded files (schematics, PCB files, BOM files, netlists, and 3D models) only in the temporary memory (RAM) on your device. <strong>The app does not send or upload your files to any remote server.</strong> Live AR camera frames stay in local memory and are not recorded or transmitted. When necessary for speed, <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> can save processed data in isolated local storage (Origin Private File System, OPFS), which is cleared on exit or when loading a new design. For returning-user convenience, the app stores only the following preferences in browser <code>localStorage</code> on your device: UI theme preference (<code>sch_odb_viewer_theme_v1</code>), keyboard shortcut mode preference (<code>sch_odb_viewer_shortcut_mode_v1</code>), and hosted-PWA automatic update check preference (<code>sch_odb_viewer_auto_update_v1</code>) (each retained until you change it or clear local data), Live AR camera selection (<code>xprobe_ar_camera_id_v1</code>, retained for up to 30 days), and Live AR ArUco/ChArUco target configurations (<code>xprobe_ar_cfg_aruco_v1</code>, <code>xprobe_ar_cfg_charuco_v1</code>) and per-camera lens calibration (<code>xprobe_ar_calib_v1_*</code>) (retained for up to 90 days); expired AR entries are removed automatically on startup or read. Temporary engineering session state (saved PCB viewports and Live AR board alignment) is stored only in tab-scoped browser <code>sessionStorage</code> and is discarded automatically when the tab closes. You can erase all local browser data at any time through <strong>Settings &rarr; Clear Local Data</strong>, which stops active Live AR camera streams, clears loaded design data and AR reference rasters from memory, deletes OPFS (<code>derived/</code>), clears <code>localStorage</code> and <code>sessionStorage</code>, deletes all Cache Storage entries, and unregisters active Service Workers. On Windows and Linux desktop installations, the standalone launcher also keeps a local Chromium profile folder outside the web sandbox (<code>%LOCALAPPDATA%\xprobe\profile</code> on Windows and <code>~/.local/share/xprobe/profile</code> on Linux) that is preserved across normal reinstalls; you can remove it cleanly with the Windows <strong>xprobe (Reset Profile)</strong> shortcut or <code>--reset-profile</code> installer flag, or by running <code>~/.local/share/xprobe/launch.sh --reset-profile</code> on Linux. When you open the web version over HTTPS, the hosting service or CDN can temporarily record standard connection data (for example, IP address and browser type) for security and delivery. In hosted web and installed PWA sessions, automatic update checks are enabled by default and request <code>./version.json</code> and <code>./sw.js</code> on startup, tab focus, network reconnect, and every 15 minutes while the tab is visible; each check sends standard HTTP connection metadata (such as IP address and browser User-Agent) to the origin host. You can disable automatic background update checks at any time in <strong>Settings &rarr; Automatic update checks</strong> and still run a manual update check on demand.</p>
+      <p><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> processes all loaded files (schematics, PCB files, BOM files, netlists, and 3D models) only in the temporary memory (RAM) on your device. <strong>The app does not send or upload your files to any remote server.</strong> Live AR camera frames stay in local memory and are not recorded or transmitted. When necessary for speed, <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> can save processed data in isolated local storage (Origin Private File System, OPFS), which is cleared on exit or when loading a new design. For returning-user convenience, the app stores only the following preferences in browser <code>localStorage</code> on your device: UI theme preference (<code>sch_odb_viewer_theme_v1</code>), keyboard shortcut mode preference (<code>sch_odb_viewer_shortcut_mode_v1</code>), and hosted-PWA automatic update check preference (<code>sch_odb_viewer_auto_update_v1</code>) (each retained until you change it or clear local data), Live AR camera selection (<code>xprobe_ar_camera_id_v1</code>, retained for up to 30 days), and Live AR ArUco/ChArUco target configurations (<code>xprobe_ar_cfg_aruco_v1</code>, <code>xprobe_ar_cfg_charuco_v1</code>) and per-camera lens calibration (<code>xprobe_ar_calib_v1_*</code>) (retained for up to 90 days); expired AR entries are removed automatically on startup or read. Temporary engineering session state (saved PCB viewports and Live AR board alignment) is stored only in tab-scoped browser <code>sessionStorage</code> and is discarded automatically when the tab closes. You can erase all local browser data at any time through <strong>Settings &rarr; Clear Local Data</strong>, which stops active Live AR camera streams, clears loaded design data and AR reference rasters from memory, deletes OPFS (<code>derived/</code>), clears <code>localStorage</code> and <code>sessionStorage</code>, deletes all Cache Storage entries, and unregisters active Service Workers. On Windows and Linux desktop installations, the standalone launcher also keeps a local Chromium profile folder outside the web sandbox (<code>%LOCALAPPDATA%\xprobe\profile</code> on Windows and <code>~/.local/share/xprobe/profile</code> on Linux) that is preserved across normal reinstalls; you can remove it cleanly with the Windows <strong>xprobe (Reset Profile)</strong> shortcut or <code>--reset-profile</code> installer flag, or by running <code>~/.local/share/xprobe/launch.sh --reset-profile</code> on Linux. On macOS, the standalone <code>WKWebView</code> app stores persistent data outside <code>~/Applications/xprobe.app</code> in <code>~/Library/WebKit/top.jackdojade.xprobe</code>, <code>~/Library/Caches/top.jackdojade.xprobe</code>, and <code>~/Library/HTTPStorages/top.jackdojade.xprobe</code> across normal reinstalls; you can erase these directories cleanly by running <code>~/Applications/xprobe.app/Contents/Resources/reset-profile.sh</code> or passing <code>--reset-profile</code> to the installer <code>run.sh</code>. When you open the web version over HTTPS, the hosting service or CDN can temporarily record standard connection data (for example, IP address and browser type) for security and delivery. In hosted web and installed PWA sessions, automatic update checks are enabled by default and request <code>./version.json</code> and <code>./sw.js</code> on startup, tab focus, network reconnect, and every 15 minutes while the tab is visible; each check sends standard HTTP connection metadata (such as IP address and browser User-Agent) to the origin host. You can disable automatic background update checks at any time in <strong>Settings &rarr; Automatic update checks</strong> and still run a manual update check on demand.</p>
       <h3>3. Cookies</h3>
       <p><strong><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> does not use cookies.</strong> The app does not store or read tracking, analytics, advertising, or session cookies.</p>
       <h3>4. Voluntary Support (buycoffee.to)</h3>
@@ -20992,7 +21021,7 @@ __CROSSPROBE_PANEL_HTML__
       <h3>5. Engineering Verification and Warranty Disclaimer</h3>
       <p>Unless required by applicable law or agreed to in writing, software distributed under the Apache License, Version 2.0 is distributed on an &ldquo;AS IS&rdquo; BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied, including, without limitation, any warranties or conditions of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A PARTICULAR PURPOSE. You are solely responsible for determining the appropriateness of using or redistributing the software and assume any risks associated with your exercise of permissions under the License. Always compare schematic, netlist, BOM, PCB layout, 3D model, and Live AR data against your original design source files before fabrication, assembly, or sign-off.</p>
       <h3>6. Intellectual Property and Third-Party Software</h3>
-      <p><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> v__APP_VERSION__ &middot; Engineered by <strong>Viktar Hryhoryeu</strong> <em>(with Google Gemini)</em>. Copyright 2026 Viktar Hryhoryeu. Licensed under the <strong>Apache License, Version 2.0</strong>. Complete offline license texts for xprobe (Apache-2.0) and bundled third-party components, including the full SIL Open Font License, Version 1.1 (OFL-1.1) for Space Grotesk, are embedded below and bundled in the distributed <code>LICENSE</code> and <code>THIRD_PARTY_LICENSES.txt</code> files.</p>
+      <p><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> v__APP_VERSION__ &middot; Engineered by <strong>Viktar Hryhoryeu</strong> <em>(with Google Gemini)</em>. Copyright 2026 Viktar Hryhoryeu. Licensed under the <strong>Apache License, Version 2.0</strong>. Complete offline license texts for xprobe (Apache-2.0) and bundled third-party components, including the full SIL Open Font License, Version 1.1 (OFL-1.1) for Roboto, Roboto Mono, and Space Grotesk, are embedded below and bundled in the distributed <code>LICENSE</code> and <code>THIRD_PARTY_LICENSES.txt</code> files.</p>
       <div class="gem-license-viewer" id="gem-offline-license-viewer">
         <details class="gem-license-details" id="gem-license-apache">
           <summary>Apache License, Version 2.0 &amp; Project Notices (Offline)</summary>
@@ -21007,8 +21036,8 @@ __CROSSPROBE_PANEL_HTML__
       <p><strong>Third-Party Components:</strong></p>
       <p>&bull; <strong>Mozilla PDF.js (v4.10.38)</strong> &mdash; Copyright Mozilla Foundation. Licensed under the Apache License, Version 2.0.<br />
       &bull; <strong>OpenCV.js (v4.10.0)</strong> &mdash; Copyright OpenCV team, Intel Corporation, and contributors (compiled with Emscripten, MIT/NCSA). Licensed under the Apache License, Version 2.0.<br />
-      &bull; <strong>Roboto and Roboto Mono Fonts</strong> &mdash; Copyright Google LLC. Licensed under the Apache License, Version 2.0.<br />
-      &bull; <strong>Space Grotesk Font</strong> &mdash; Copyright Florian Karsten. Licensed under the SIL Open Font License, Version 1.1 (OFL-1.1).<br />
+      &bull; <strong>Roboto and Roboto Mono Fonts</strong> &mdash; Copyright 2011 The Roboto Project Authors; Copyright 2015 The Roboto Mono Project Authors. Licensed under the SIL Open Font License, Version 1.1 (OFL-1.1).<br />
+      &bull; <strong>Space Grotesk Font</strong> &mdash; Copyright 2020 The Space Grotesk Project Authors; Copyright Florian Karsten. Licensed under the SIL Open Font License, Version 1.1 (OFL-1.1).<br />
       &bull; <strong>Google Material Icons and Material Symbols</strong> &mdash; Copyright Google LLC. Licensed under the Apache License, Version 2.0.<br />
       &bull; <strong>buycoffee.to Button Graphics</strong> &mdash; Trademarks and brand assets of buycoffee.to (Coffee Cup Sp. z o.o.). Used only to link to the author&apos;s support page and excluded from the Apache-2.0 license.</p>
       <p><strong>External Sources:</strong></p>
@@ -23622,7 +23651,7 @@ GEMINI_SHELL_JS = r"""
         folderStatus.classList.remove('is-actionable');
       }
       const clearedSummaryHtml =
-        'Cleared staged files, session design data, AR reference rasters, active Live AR camera streams, <code>localStorage</code>, <code>sessionStorage</code>, OPFS (<code>derived/</code>), Cache Storage, and registered Service Workers. On Windows and Linux desktop builds, reset the local Chromium profile outside the web sandbox via <strong>xprobe (Reset Profile)</strong> (<code>%LOCALAPPDATA%\\xprobe\\profile</code>) or <code>~/.local/share/xprobe/launch.sh --reset-profile</code> (<code>~/.local/share/xprobe/profile</code>).';
+        'Cleared staged files, session design data, AR reference rasters, active Live AR camera streams, <code>localStorage</code>, <code>sessionStorage</code>, OPFS (<code>derived/</code>), Cache Storage, and registered Service Workers. On desktop builds, reset persistent storage outside the web sandbox via Windows <strong>xprobe (Reset Profile)</strong> (<code>%LOCALAPPDATA%\\xprobe\\profile</code>), Linux <code>~/.local/share/xprobe/launch.sh --reset-profile</code> (<code>~/.local/share/xprobe/profile</code>), or macOS <code>~/Applications/xprobe.app/Contents/Resources/reset-profile.sh</code> (<code>~/Library/WebKit/top.jackdojade.xprobe</code>, <code>~/Library/Caches/top.jackdojade.xprobe</code>, and <code>~/Library/HTTPStorages/top.jackdojade.xprobe</code>).';
       if (folderStatus) folderStatus.innerHTML = clearedSummaryHtml;
       if (clearDataStatus) clearDataStatus.innerHTML = clearedSummaryHtml;
       clearDataBtn.textContent = 'Local Data Cleared';
