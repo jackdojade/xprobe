@@ -4450,8 +4450,14 @@ window.initAccessibleTablist = initAccessibleTablist;
   const arAppTablist = initAccessibleTablist(document.getElementById('cp-ar-app-tabs'), {
     getKey: (b) => b.dataset.arTab,
     onActivate: (target) => {
-      if (target === 'parts') renderArComponentList();
-      if (target === 'nets') buildKcNetsPanel();
+      if (target === 'parts') {
+        if (arCompListDirty || !arCompList?.querySelector('[data-ar-ref]')) renderArComponentList();
+        else syncComponentListSelection(arCompList, v3d.selectedRefs, 'data-ar-ref');
+      }
+      if (target === 'nets') {
+        if (arNetsDirty || !arNetsList?.querySelector('[data-net-name]')) buildArNetsPanel();
+        else syncNetListSelection();
+      }
     },
   });
 
@@ -4680,13 +4686,25 @@ window.initAccessibleTablist = initAccessibleTablist;
     });
   }
 
+  let arMountedFlag = false;
+  let arPropsDirty = false;
+  let lastArPropsPayload = null;
+  let arNetsDirty = true;
+  let arCompListDirty = true;
+
   function renderNetsInto(listEl, classesEl, filterTxt, { showEye = true } = {}) {
     if (!CP_DATA || !listEl) return;
     listEl.innerHTML = '';
+    const selNetNames = new Set();
+    for (const s of state.selection) {
+      if (s.type === 'net') selNetNames.add(s.id);
+    }
     const nets = (CP_DATA.pcb.nets || []).filter(n => n && n !== '$NONE$' && (!filterTxt || n.toLowerCase().includes(filterTxt)));
+    const listFrag = document.createDocumentFragment();
     nets.forEach(name => {
       const row = document.createElement('div');
-      row.className = 'cp-kc-layer-row' + (isSelected('net', name) ? ' active' : '');
+      row.className = 'cp-kc-layer-row' + (selNetNames.has(name) ? ' active' : '');
+      row.dataset.netName = name;
       const sw = document.createElement('span');
       sw.className = 'cp-kc-swatch';
       sw.style.background = netColor(name);
@@ -4698,14 +4716,6 @@ window.initAccessibleTablist = initAccessibleTablist;
         eye.type = 'button';
         eye.className = 'cp-kc-eye' + (vis ? '' : ' off');
         eye.innerHTML = vis ? EYE_OPEN_SVG : EYE_OFF_SVG;
-        eye.addEventListener('click', e => {
-          e.stopPropagation();
-          if (state.hiddenNets.has(name)) state.hiddenNets.delete(name);
-          else state.hiddenNets.add(name);
-          rebuildNetVisMask();
-          buildKcNetsPanel();
-          renderPcb();
-        });
         row.appendChild(eye);
       }
 
@@ -4714,16 +4724,14 @@ window.initAccessibleTablist = initAccessibleTablist;
       nm.textContent = name;
 
       row.appendChild(nm);
-      row.addEventListener('click', e => {
-        selectEntity('net', name, { jumpSchPage: true, multi: e.shiftKey });
-        if (!e.shiftKey) focusSelectionOnPcb();
-      });
-      listEl.appendChild(row);
+      listFrag.appendChild(row);
     });
+    listEl.appendChild(listFrag);
 
     if (!classesEl) return;
     const classes = ['Power', 'High-Speed / Clock', 'Control / Bus', 'Default'];
     classesEl.innerHTML = '';
+    const clsFrag = document.createDocumentFragment();
     classes.forEach(cls => {
       const row = document.createElement('div');
       row.className = 'cp-kc-layer-row';
@@ -4744,15 +4752,78 @@ window.initAccessibleTablist = initAccessibleTablist;
       nm.textContent = cls;
       row.appendChild(eye);
       row.appendChild(nm);
-      classesEl.appendChild(row);
+      clsFrag.appendChild(row);
     });
+    classesEl.appendChild(clsFrag);
+  }
+
+  function buildArNetsPanel() {
+    if (!CP_DATA || !arNetsList) return;
+    const filterTxt = (netFilterInput?.value || arNetFilterInput?.value || '').trim().toLowerCase();
+    renderNetsInto(arNetsList, null, filterTxt, { showEye: false });
+    arNetsDirty = false;
   }
 
   function buildKcNetsPanel() {
     if (!CP_DATA) return;
     const filterTxt = (netFilterInput?.value || arNetFilterInput?.value || '').trim().toLowerCase();
     renderNetsInto(kcNetsList, kcNetClasses, filterTxt, { showEye: true });
-    renderNetsInto(arNetsList, null, filterTxt, { showEye: false });
+    if (arMountedFlag) {
+      renderNetsInto(arNetsList, null, filterTxt, { showEye: false });
+      arNetsDirty = false;
+    } else {
+      arNetsDirty = true;
+    }
+  }
+
+  function syncNetListSelection() {
+    const selNetNames = new Set();
+    for (const s of state.selection) {
+      if (s.type === 'net') selNetNames.add(s.id);
+    }
+    const updateList = (listEl) => {
+      if (!listEl) return;
+      const rows = listEl.querySelectorAll('[data-net-name]');
+      for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
+        row.classList.toggle('active', selNetNames.has(row.dataset.netName));
+      }
+    };
+    updateList(kcNetsList);
+    if (arMountedFlag) {
+      if (arNetsDirty) buildArNetsPanel();
+      else updateList(arNetsList);
+    }
+  }
+
+  if (kcNetsList) {
+    kcNetsList.addEventListener('click', (e) => {
+      const row = e.target.closest('[data-net-name]');
+      if (!row) return;
+      const name = row.dataset.netName;
+      if (!name) return;
+      if (e.target.closest('.cp-kc-eye')) {
+        e.stopPropagation();
+        if (state.hiddenNets.has(name)) state.hiddenNets.delete(name);
+        else state.hiddenNets.add(name);
+        rebuildNetVisMask();
+        buildKcNetsPanel();
+        renderPcb();
+        return;
+      }
+      selectEntity('net', name, { jumpSchPage: true, multi: e.shiftKey });
+      if (!e.shiftKey) focusSelectionOnPcb();
+    });
+  }
+  if (arNetsList) {
+    arNetsList.addEventListener('click', (e) => {
+      const row = e.target.closest('[data-net-name]');
+      if (!row) return;
+      const name = row.dataset.netName;
+      if (!name) return;
+      selectEntity('net', name, { jumpSchPage: true, multi: e.shiftKey });
+      if (!e.shiftKey) focusSelectionOnPcb();
+    });
   }
 
   // ── KICAD SCHEMATIC PANEL BUILDERS (READ-ONLY PROJECT DATA) ─────────
@@ -4837,12 +4908,25 @@ window.initAccessibleTablist = initAccessibleTablist;
         const id = btn.dataset.rmId;
         state.selection = state.selection.filter(s => !(s.type === t && s.id === id));
         renderSchProperties();
-        buildKcNetsPanel();
+        syncNetListSelection();
         updatePcbHint();
         updateFooters();
+        sync3dSelection(false);
+        if (typeof syncArSelection === 'function') syncArSelection();
         renderAll();
       });
     });
+  }
+
+  function flushArPropsOutput() {
+    if (!arMountedFlag || !arProps || !arPropsType || !lastArPropsPayload) return;
+    arProps.scrollTop = 0;
+    arPropsType.textContent = lastArPropsPayload.typeText;
+    arProps.innerHTML = lastArPropsPayload.html;
+    if (lastArPropsPayload.bindEvents) {
+      bindPropsEvents(arProps, lastArPropsPayload.reportComp);
+    }
+    arPropsDirty = false;
   }
 
   function setPropsOutputs(typeText, html, reportComp = null, pcbIdleOverride = null) {
@@ -4863,14 +4947,16 @@ window.initAccessibleTablist = initAccessibleTablist;
       }
     }
     if (arProps && arPropsType) {
-      arProps.scrollTop = 0;
-      if (pcbIdleOverride) {
-        arPropsType.textContent = pcbIdleOverride.typeText;
-        arProps.innerHTML = pcbHtml;
+      lastArPropsPayload = {
+        typeText: pcbIdleOverride ? pcbIdleOverride.typeText : typeText,
+        html: pcbHtml,
+        reportComp: pcbIdleOverride ? null : reportComp,
+        bindEvents: !pcbIdleOverride,
+      };
+      if (arMountedFlag) {
+        flushArPropsOutput();
       } else {
-        arPropsType.textContent = typeText;
-        arProps.innerHTML = pcbHtml;
-        bindPropsEvents(arProps, reportComp);
+        arPropsDirty = true;
       }
     }
   }
@@ -5358,7 +5444,7 @@ window.initAccessibleTablist = initAccessibleTablist;
     if (!state.selection.length) return;
     state.selection = [];
     renderSchProperties();
-    buildKcNetsPanel();
+    syncNetListSelection();
     updatePcbHint();
     updateFooters();
     sync3dSelection(false);
@@ -5404,7 +5490,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       }
     }
     renderSchProperties();
-    buildKcNetsPanel();
+    syncNetListSelection();
     updatePcbHint();
     updateFooters();
     sync3dSelection(!opts.from3d);
@@ -9901,6 +9987,9 @@ window.initAccessibleTablist = initAccessibleTablist;
     pcbColorsCustomized: false,
     pcbTexDirtyTimer: 0,
     copperOverlayDirty: false,
+    selectionUiDirty: false,
+    compListDirty: true,
+    netsListDirty: true,
     contextLost: false,
     ctxListenersBound: false,
     stallTimer: 0,
@@ -11158,10 +11247,10 @@ window.initAccessibleTablist = initAccessibleTablist;
     // Defer WebGL context acquisition & GPU uploads until the 3D pane is actually mounted and visible
     if (!is3dViewMounted()) {
       v3d.pendingInit = true;
-      render3dPcbLayersPanel();
-      render3dProperties();
-      render3dComponentList();
-      render3dNetsList();
+      v3d.selectionUiDirty = true;
+      v3d.compListDirty = true;
+      v3d.netsListDirty = true;
+      arCompListDirty = true;
       set3dAppTab(hasPcb ? 'layers' : 'props');
       update3dFooter();
       return;
@@ -11264,6 +11353,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       v3d.baseDist = v3d.radius * 2.35;
       fit3dCamera(true);
     }
+    arCompListDirty = true;
     render3dPcbLayersPanel();
     render3dProperties();
     render3dComponentList();
@@ -11271,7 +11361,7 @@ window.initAccessibleTablist = initAccessibleTablist;
     set3dAppTab(hasPcb ? 'layers' : 'props');
     update3dFooter();
     resize3dCanvas();
-    if (state.selection.length) sync3dSelection(false);
+    if (state.selection.length || v3d.selectionUiDirty) sync3dSelection(false);
   }
 
   function resize3dCanvas() {
@@ -11282,6 +11372,9 @@ window.initAccessibleTablist = initAccessibleTablist;
       v3d.pendingInit = false;
       upload3dModel(CP_DATA?.model3d || null);
       return;
+    }
+    if (v3d.selectionUiDirty && is3dViewMounted()) {
+      sync3dSelection(false);
     }
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const nw = Math.round(rect.width * dpr);
@@ -11897,6 +11990,7 @@ window.initAccessibleTablist = initAccessibleTablist;
 
   function render3dNetsList() {
     if (!view3dNetsList) return;
+    v3d.netsListDirty = false;
     const nets = (CP_DATA?.pcb?.nets || []).filter(n => n && n !== '$NONE$');
     if (!nets.length) {
       view3dNetsList.innerHTML = '<div class="cp-empty-state" style="padding:8px;font-size:11px;">No PCB nets loaded.</div>';
@@ -11913,6 +12007,20 @@ window.initAccessibleTablist = initAccessibleTablist;
         `<span class="cp-kc-lname">${escHtml(n)}</span>` +
         `</div>`;
     }).join('');
+  }
+  function sync3dNetsListSelection() {
+    if (!view3dNetsList) return;
+    if (v3d.netsListDirty) {
+      render3dNetsList();
+      return;
+    }
+    const selNets = getSelectedNetNameSet();
+    const rows = view3dNetsList.querySelectorAll('[data-3d-net]');
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      const netName = row.getAttribute('data-3d-net');
+      row.classList.toggle('active', Boolean(netName && selNets.has(netName)));
+    }
   }
   if (view3dNetFilter) {
     view3dNetFilter.addEventListener('input', () => render3dNetsList());
@@ -11944,16 +12052,18 @@ window.initAccessibleTablist = initAccessibleTablist;
         }
       }
     }
-    let copper = null;
-    if (is3dViewMounted()) {
-      copper = build3dCopperOverlay();
-    } else {
+    if (!is3dViewMounted()) {
       dispose3dCopperBatches();
       v3d.copperOverlayDirty = state.selection.length > 0;
+      v3d.selectionUiDirty = true;
+      return;
     }
+    v3d.selectionUiDirty = false;
+    const copper = build3dCopperOverlay();
     render3dProperties();
-    render3dComponentList();
-    render3dNetsList();
+    if (v3d.compListDirty) render3dComponentList();
+    else syncComponentListSelection(view3dCompList, v3d.selectedRefs, 'data-3d-ref');
+    sync3dNetsListSelection();
     if (shouldFocus && primaryRef) {
       focus3dComponent(primaryRef);
     } else if (shouldFocus && copper && copper.center && Number.isFinite(copper.center[0]) && Number.isFinite(copper.center[1]) && Number.isFinite(copper.center[2])) {
@@ -12124,11 +12234,23 @@ window.initAccessibleTablist = initAccessibleTablist;
     }).join('');
   }
 
+  function syncComponentListSelection(listEl, selectedRefs, dataAttr) {
+    if (!listEl) return;
+    const rows = listEl.querySelectorAll('[' + dataAttr + ']');
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      const ref = row.getAttribute(dataAttr);
+      row.classList.toggle('active', Boolean(ref && selectedRefs.has(ref)));
+    }
+  }
+
   function render3dComponentList() {
+    v3d.compListDirty = false;
     renderComponentListInto(view3dCompList, view3dCompFilter, v3d.selectedRefs, 'data-3d-ref');
   }
 
   function renderArComponentList() {
+    arCompListDirty = false;
     renderComponentListInto(arCompList, arCompFilter, v3d.selectedRefs, 'data-ar-ref');
   }
 
@@ -13811,6 +13933,7 @@ window.initAccessibleTablist = initAccessibleTablist;
 
   const arState = {
     mounted: false,
+    selectionUiDirty: false,
     running: false,
     torchOn: false,
     stream: null,
@@ -14243,12 +14366,20 @@ window.initAccessibleTablist = initAccessibleTablist;
   }
 
   function syncArSelection() {
-    renderArComponentList();
-    if (!arProps) return;
-    if (CP_DATA) {
-      renderSchProperties();
+    if (!arState.mounted) {
+      arState.selectionUiDirty = true;
       return;
     }
+    arState.selectionUiDirty = false;
+    if (arCompListDirty) renderArComponentList();
+    else syncComponentListSelection(arCompList, v3d.selectedRefs, 'data-ar-ref');
+    if (CP_DATA) {
+      if (arNetsDirty) buildArNetsPanel();
+      else syncNetListSelection();
+      if (arPropsDirty) flushArPropsOutput();
+      return;
+    }
+    if (!arProps) return;
     if (arPropsType) arPropsType.textContent = 'Board Info';
     arProps.innerHTML = '<div class="ar-sb-props-empty">Click any component, pin, pad, track, via, or net in SCH, PCB, 3D, or Live AR to cross-probe both ways.</div>';
   }
@@ -16603,7 +16734,8 @@ window.initAccessibleTablist = initAccessibleTablist;
   }
 
   function onArMountedChange(mounted) {
-    arState.mounted = Boolean(mounted);
+    arMountedFlag = Boolean(mounted);
+    arState.mounted = arMountedFlag;
     if (!arState.mounted) {
       stopLiveAr();
       closeArSetupModal();
@@ -16850,6 +16982,16 @@ window.initAccessibleTablist = initAccessibleTablist;
     onArMountedChange: (mounted) => {
       onArMountedChange(mounted);
     },
+    on3dMounted: () => {
+      if (!is3dViewMounted()) return;
+      if (v3d.pendingInit) {
+        resize3dCanvas();
+        return;
+      }
+      if (v3d.selectionUiDirty || v3d.compListDirty || v3d.netsListDirty) {
+        sync3dSelection(false);
+      }
+    },
     stopLiveAr: () => {
       stopLiveAr();
     },
@@ -16890,6 +17032,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       setupFromData();
       upload3dModel(CP_DATA.model3d || null);
       arState.refBoardKey = '';
+      arCompListDirty = true;
       if (arState.mounted) arEnsureBoardRefs();
       syncArSelection();
     },
@@ -16938,6 +17081,14 @@ window.initAccessibleTablist = initAccessibleTablist;
       kcNetClasses.innerHTML = '';
       if (arCompList) arCompList.innerHTML = '';
       if (arNetsList) arNetsList.innerHTML = '';
+      lastArPropsPayload = null;
+      arPropsDirty = false;
+      arNetsDirty = false;
+      arCompListDirty = true;
+      arState.selectionUiDirty = false;
+      v3d.selectionUiDirty = false;
+      v3d.compListDirty = true;
+      v3d.netsListDirty = true;
       schHierarchy.innerHTML = '';
       const emptyMsg = '<div class="cp-empty-state">No design files loaded.<br/>Open <strong>Add new files</strong> to drop or select VisECAD (<code>.ccz</code>) or Generic (SCH PDF, Fabrication output file, BOM, Netlist) files.</div>';
       schPropsType.textContent = 'Schematic Sheet';
@@ -21275,6 +21426,8 @@ GEMINI_SHELL_JS = r"""
     window.__CP_API__?.syncPanelIcons?.();
     const arMounted = mainKey === 'ar' || secKey === 'ar';
     window.__CP_API__?.onArMountedChange?.(arMounted);
+    const v3dMounted = mainKey === '3d' || secKey === '3d';
+    if (v3dMounted) window.__CP_API__?.on3dMounted?.();
   }
 
   function renderPaneModePopup(wrap) {
