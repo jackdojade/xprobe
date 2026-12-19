@@ -334,6 +334,7 @@ function runScenario({ useRvfc, displayHz, cameraFps, durationSec, preCalibrated
     arHideTooltip() {},
     arSyncAlignModeButtons() {},
     arUpdateToolbarVisuals() {},
+    arSetDiscreteStatus() {},
     arAbortIfHiddenOrUnmounted() { return !sandbox.arState.mounted; },
     arSetSavedCameraId() {},
     async arEnsureCv() {},
