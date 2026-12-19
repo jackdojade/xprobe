@@ -262,7 +262,8 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/cdn-cgi/')) return;
-  if (url.pathname.endsWith('/version.json') || url.pathname.endsWith('/sw.js')) return;
+  if (url.pathname.endsWith('/version.json')) return;
+  if (url.pathname.endsWith('/sw.js')) return;
 
   // Atomic cache-first for precached app shell: consistent offline version until user installs update
   const isShellDoc =
