@@ -14394,6 +14394,7 @@ window.initAccessibleTablist = initAccessibleTablist;
   const arState = {
     mounted: false,
     running: false,
+    sessionToken: 0,
     torchOn: false,
     stream: null,
     rafId: 0,
@@ -15534,6 +15535,7 @@ window.initAccessibleTablist = initAccessibleTablist;
   }
 
   function stopLiveAr() {
+    arState.sessionToken += 1;
     const wasActive = arState.running || Boolean(arState.stream) || arState.lastDiscreteStatus === 'requesting' || arState.lastDiscreteStatus === 'loading-cv';
     arState.running = false;
     arState.torchOn = false;
@@ -15557,6 +15559,12 @@ window.initAccessibleTablist = initAccessibleTablist;
       const ctx = arCanvas.getContext('2d');
       if (ctx) ctx.clearRect(0, 0, arCanvas.width, arCanvas.height);
     }
+    if (arState.procCanvas) {
+      const pCtx = arState.procCanvas.getContext('2d');
+      if (pCtx) pCtx.clearRect(0, 0, arState.procCanvas.width, arState.procCanvas.height);
+      arState.procCanvas.width = 0;
+      arState.procCanvas.height = 0;
+    }
     arState.fpsVal = 0;
     arState.lastMarkers = [];
     arState.lastHMatToImg = null;
@@ -15579,6 +15587,7 @@ window.initAccessibleTablist = initAccessibleTablist;
   async function startLiveAr() {
     if (!arState.mounted) return;
     if (arState.running) return;
+    const sessionToken = ++arState.sessionToken;
     arHidePermCard();
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       arSetDiscreteStatus('no-camera-api', 'No Camera API', 'Live AR: No Camera API. Camera API unavailable (requires HTTPS or localhost).', 'assertive');
@@ -15620,9 +15629,11 @@ window.initAccessibleTablist = initAccessibleTablist;
         return navigator.mediaDevices.getUserMedia({ audio: false, video: true });
       });
 
+    let stream = null;
     try {
-      arState.stream = await streamPromise;
+      stream = await streamPromise;
     } catch (err) {
+      if (sessionToken !== arState.sessionToken) return;
       const errName = err?.name || 'PermissionDenied';
       const errMsg = String(err?.message || '').trim();
       const errLower = errMsg.toLowerCase();
@@ -15632,10 +15643,12 @@ window.initAccessibleTablist = initAccessibleTablist;
       try {
         if (navigator.permissions?.query) {
           const p = await navigator.permissions.query({ name: 'camera' });
+          if (sessionToken !== arState.sessionToken) return;
           permState = p?.state || 'unknown';
           arAttachCameraPermWatcher(p);
         }
       } catch (_) {}
+      if (sessionToken !== arState.sessionToken) return;
 
       const host = location.host || 'this site';
       const isAndroid = /android/i.test(navigator.userAgent || '');
@@ -15720,6 +15733,14 @@ window.initAccessibleTablist = initAccessibleTablist;
       return;
     }
 
+    if (sessionToken !== arState.sessionToken) {
+      if (stream) {
+        try { stream.getTracks().forEach(t => t.stop()); } catch (_) {}
+      }
+      return;
+    }
+    arState.stream = stream;
+
     if (arAbortIfHiddenOrUnmounted()) return;
 
     // Sync active camera deviceId (e.g. rear environment camera) so refreshCameraList does not overwrite it with cams[0] (front camera on Android).
@@ -15736,17 +15757,20 @@ window.initAccessibleTablist = initAccessibleTablist;
     try {
       await arEnsureCv((msg) => {
         if (arFooterStatus && arState.stream && document.visibilityState !== 'hidden') {
+          if (sessionToken !== arState.sessionToken) return;
           arFooterStatus.textContent = `Status: ${msg}`;
         }
       });
     } catch (err) {
       if (arAbortIfHiddenOrUnmounted()) return;
+      if (sessionToken !== arState.sessionToken) return;
       stopLiveAr();
       arSetDiscreteStatus('engine-error', 'Engine Error', `Live AR: Engine Error. ${err.message || 'OpenCV failed to load'}`, 'assertive');
       if (arFooterStatus) arFooterStatus.textContent = `Status: ${err.message || 'OpenCV failed to load'}`;
       return;
     }
 
+    if (sessionToken !== arState.sessionToken) return;
     if (arAbortIfHiddenOrUnmounted()) return;
 
     arEnsureBoardRefs();
@@ -15758,6 +15782,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       arVideo.srcObject = arState.stream;
       try { await arVideo.play(); } catch (_) {}
     }
+    if (sessionToken !== arState.sessionToken) return;
     if (arAbortIfHiddenOrUnmounted()) return;
     arState.running = true;
     arState.fpsFrames = 0;
@@ -16946,8 +16971,10 @@ window.initAccessibleTablist = initAccessibleTablist;
   // ── Camera Selection, ChArUco Calibration & Target Generators Modal ──
   async function refreshCameraList() {
     if (!arSetupCamSelect || !navigator.mediaDevices?.enumerateDevices) return;
+    const sessionToken = arState.sessionToken;
     try {
       const devices = await navigator.mediaDevices.enumerateDevices();
+      if (sessionToken !== arState.sessionToken) return;
       const cams = devices.filter(d => d.kind === 'videoinput');
       const activeId = arState.stream?.getVideoTracks?.()[0]?.getSettings?.()?.deviceId || '';
       if (activeId) {
@@ -16966,7 +16993,6 @@ window.initAccessibleTablist = initAccessibleTablist;
         const rearCam = cams.find(c => c.deviceId && /back|rear|environment/i.test(c.label || ''));
         if (rearCam) {
           arState.selectedDeviceId = rearCam.deviceId;
-          arSetSavedCameraId(arState.selectedDeviceId);
         }
       }
       cams.forEach((cam, idx) => {
@@ -17556,6 +17582,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       syncArSelection();
     },
     clearArSettingsState: () => {
+      arState.sessionToken += 1;
       arState.selectedDeviceId = '';
       arState.alignData = { top: null, bottom: null };
       arState.calibSamples = [];
@@ -17569,6 +17596,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       releaseOverviewCanvases();
       revokeActiveObjectUrls();
       CP_DATA = null;
+      window.__CROSSPROBE_DATA__ = null;
       arState.alignData = { top: null, bottom: null };
       arState.refTopImgData = null;
       arState.refBotImgData = null;
@@ -17619,6 +17647,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       }
       updateSchPageNavButtons();
       updatePcbLayerNavButtons();
+      refreshViewportsDropdown();
       pcbHint.hidden = true;
       pcbHint.innerHTML = '';
       renderAll();

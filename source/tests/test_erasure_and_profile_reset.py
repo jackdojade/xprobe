@@ -76,13 +76,37 @@ class ErasureAndDesktopProfileResetTests(unittest.TestCase):
         self.assertIn("r.unregister()", html_inline)
         # 6. stagedFiles reset
         self.assertIn("stagedFiles = { sch: null", html_inline)
-        # 7. CP_DATA + AR reference board rasters nulled in clearDataset
+        # 7. CP_DATA + window.__CROSSPROBE_DATA__ + AR reference board rasters nulled & viewports refreshed in clearDataset
         self.assertIn("arState.refTopImgData = null;", html_inline)
         self.assertIn("arState.refBotImgData = null;", html_inline)
         self.assertIn("arState.refBoardKey = '';", html_inline)
         # 8. stopLiveAr exposed on __CP_API__ and invoked by Clear Local Data
         self.assertIn("stopLiveAr: () => {", html_inline)
         self.assertIn("window.__CP_API__?.stopLiveAr?.()", html_inline)
+
+        # Verify clearDataset clears window.__CROSSPROBE_DATA__ and refreshes #cp-pcb-viewports
+        clear_ds_start = html_inline.index("clearDataset: () => {")
+        clear_ds_end = html_inline.index("renderAll();", clear_ds_start)
+        clear_ds_body = html_inline[clear_ds_start:clear_ds_end]
+        self.assertIn("CP_DATA = null;", clear_ds_body)
+        self.assertIn("window.__CROSSPROBE_DATA__ = null;", clear_ds_body)
+        self.assertIn("refreshViewportsDropdown();", clear_ds_body)
+
+        # Verify clearArSettingsState increments arState.sessionToken
+        clear_ar_start = html_inline.index("clearArSettingsState: () => {")
+        clear_ar_end = html_inline.index("clearDataset: () => {", clear_ar_start)
+        clear_ar_body = html_inline[clear_ar_start:clear_ar_end]
+        self.assertIn("arState.sessionToken += 1;", clear_ar_body)
+
+        # Verify stopLiveAr increments arState.sessionToken and clears/zeroes arState.procCanvas
+        stop_ar_start = html_inline.index("function stopLiveAr()")
+        stop_ar_end = html_inline.index("async function startLiveAr()", stop_ar_start)
+        stop_ar_body = html_inline[stop_ar_start:stop_ar_end]
+        self.assertIn("arState.sessionToken += 1;", stop_ar_body)
+        self.assertIn("arState.procCanvas.getContext('2d')", stop_ar_body)
+        self.assertIn("pCtx.clearRect(0, 0, arState.procCanvas.width, arState.procCanvas.height)", stop_ar_body)
+        self.assertIn("arState.procCanvas.width = 0;", stop_ar_body)
+        self.assertIn("arState.procCanvas.height = 0;", stop_ar_body)
 
         # Terms of Use Section 2 & Settings status disclosures (in both inline and PWA HTML)
         for html in (html_inline, html_pwa):
