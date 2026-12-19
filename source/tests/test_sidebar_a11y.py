@@ -87,6 +87,47 @@ class SidebarAccessibilityTests(unittest.TestCase):
                 f"Expected explicit sr-only label '{label_text}' for #{input_id}",
             )
 
+    def test_space_toggle_works_after_click_or_row_selection_in_all_shortcut_modes(self) -> None:
+        # Clicking a visibility toggle focuses it so Space works immediately across browsers
+        helper_start = self.html.index("function createVisibilityToggle(")
+        helper_end = self.html.index("const state = {", helper_start)
+        self.assertIn("btn.focus({ preventScroll: true });", self.html[helper_start:helper_end])
+
+        # Global 3D Space hotkey guard applies in both classic and standard shortcut modes
+        self.assertIn(
+            "if (ae && ae !== document.getElementById('cp-view-3d') && ae.closest && ae.closest('button, a[href], summary, [role=\"button\"], [role=\"tab\"], [role=\"menuitem\"], [role=\"menuitemradio\"], [role=\"checkbox\"], [role=\"switch\"]'))",
+            self.html,
+        )
+
+        # Plain ArrowUp / ArrowDown must NOT switch layers; Shift+Arrow via stepPcbLayer moves eye focus
+        self.assertNotIn("if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;", self.html[helper_start:helper_end])
+        step_start = self.html.index("function stepPcbLayer(delta)")
+        step_end = self.html.index("function formatLayerLabel(", step_start)
+        self.assertIn("activeEye.focus({ preventScroll: true });", self.html[step_start:step_end])
+
+    def test_arrow_steps_parts_nets_objects_and_shift_arrow_steps_layers_only(self) -> None:
+        content_start = self.html.index("function stepSidebarContent(pane, delta)")
+        content_end = self.html.index("function stepSidebarSelection(pane, delta)", content_start)
+        content_body = self.html[content_start:content_end]
+        self.assertIn("cp-3d-tab-parts", content_body)
+        self.assertIn("cp-3d-tab-nets", content_body)
+        self.assertIn("cp-app-nets", content_body)
+        self.assertIn("cp-app-objects", content_body)
+        self.assertNotIn("stepPcbLayer(", content_body)
+        self.assertNotIn("view3dLayersList", content_body)
+        self.assertIn("stepSidebarContent(targetPane, delta)", self.html)
+
+        layer_start = content_end
+        layer_end = self.html.index("function stepPcbLayer(delta)", layer_start)
+        layer_body = self.html[layer_start:layer_end]
+        self.assertIn("view3dLayersList", layer_body)
+        self.assertIn("stepPcbLayer(delta)", layer_body)
+        self.assertNotIn("cp-3d-tab-parts", layer_body)
+        self.assertNotIn("cp-3d-tab-nets", layer_body)
+        self.assertNotIn("cp-app-nets", layer_body)
+        self.assertNotIn("cp-app-objects", layer_body)
+        self.assertIn("stepSidebarSelection(targetPane, delta)", self.html)
+
 
 if __name__ == "__main__":
     unittest.main()
