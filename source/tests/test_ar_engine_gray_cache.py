@@ -45,9 +45,14 @@ class ArEngineGrayCacheTests(unittest.TestCase):
         self.assertIn("deferAdopt: true", html)
         self.assertGreaterEqual(
             html.count("window.XprobeAR?.cvEngine?.clearBoardRefCache?.()"),
-            3,
-            "Expected clearBoardRefCache() calls on board clear, board switch, and stopLiveAr",
+            5,
+            "Expected clearBoardRefCache() calls on board clear, board switch, stopLiveAr, loadDataset, and clearDataset",
         )
+        clear_ds_start = html.index("clearDataset: () => {")
+        clear_ds_end = html.index("renderAll();", clear_ds_start)
+        clear_ds_body = html[clear_ds_start:clear_ds_end]
+        self.assertIn("window.XprobeAR?.cvEngine?.clearBoardRefCache?.();", clear_ds_body)
+        self.assertIn("arResetTracker();", clear_ds_body)
 
 
 if __name__ == "__main__":

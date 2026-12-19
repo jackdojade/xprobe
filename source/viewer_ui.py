@@ -17913,6 +17913,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       setupFromData();
       upload3dModel(CP_DATA.model3d || null);
       arState.refBoardKey = '';
+      window.XprobeAR?.cvEngine?.clearBoardRefCache?.();
       if (arState.mounted) arEnsureBoardRefs();
       syncArSelection();
     },
@@ -17936,6 +17937,8 @@ window.initAccessibleTablist = initAccessibleTablist;
       arState.refTopImgData = null;
       arState.refBotImgData = null;
       arState.refBoardKey = '';
+      window.XprobeAR?.cvEngine?.clearBoardRefCache?.();
+      arResetTracker();
       upload3dModel(null);
       compByRef = Object.create(null);
       netNameToIdx = Object.create(null);
