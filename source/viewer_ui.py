@@ -9888,7 +9888,8 @@ window.initAccessibleTablist = initAccessibleTablist;
     loc: {},
     lineLoc: {},
     texLoc: {},
-    gpuMeshes: [],
+    gpuBatches: [],
+    refRanges: Object.create(null),
     boxVbo: null,
     copperBatches: [], // [{ vbo, verts: Float32Array|null, color: [r,g,b,a], count }]
     copperOverlays: [], // [{ vbo, tex, z, isInner }]
@@ -10024,7 +10025,8 @@ window.initAccessibleTablist = initAccessibleTablist;
         v3d.prog = null;
         v3d.lineProg = null;
         v3d.texProg = null;
-        v3d.gpuMeshes = [];
+        v3d.gpuBatches = [];
+        v3d.refRanges = Object.create(null);
       }
       v3d.contextLost = false;
       v3d.safeTexCap = 1024;
@@ -10052,7 +10054,8 @@ window.initAccessibleTablist = initAccessibleTablist;
     v3d.prog = null;
     v3d.lineProg = null;
     v3d.texProg = null;
-    v3d.gpuMeshes = [];
+    v3d.gpuBatches = [];
+    v3d.refRanges = Object.create(null);
     return true;
   }
 
@@ -10347,18 +10350,20 @@ window.initAccessibleTablist = initAccessibleTablist;
     dispose3dCopperBatches();
     dispose3dPcbScene();
     const gl = v3d.gl;
-    if (!gl) { v3d.gpuMeshes = []; return; }
-    for (const gm of v3d.gpuMeshes) {
-      if (gm.posBuf) gl.deleteBuffer(gm.posBuf);
-      if (gm.normBuf) gl.deleteBuffer(gm.normBuf);
-      if (gm.colBuf) gl.deleteBuffer(gm.colBuf);
-      if (gm.idxBuf) gl.deleteBuffer(gm.idxBuf);
+    if (gl) {
+      for (const b of v3d.gpuBatches) {
+        if (b.posBuf) gl.deleteBuffer(b.posBuf);
+        if (b.normBuf) gl.deleteBuffer(b.normBuf);
+        if (b.colBuf) gl.deleteBuffer(b.colBuf);
+        if (b.idxBuf) gl.deleteBuffer(b.idxBuf);
+      }
     }
-    v3d.gpuMeshes = [];
+    v3d.gpuBatches = [];
+    v3d.refRanges = Object.create(null);
   }
 
   function has3dScene() {
-    return Boolean((v3d.model && v3d.gpuMeshes.length) || v3d.pcbScene);
+    return Boolean((v3d.model && v3d.gpuBatches.length) || v3d.pcbScene);
   }
 
   function get3dSceneBbox() {
@@ -11115,6 +11120,230 @@ window.initAccessibleTablist = initAccessibleTablist;
     return v3d.pcbScene;
   }
 
+  function build3dMeshBatches(meshes, canUint32) {
+    const partitions = new Map();
+    for (let i = 0; i < meshes.length; i++) {
+      const m = meshes[i];
+      if (!m || !m.positions || !m.normals) continue;
+      const vCount = Math.floor(m.positions.length / 3);
+      if (vCount < 3) continue;
+      const hasIdx = Boolean(m.indices && m.indices.length >= 3);
+      const triCount = hasIdx ? Math.floor(m.indices.length / 3) : Math.floor(vCount / 3);
+      if (triCount <= 0) continue;
+
+      const rawColor = m.color || [0.68, 0.72, 0.78, 1];
+      const alpha = rawColor.length >= 4 && Number.isFinite(rawColor[3]) ? rawColor[3] : 1;
+      const isBoard = Boolean(m.isBoard);
+      const key = (isBoard ? '1:' : '0:') + Math.round(alpha * 10000);
+      let part = partitions.get(key);
+      if (!part) {
+        part = { isBoard, alpha, items: [] };
+        partitions.set(key, part);
+      }
+      part.items.push({
+        mesh: m,
+        refdes: m.refdes ? String(m.refdes) : '',
+        r: Number(rawColor[0]) || 0,
+        g: Number(rawColor[1]) || 0,
+        b: Number(rawColor[2]) || 0,
+        vCount,
+        hasIdx,
+        iCount: triCount * 3,
+      });
+    }
+
+    const batches = [];
+    const refRanges = Object.create(null);
+    const maxChunkVerts = canUint32 ? Infinity : 65535;
+    const maxUnsharedTris = 21845; // 21845 * 3 = 65535 vertices
+
+    const recordRefRange = (refdes, batchIdx, indexOffset, indexCount) => {
+      if (!refdes || indexCount <= 0) return;
+      let list = refRanges[refdes];
+      if (!list) {
+        refRanges[refdes] = [{ batchIdx, indexOffset, indexCount }];
+        return;
+      }
+      const prev = list[list.length - 1];
+      if (prev.batchIdx === batchIdx && prev.indexOffset + prev.indexCount === indexOffset) {
+        prev.indexCount += indexCount;
+      } else {
+        list.push({ batchIdx, indexOffset, indexCount });
+      }
+    };
+
+    const flushChunk = (items, totalVerts, totalIndices, isBoard, alpha) => {
+      if (!items.length || totalVerts <= 0 || totalIndices <= 0) return;
+      const batchIdx = batches.length;
+      const positions = new Float32Array(totalVerts * 3);
+      const normals = new Float32Array(totalVerts * 3);
+      const colors = new Float32Array(totalVerts * 3);
+      const isUint32 = totalVerts > 65535;
+      const indices = isUint32 ? new Uint32Array(totalIndices) : new Uint16Array(totalIndices);
+
+      let vertBase = 0;
+      let idxOff = 0;
+      for (let ii = 0; ii < items.length; ii++) {
+        const it = items[ii];
+        const m = it.mesh;
+        const vCount = it.vCount;
+        const floatLen = vCount * 3;
+        const dstOff = vertBase * 3;
+        positions.set(m.positions.subarray(0, floatLen), dstOff);
+        normals.set(m.normals.subarray(0, floatLen), dstOff);
+
+        const cr = it.r, cg = it.g, cb = it.b;
+        const mCols = m.colors;
+        if (mCols && mCols.length >= floatLen) {
+          for (let k = 0; k < floatLen; k += 3) {
+            colors[dstOff + k]     = mCols[k]     * cr;
+            colors[dstOff + k + 1] = mCols[k + 1] * cg;
+            colors[dstOff + k + 2] = mCols[k + 2] * cb;
+          }
+        } else {
+          for (let k = 0; k < floatLen; k += 3) {
+            colors[dstOff + k]     = cr;
+            colors[dstOff + k + 1] = cg;
+            colors[dstOff + k + 2] = cb;
+          }
+        }
+
+        const iCount = it.iCount;
+        if (it.hasIdx) {
+          const srcIdx = m.indices;
+          for (let k = 0; k < iCount; k++) {
+            indices[idxOff + k] = srcIdx[k] + vertBase;
+          }
+        } else {
+          for (let k = 0; k < iCount; k++) {
+            indices[idxOff + k] = vertBase + k;
+          }
+        }
+
+        if (it.refdes) {
+          recordRefRange(it.refdes, batchIdx, idxOff, iCount);
+        }
+        vertBase += vCount;
+        idxOff += iCount;
+      }
+
+      batches.push({
+        isBoard,
+        alpha,
+        positions,
+        normals,
+        colors,
+        indices,
+        isUint32,
+        count: totalIndices,
+      });
+    };
+
+    const flushOversizedMesh16 = (it, isBoard, alpha) => {
+      const m = it.mesh;
+      const totalTris = it.iCount / 3;
+      const srcPos = m.positions;
+      const srcNorm = m.normals;
+      const srcCol = m.colors && m.colors.length >= it.vCount * 3 ? m.colors : null;
+      const srcIdx = it.hasIdx ? m.indices : null;
+      const cr = it.r, cg = it.g, cb = it.b;
+
+      for (let tStart = 0; tStart < totalTris; tStart += maxUnsharedTris) {
+        const tCount = Math.min(maxUnsharedTris, totalTris - tStart);
+        const iCount = tCount * 3;
+        const batchIdx = batches.length;
+        const positions = new Float32Array(iCount * 3);
+        const normals = new Float32Array(iCount * 3);
+        const colors = new Float32Array(iCount * 3);
+        const indices = new Uint16Array(iCount);
+
+        for (let k = 0; k < iCount; k++) {
+          const srcVert = srcIdx ? srcIdx[tStart * 3 + k] : (tStart * 3 + k);
+          const sv = srcVert * 3;
+          const dv = k * 3;
+          positions[dv] = srcPos[sv];
+          positions[dv + 1] = srcPos[sv + 1];
+          positions[dv + 2] = srcPos[sv + 2];
+          normals[dv] = srcNorm[sv];
+          normals[dv + 1] = srcNorm[sv + 1];
+          normals[dv + 2] = srcNorm[sv + 2];
+          if (srcCol) {
+            colors[dv] = srcCol[sv] * cr;
+            colors[dv + 1] = srcCol[sv + 1] * cg;
+            colors[dv + 2] = srcCol[sv + 2] * cb;
+          } else {
+            colors[dv] = cr;
+            colors[dv + 1] = cg;
+            colors[dv + 2] = cb;
+          }
+          indices[k] = k;
+        }
+
+        if (it.refdes) {
+          recordRefRange(it.refdes, batchIdx, 0, iCount);
+        }
+        batches.push({
+          isBoard,
+          alpha,
+          positions,
+          normals,
+          colors,
+          indices,
+          isUint32: false,
+          count: iCount,
+        });
+      }
+    };
+
+    for (const part of partitions.values()) {
+      part.items.sort((a, b) => (a.refdes < b.refdes ? -1 : (a.refdes > b.refdes ? 1 : 0)));
+      let chunkItems = [];
+      let chunkVerts = 0;
+      let chunkIndices = 0;
+
+      for (let i = 0; i < part.items.length; i++) {
+        const it = part.items[i];
+        if (!canUint32 && it.vCount > maxChunkVerts) {
+          flushChunk(chunkItems, chunkVerts, chunkIndices, part.isBoard, part.alpha);
+          chunkItems = [];
+          chunkVerts = 0;
+          chunkIndices = 0;
+          flushOversizedMesh16(it, part.isBoard, part.alpha);
+          continue;
+        }
+        if (chunkItems.length > 0 && chunkVerts + it.vCount > maxChunkVerts) {
+          flushChunk(chunkItems, chunkVerts, chunkIndices, part.isBoard, part.alpha);
+          chunkItems = [];
+          chunkVerts = 0;
+          chunkIndices = 0;
+        }
+        chunkItems.push(it);
+        chunkVerts += it.vCount;
+        chunkIndices += it.iCount;
+      }
+      flushChunk(chunkItems, chunkVerts, chunkIndices, part.isBoard, part.alpha);
+    }
+
+    return { batches, refRanges };
+  }
+
+  function compute3dComplementRanges(totalCount, excludedIntervals) {
+    if (totalCount <= 0) return [];
+    if (!excludedIntervals || !excludedIntervals.length) return [[0, totalCount]];
+    const sorted = excludedIntervals.slice().sort((a, b) => a[0] - b[0]);
+    const out = [];
+    let cursor = 0;
+    for (let i = 0; i < sorted.length; i++) {
+      const s = sorted[i][0];
+      const e = sorted[i][1];
+      if (s > cursor) out.push([cursor, Math.min(s, totalCount) - cursor]);
+      if (e > cursor) cursor = e;
+      if (cursor >= totalCount) break;
+    }
+    if (cursor < totalCount) out.push([cursor, totalCount - cursor]);
+    return out;
+  }
+
   function upload3dModel(model) {
     dispose3dGpuMeshes();
     v3d.safeTexCap = 0;
@@ -11182,70 +11411,44 @@ window.initAccessibleTablist = initAccessibleTablist;
       }
       const gl = v3d.gl;
       const canUint32 = v3d.isWebGL2 || !!v3d.uintExt;
+      const { batches, refRanges } = build3dMeshBatches(v3d.model.meshes, canUint32);
+      v3d.refRanges = refRanges;
 
-      for (let i = 0; i < v3d.model.meshes.length; i++) {
-        const m = v3d.model.meshes[i];
-        if (!m.positions || !m.normals) continue;
-        let positions = m.positions;
-        let normals = m.normals;
-        let colors = m.colors;
-        let indices = m.indices;
-        if (indices && !canUint32 && positions.length / 3 > 65535) {
-          const up = new Float32Array(indices.length * 3);
-          const un = new Float32Array(indices.length * 3);
-          const uc = colors ? new Float32Array(indices.length * 3) : null;
-          for (let k = 0; k < indices.length; k++) {
-            const vi = indices[k] * 3;
-            up[k * 3] = positions[vi]; up[k * 3 + 1] = positions[vi + 1]; up[k * 3 + 2] = positions[vi + 2];
-            un[k * 3] = normals[vi]; un[k * 3 + 1] = normals[vi + 1]; un[k * 3 + 2] = normals[vi + 2];
-            if (uc) { uc[k * 3] = colors[vi]; uc[k * 3 + 1] = colors[vi + 1]; uc[k * 3 + 2] = colors[vi + 2]; }
-          }
-          positions = up; normals = un; colors = uc; indices = null;
-        }
-
+      for (let bi = 0; bi < batches.length; bi++) {
+        const b = batches[bi];
         const posBuf = gl.createBuffer();
         gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
-        gl.bufferData(gl.ARRAY_BUFFER, positions, gl.STATIC_DRAW);
+        gl.bufferData(gl.ARRAY_BUFFER, b.positions, gl.STATIC_DRAW);
 
         const normBuf = gl.createBuffer();
         gl.bindBuffer(gl.ARRAY_BUFFER, normBuf);
-        gl.bufferData(gl.ARRAY_BUFFER, normals, gl.STATIC_DRAW);
+        gl.bufferData(gl.ARRAY_BUFFER, b.normals, gl.STATIC_DRAW);
 
-        let colBuf = null;
-        if (colors) {
-          colBuf = gl.createBuffer();
-          gl.bindBuffer(gl.ARRAY_BUFFER, colBuf);
-          gl.bufferData(gl.ARRAY_BUFFER, colors, gl.STATIC_DRAW);
-        }
+        const colBuf = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, colBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, b.colors, gl.STATIC_DRAW);
 
-        let idxBuf = null, idxType = 0, count = positions.length / 3;
-        if (indices && indices.length >= 3) {
-          idxBuf = gl.createBuffer();
-          gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf);
-          if (positions.length / 3 <= 65535) {
-            gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(indices), gl.STATIC_DRAW);
-            idxType = gl.UNSIGNED_SHORT;
-          } else {
-            gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
-            idxType = gl.UNSIGNED_INT;
-          }
-          count = indices.length;
-        }
+        const idxBuf = gl.createBuffer();
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf);
+        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, b.indices, gl.STATIC_DRAW);
 
-        v3d.gpuMeshes.push({
-          index: i,
-          refdes: m.refdes || '',
-          isBoard: !!m.isBoard,
-          color: m.color || [0.68, 0.72, 0.78, 1],
-          bbox: m.bbox,
+        v3d.gpuBatches.push({
+          isBoard: b.isBoard,
+          alpha: b.alpha,
           posBuf,
           normBuf,
           colBuf,
           idxBuf,
-          idxType,
-          count,
+          idxType: b.isUint32 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT,
+          idxBytes: b.isUint32 ? 4 : 2,
+          count: b.count,
         });
-        // Release duplicate CPU typed arrays after GPU upload (metadata & bbox remain)
+      }
+
+      // Release duplicate CPU typed arrays after GPU upload (metadata & bbox remain)
+      for (let i = 0; i < v3d.model.meshes.length; i++) {
+        const m = v3d.model.meshes[i];
+        if (!m) continue;
         m.positions = null;
         m.normals = null;
         m.colors = null;
@@ -12281,64 +12484,134 @@ window.initAccessibleTablist = initAccessibleTablist;
       gl.drawArrays(gl.TRIANGLES, 0, 6);
     };
 
-    const drawMeshList = (passSelected) => {
-      for (let i = 0; i < v3d.gpuMeshes.length; i++) {
-        const gm = v3d.gpuMeshes[i];
-        if (gm.isBoard && !boardSubVis) continue;
-        const isSel = !!(gm.refdes && v3d.selectedRefs.has(gm.refdes));
-        const isHov = !!(gm.refdes && gm.refdes === v3d.hoverRef);
-        if (passSelected !== isSel) continue;
-
-        gl.uniform4f(v3d.loc.uColor, gm.color[0], gm.color[1], gm.color[2], gm.color[3]);
-        gl.uniform1f(v3d.loc.uHighlight, isSel ? 1.0 : (isHov ? 0.45 : 0.0));
-        gl.uniform1f(v3d.loc.uDim, hasSel && !isSel ? 0.55 : 0.0);
-
-        gl.bindBuffer(gl.ARRAY_BUFFER, gm.posBuf);
-        gl.enableVertexAttribArray(v3d.loc.aPos);
-        gl.vertexAttribPointer(v3d.loc.aPos, 3, gl.FLOAT, false, 0, 0);
-
-        gl.bindBuffer(gl.ARRAY_BUFFER, gm.normBuf);
-        gl.enableVertexAttribArray(v3d.loc.aNorm);
-        gl.vertexAttribPointer(v3d.loc.aNorm, 3, gl.FLOAT, false, 0, 0);
-
-        if (gm.colBuf && v3d.loc.aVCol >= 0) {
-          gl.bindBuffer(gl.ARRAY_BUFFER, gm.colBuf);
-          gl.enableVertexAttribArray(v3d.loc.aVCol);
-          gl.vertexAttribPointer(v3d.loc.aVCol, 3, gl.FLOAT, false, 0, 0);
-          gl.uniform1f(v3d.loc.uUseVCol, 1.0);
-        } else {
-          if (v3d.loc.aVCol >= 0) {
-            gl.disableVertexAttribArray(v3d.loc.aVCol);
-            gl.vertexAttrib3f(v3d.loc.aVCol, 1, 1, 1);
-          }
-          gl.uniform1f(v3d.loc.uUseVCol, 0.0);
-        }
-
-        if (gm.idxBuf) {
-          gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gm.idxBuf);
-          gl.drawElements(gl.TRIANGLES, gm.count, gm.idxType, 0);
-        } else {
-          gl.drawArrays(gl.TRIANGLES, 0, gm.count);
-        }
+    const bindBatch = (b) => {
+      gl.uniform4f(v3d.loc.uColor, 1.0, 1.0, 1.0, b.alpha);
+      gl.bindBuffer(gl.ARRAY_BUFFER, b.posBuf);
+      gl.vertexAttribPointer(v3d.loc.aPos, 3, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, b.normBuf);
+      gl.vertexAttribPointer(v3d.loc.aNorm, 3, gl.FLOAT, false, 0, 0);
+      if (v3d.loc.aVCol >= 0) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, b.colBuf);
+        gl.vertexAttribPointer(v3d.loc.aVCol, 3, gl.FLOAT, false, 0, 0);
       }
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, b.idxBuf);
     };
 
-    // 1. Uploaded 3D model meshes (if any and enabled)
-    const modelActive = Boolean(v3d.gpuMeshes.length && v3d.showModel3d);
+    // 1. Uploaded 3D model meshes (batched static VBOs with indexed highlight slices)
+    const modelActive = Boolean(v3d.gpuBatches.length && v3d.showModel3d);
     if (modelActive) {
+      const activeHoverRef = (v3d.hoverRef && !v3d.selectedRefs.has(v3d.hoverRef)) ? v3d.hoverRef : '';
+      const hasActiveHighlight = hasSel || Boolean(activeHoverRef);
+
+      gl.enableVertexAttribArray(v3d.loc.aPos);
+      gl.enableVertexAttribArray(v3d.loc.aNorm);
+      if (v3d.loc.aVCol >= 0) {
+        gl.enableVertexAttribArray(v3d.loc.aVCol);
+        gl.uniform1f(v3d.loc.uUseVCol, 1.0);
+      } else {
+        gl.uniform1f(v3d.loc.uUseVCol, 0.0);
+      }
+
       if (isXrayPass) {
         gl.enable(gl.BLEND);
         gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
         gl.depthMask(false);
-        drawMeshList(false);
-        gl.depthMask(true);
-        drawMeshList(true);
-        gl.disable(gl.BLEND);
       } else {
         gl.disable(gl.BLEND);
         gl.depthMask(true);
-        drawMeshList(false);
-        drawMeshList(true);
+      }
+
+      if (!hasActiveHighlight) {
+        gl.uniform1f(v3d.loc.uHighlight, 0.0);
+        gl.uniform1f(v3d.loc.uDim, 0.0);
+        for (let bi = 0; bi < v3d.gpuBatches.length; bi++) {
+          const b = v3d.gpuBatches[bi];
+          if (b.isBoard && !boardSubVis) continue;
+          bindBatch(b);
+          gl.drawElements(gl.TRIANGLES, b.count, b.idxType, 0);
+        }
+      } else {
+        const numBatches = v3d.gpuBatches.length;
+        const exclByBatch = new Array(numBatches);
+        const hoverByBatch = new Array(numBatches);
+        const selByBatch = new Array(numBatches);
+        let anySelectedSlices = false;
+
+        if (hasSel) {
+          for (const ref of v3d.selectedRefs) {
+            const slices = v3d.refRanges[ref];
+            if (!slices) continue;
+            for (let si = 0; si < slices.length; si++) {
+              const s = slices[si];
+              if (!selByBatch[s.batchIdx]) selByBatch[s.batchIdx] = [];
+              selByBatch[s.batchIdx].push(s);
+              if (!exclByBatch[s.batchIdx]) exclByBatch[s.batchIdx] = [];
+              exclByBatch[s.batchIdx].push([s.indexOffset, s.indexOffset + s.indexCount]);
+              anySelectedSlices = true;
+            }
+          }
+        }
+        if (activeHoverRef) {
+          const slices = v3d.refRanges[activeHoverRef];
+          if (slices) {
+            for (let si = 0; si < slices.length; si++) {
+              const s = slices[si];
+              if (!hoverByBatch[s.batchIdx]) hoverByBatch[s.batchIdx] = [];
+              hoverByBatch[s.batchIdx].push(s);
+              if (!exclByBatch[s.batchIdx]) exclByBatch[s.batchIdx] = [];
+              exclByBatch[s.batchIdx].push([s.indexOffset, s.indexOffset + s.indexCount]);
+            }
+          }
+        }
+
+        const baseDim = hasSel ? 0.55 : 0.0;
+        // Pass 1: unselected complement intervals + hovered slice
+        for (let bi = 0; bi < numBatches; bi++) {
+          const b = v3d.gpuBatches[bi];
+          if (b.isBoard && !boardSubVis) continue;
+          const compl = compute3dComplementRanges(b.count, exclByBatch[bi]);
+          const hovSlices = hoverByBatch[bi];
+          if (!compl.length && (!hovSlices || !hovSlices.length)) continue;
+          bindBatch(b);
+          if (compl.length) {
+            gl.uniform1f(v3d.loc.uHighlight, 0.0);
+            gl.uniform1f(v3d.loc.uDim, baseDim);
+            for (let ci = 0; ci < compl.length; ci++) {
+              gl.drawElements(gl.TRIANGLES, compl[ci][1], b.idxType, compl[ci][0] * b.idxBytes);
+            }
+          }
+          if (hovSlices && hovSlices.length) {
+            gl.uniform1f(v3d.loc.uHighlight, 0.45);
+            gl.uniform1f(v3d.loc.uDim, baseDim);
+            for (let hi = 0; hi < hovSlices.length; hi++) {
+              const s = hovSlices[hi];
+              gl.drawElements(gl.TRIANGLES, s.indexCount, b.idxType, s.indexOffset * b.idxBytes);
+            }
+          }
+        }
+
+        // Pass 2: selected slices
+        if (anySelectedSlices) {
+          if (isXrayPass) gl.depthMask(true);
+          gl.uniform1f(v3d.loc.uHighlight, 1.0);
+          gl.uniform1f(v3d.loc.uDim, 0.0);
+          for (let bi = 0; bi < numBatches; bi++) {
+            const selSlices = selByBatch[bi];
+            if (!selSlices || !selSlices.length) continue;
+            const b = v3d.gpuBatches[bi];
+            if (b.isBoard && !boardSubVis) continue;
+            bindBatch(b);
+            for (let si = 0; si < selSlices.length; si++) {
+              const s = selSlices[si];
+              gl.drawElements(gl.TRIANGLES, s.indexCount, b.idxType, s.indexOffset * b.idxBytes);
+            }
+          }
+        }
+      }
+
+      if (isXrayPass) {
+        gl.depthMask(true);
+        gl.disable(gl.BLEND);
       }
     }
 
@@ -12606,8 +12879,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       const EPS = 1e-7;
       for (let mi = 0; mi < v3d.model.meshes.length; mi++) {
         const m = v3d.model.meshes[mi];
-        const gm = v3d.gpuMeshes[mi];
-        if (gm && gm.isBoard && !boardSubVis) continue;
+        if (m.isBoard && !boardSubVis) continue;
         const pos = m.positions;
         if (!pos || pos.length < 9) continue;
         const bb = ensure3dMeshBbox(m);
