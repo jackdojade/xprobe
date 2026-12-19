@@ -92,6 +92,72 @@ class LiveArVisibilityLifecycleTests(unittest.TestCase):
                 "visibilitychange listener must not auto-restart Live AR when tab becomes visible",
             )
 
+    def test_start_live_ar_uses_session_token_and_stops_stale_stream_tracks(self) -> None:
+        self.assertRegex(
+            self.html,
+            re.compile(r"const arState = \{[^}]*sessionToken:\s*0,", re.DOTALL),
+            "Expected arState to initialize sessionToken: 0",
+        )
+
+        start_idx = self.html.index("async function startLiveAr()")
+        end_idx = self.html.index("function arProcessFrame()", start_idx)
+        body = self.html[start_idx:end_idx]
+
+        self.assertIn("const sessionToken = ++arState.sessionToken;", body)
+        self.assertRegex(
+            body,
+            re.compile(
+                r"stream\s*=\s*await streamPromise;.*?"
+                r"if\s*\(sessionToken !== arState\.sessionToken\)\s*\{\s*"
+                r"if\s*\(stream\)\s*\{\s*"
+                r"try\s*\{\s*stream\.getTracks\(\)\.forEach\(t => t\.stop\(\)\);\s*\}\s*catch\s*\(_\)\s*\{\}\s*"
+                r"\}\s*return;\s*\}\s*"
+                r"arState\.stream = stream;",
+                re.DOTALL,
+            ),
+            "Expected startLiveAr to stop stale MediaStream tracks and return before assigning arState.stream",
+        )
+        # Ensure token is checked in streamPromise catch, after permissions.query, in arEnsureCv callback/catch/post-await, and after arVideo.play
+        self.assertGreaterEqual(
+            body.count("if (sessionToken !== arState.sessionToken) return;"),
+            6,
+            "Expected sessionToken checks after every await in startLiveAr",
+        )
+        # Stale stream check must occur before arSetSavedCameraId
+        self.assertLess(
+            body.index("stream.getTracks().forEach(t => t.stop())"),
+            body.index("arSetSavedCameraId(activeId)"),
+        )
+
+    def test_refresh_camera_list_checks_session_token_and_skips_implicit_fallback_save(self) -> None:
+        start_idx = self.html.index("async function refreshCameraList()")
+        end_idx = self.html.index("function updateCalibSampleUI()", start_idx)
+        body = self.html[start_idx:end_idx]
+
+        self.assertRegex(
+            body,
+            re.compile(
+                r"const sessionToken = arState\.sessionToken;.*?"
+                r"await navigator\.mediaDevices\.enumerateDevices\(\);\s*"
+                r"if\s*\(sessionToken !== arState\.sessionToken\)\s*return;",
+                re.DOTALL,
+            ),
+            "Expected refreshCameraList to capture sessionToken before enumerateDevices and return early if changed",
+        )
+
+        # Automatic rear-camera fallback must not call arSetSavedCameraId
+        fallback_match = re.search(
+            r"if\s*\(!arState\.selectedDeviceId\)\s*\{.*?\n\s*\}",
+            body,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(fallback_match, "Expected rear-camera fallback block in refreshCameraList")
+        self.assertNotIn(
+            "arSetSavedCameraId",
+            fallback_match.group(0),
+            "Automatic rear-camera fallback in refreshCameraList must not persist to localStorage",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
