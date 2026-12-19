@@ -105,15 +105,27 @@ class SidebarAccessibilityTests(unittest.TestCase):
         step_end = self.html.index("function formatLayerLabel(", step_start)
         self.assertIn("activeEye.focus({ preventScroll: true });", self.html[step_start:step_end])
 
-    def test_shift_arrow_steps_parts_nets_objects_and_layers_in_pcb_and_3d(self) -> None:
-        fn_start = self.html.index("function stepSidebarSelection(pane, delta)")
-        fn_end = self.html.index("function stepPcbLayer(delta)", fn_start)
-        body = self.html[fn_start:fn_end]
-        self.assertIn("cp-3d-tab-parts", body)
-        self.assertIn("cp-3d-tab-nets", body)
-        self.assertIn("view3dLayersList", body)
-        self.assertIn("cp-app-nets", body)
-        self.assertIn("cp-app-objects", body)
+    def test_arrow_steps_parts_nets_objects_and_shift_arrow_steps_layers_only(self) -> None:
+        content_start = self.html.index("function stepSidebarContent(pane, delta)")
+        content_end = self.html.index("function stepSidebarSelection(pane, delta)", content_start)
+        content_body = self.html[content_start:content_end]
+        self.assertIn("cp-3d-tab-parts", content_body)
+        self.assertIn("cp-3d-tab-nets", content_body)
+        self.assertIn("cp-app-nets", content_body)
+        self.assertIn("cp-app-objects", content_body)
+        self.assertNotIn("stepPcbLayer(", content_body)
+        self.assertNotIn("view3dLayersList", content_body)
+        self.assertIn("stepSidebarContent(targetPane, delta)", self.html)
+
+        layer_start = content_end
+        layer_end = self.html.index("function stepPcbLayer(delta)", layer_start)
+        layer_body = self.html[layer_start:layer_end]
+        self.assertIn("view3dLayersList", layer_body)
+        self.assertIn("stepPcbLayer(delta)", layer_body)
+        self.assertNotIn("cp-3d-tab-parts", layer_body)
+        self.assertNotIn("cp-3d-tab-nets", layer_body)
+        self.assertNotIn("cp-app-nets", layer_body)
+        self.assertNotIn("cp-app-objects", layer_body)
         self.assertIn("stepSidebarSelection(targetPane, delta)", self.html)
 
 
