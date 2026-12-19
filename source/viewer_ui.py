@@ -17951,6 +17951,9 @@ window.initAccessibleTablist = initAccessibleTablist;
       if (arState.mounted) arEnsureBoardRefs();
       syncArSelection();
     },
+    clearArCalibCache: () => {
+      arState.calibCache.clear();
+    },
     clearArSettingsState: () => {
       arState.sessionToken += 1;
       arState.selectedDeviceId = '';
@@ -24064,6 +24067,7 @@ GEMINI_SHELL_JS = r"""
     try { sessionStorage.removeItem(LEGACY_FOLDER_KEY); } catch (_) {}
     clearStorageByPrefixes(sessionStorage, ENGINEERING_LS_PREFIXES);
     try { sessionStorage.clear(); } catch (_) {}
+    try { window.__CP_API__?.clearArCalibCache?.(); } catch (_) {}
   }
 
   function cleanupEngineeringDataOnExit() {

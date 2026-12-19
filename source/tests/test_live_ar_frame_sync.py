@@ -37,6 +37,14 @@ class LiveArFrameSyncTests(unittest.TestCase):
         self.assertIn("new ResizeObserver", self.html)
         self.assertIn("window.addEventListener('resize', arSyncCanvasSize)", self.html)
         self.assertIn("arState.calibCache.clear()", self.html)
+        self.assertIn("clearArCalibCache: () => {", self.html)
+
+        clear_all_fn = _extract_js_block(
+            self.html,
+            "async function clearAllAppLocalData() {",
+            "function cleanupEngineeringDataOnExit() {",
+        )
+        self.assertIn("window.__CP_API__?.clearArCalibCache?.()", clear_all_fn)
 
         # arProcessFrame must not call arCanvas.getBoundingClientRect() directly on every tick
         ar_proc = _extract_js_block(
@@ -287,6 +295,7 @@ function runScenario({ useRvfc, displayHz, cameraFps, durationSec, preCalibrated
     arState: {
       mounted: true,
       running: false,
+      sessionToken: 0,
       torchOn: false,
       stream: null,
       rafId: 0,
