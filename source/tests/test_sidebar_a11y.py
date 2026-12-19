@@ -87,6 +87,35 @@ class SidebarAccessibilityTests(unittest.TestCase):
                 f"Expected explicit sr-only label '{label_text}' for #{input_id}",
             )
 
+    def test_space_toggle_works_after_click_or_row_selection_in_all_shortcut_modes(self) -> None:
+        # Clicking a visibility toggle focuses it so Space works immediately across browsers
+        helper_start = self.html.index("function createVisibilityToggle(")
+        helper_end = self.html.index("const state = {", helper_start)
+        self.assertIn("btn.focus({ preventScroll: true });", self.html[helper_start:helper_end])
+
+        # Global 3D Space hotkey guard applies in both classic and standard shortcut modes
+        self.assertIn(
+            "if (ae && ae !== document.getElementById('cp-view-3d') && ae.closest && ae.closest('button, a[href], summary, [role=\"button\"], [role=\"tab\"], [role=\"menuitem\"], [role=\"menuitemradio\"], [role=\"checkbox\"], [role=\"switch\"]'))",
+            self.html,
+        )
+
+        # Plain ArrowUp / ArrowDown must NOT switch layers; Shift+Arrow via stepPcbLayer moves eye focus
+        self.assertNotIn("if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;", self.html[helper_start:helper_end])
+        step_start = self.html.index("function stepPcbLayer(delta)")
+        step_end = self.html.index("function formatLayerLabel(", step_start)
+        self.assertIn("activeEye.focus({ preventScroll: true });", self.html[step_start:step_end])
+
+    def test_shift_arrow_steps_parts_nets_objects_and_layers_in_pcb_and_3d(self) -> None:
+        fn_start = self.html.index("function stepSidebarSelection(pane, delta)")
+        fn_end = self.html.index("function stepPcbLayer(delta)", fn_start)
+        body = self.html[fn_start:fn_end]
+        self.assertIn("cp-3d-tab-parts", body)
+        self.assertIn("cp-3d-tab-nets", body)
+        self.assertIn("view3dLayersList", body)
+        self.assertIn("cp-app-nets", body)
+        self.assertIn("cp-app-objects", body)
+        self.assertIn("stepSidebarSelection(targetPane, delta)", self.html)
+
 
 if __name__ == "__main__":
     unittest.main()

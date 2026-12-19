@@ -1005,17 +1005,6 @@ body.cp-fullwidth #panel-cross-probe {
   stroke: currentColor;
   stroke-width: 1.7;
 }
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
-}
 .cp-kc-lname {
   flex: 1;
   min-width: 0;
@@ -3504,6 +3493,7 @@ window.initAccessibleTablist = initAccessibleTablist;
     syncVisibilityToggle(btn, itemName, isVisible);
     btn.addEventListener('click', e => {
       e.stopPropagation();
+      btn.focus({ preventScroll: true });
       const nextVis = onToggle(e);
       if (typeof nextVis === 'boolean') {
         syncVisibilityToggle(btn, itemName, nextVis);
@@ -4884,7 +4874,10 @@ window.initAccessibleTablist = initAccessibleTablist;
       row.appendChild(swLab);
       row.appendChild(eye);
       row.appendChild(nm);
-      row.addEventListener('click', () => setActiveLayer(l.name));
+      row.addEventListener('click', () => {
+        setActiveLayer(l.name);
+        eye.focus({ preventScroll: true });
+      });
       kcLayersList.appendChild(row);
     });
   }
@@ -4937,6 +4930,10 @@ window.initAccessibleTablist = initAccessibleTablist;
         });
         row.appendChild(slider);
       }
+      row.addEventListener('click', e => {
+        if (e.target && e.target.closest && e.target.closest('input')) return;
+        eye.focus({ preventScroll: true });
+      });
       kcObjectsList.appendChild(row);
     });
   }
@@ -4948,6 +4945,7 @@ window.initAccessibleTablist = initAccessibleTablist;
     nets.forEach(name => {
       const row = document.createElement('div');
       row.className = 'cp-kc-layer-row' + (isSelected('net', name) ? ' active' : '');
+      row.dataset.net = name;
       const sw = document.createElement('span');
       sw.className = 'cp-kc-swatch';
       sw.style.background = netColor(name);
@@ -4974,6 +4972,11 @@ window.initAccessibleTablist = initAccessibleTablist;
       row.addEventListener('click', e => {
         selectEntity('net', name, { jumpSchPage: true, multi: e.shiftKey });
         if (!e.shiftKey) focusSelectionOnPcb();
+        if (showEye) {
+          const updatedRow = Array.from(listEl.querySelectorAll('.cp-kc-layer-row')).find(r => r.dataset.net === name);
+          const updatedEye = updatedRow && updatedRow.querySelector('.cp-kc-eye');
+          if (updatedEye) updatedEye.focus({ preventScroll: true });
+        }
       });
       listEl.appendChild(row);
     });
@@ -4998,6 +5001,9 @@ window.initAccessibleTablist = initAccessibleTablist;
       nm.textContent = cls;
       row.appendChild(eye);
       row.appendChild(nm);
+      row.addEventListener('click', () => {
+        eye.focus({ preventScroll: true });
+      });
       classesEl.appendChild(row);
     });
   }
@@ -5369,6 +5375,120 @@ window.initAccessibleTablist = initAccessibleTablist;
     return false;
   }
 
+  function stepSidebarSelection(pane, delta) {
+    const ae = document.activeElement;
+    if (pane === '3d') {
+      const partsPane = document.getElementById('cp-3d-tab-parts');
+      if (partsPane && partsPane.classList.contains('active') && view3dCompList) {
+        const rows = Array.from(view3dCompList.querySelectorAll('[data-3d-ref]'));
+        if (!rows.length) return false;
+        const curIdx = rows.findIndex(r => r.classList.contains('active'));
+        const nextIdx = curIdx < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, curIdx + delta));
+        const ref = rows[nextIdx]?.getAttribute('data-3d-ref');
+        if (!ref) return false;
+        selectEntity('comp', ref, { jumpSchPage: true, from3d: true });
+        focus3dComponent(ref);
+        const updated = Array.from(view3dCompList.querySelectorAll('[data-3d-ref]')).find(r => r.getAttribute('data-3d-ref') === ref);
+        if (updated) updated.scrollIntoView({ block: 'nearest' });
+        return true;
+      }
+      const netsPane = document.getElementById('cp-3d-tab-nets');
+      if (netsPane && netsPane.classList.contains('active') && view3dNetsList) {
+        const rows = Array.from(view3dNetsList.querySelectorAll('[data-3d-net]'));
+        if (!rows.length) return false;
+        const curIdx = rows.findIndex(r => r.classList.contains('active'));
+        const nextIdx = curIdx < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, curIdx + delta));
+        const netName = rows[nextIdx]?.getAttribute('data-3d-net');
+        if (!netName) return false;
+        selectEntity('net', netName, { hitKind: 'Net', jumpSchPage: true, from3d: true });
+        const updated = Array.from(view3dNetsList.querySelectorAll('[data-3d-net]')).find(r => r.getAttribute('data-3d-net') === netName);
+        if (updated) updated.scrollIntoView({ block: 'nearest' });
+        return true;
+      }
+      if (view3dLayersList) {
+        const rows = Array.from(view3dLayersList.querySelectorAll('.cp-kc-layer-row[data-layer3d]'));
+        if (!rows.length) return false;
+        const curIdx = rows.findIndex(r => r.classList.contains('active') || r.dataset.layer3d === v3d.pcbActiveLayer);
+        const nextIdx = curIdx < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, curIdx + delta));
+        const nextRow = rows[nextIdx];
+        if (!nextRow) return false;
+        const nextName = nextRow.dataset.layer3d;
+        v3d.pcbActiveLayer = nextName;
+        rows.forEach(r => {
+          const act = r.dataset.layer3d === nextName;
+          r.classList.toggle('active', act);
+          const arr = r.querySelector('.cp-kc-arrow');
+          if (arr) arr.textContent = act ? '▶' : '';
+        });
+        nextRow.scrollIntoView({ block: 'nearest' });
+        if (ae && view3dLayersList.contains(ae)) {
+          const nextEye = nextRow.querySelector('.cp-kc-eye');
+          if (nextEye) nextEye.focus({ preventScroll: true });
+        }
+        request3dRender();
+        return true;
+      }
+      return false;
+    }
+
+    if (pane === 'pcb') {
+      const netsPane = document.getElementById('cp-app-nets');
+      if (netsPane && netsPane.classList.contains('active')) {
+        if (ae && kcNetClasses && kcNetClasses.contains(ae)) {
+          const rows = Array.from(kcNetClasses.querySelectorAll('.cp-kc-layer-row'));
+          if (!rows.length) return false;
+          const curIdx = rows.findIndex(r => r.contains(ae));
+          const nextIdx = curIdx < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, curIdx + delta));
+          const nextRow = rows[nextIdx];
+          if (!nextRow) return false;
+          nextRow.scrollIntoView({ block: 'nearest' });
+          const nextEye = nextRow.querySelector('.cp-kc-eye');
+          if (nextEye) nextEye.focus({ preventScroll: true });
+          return true;
+        }
+        if (kcNetsList) {
+          const rows = Array.from(kcNetsList.querySelectorAll('.cp-kc-layer-row[data-net]'));
+          if (!rows.length) return false;
+          let curIdx = rows.findIndex(r => r.classList.contains('active'));
+          if (curIdx < 0 && ae && kcNetsList.contains(ae)) {
+            curIdx = rows.findIndex(r => r.contains(ae));
+          }
+          const nextIdx = curIdx < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, curIdx + delta));
+          const nextNet = rows[nextIdx]?.dataset.net;
+          if (!nextNet) return false;
+          selectEntity('net', nextNet, { jumpSchPage: true });
+          focusSelectionOnPcb();
+          const updated = Array.from(kcNetsList.querySelectorAll('.cp-kc-layer-row[data-net]')).find(r => r.dataset.net === nextNet);
+          if (updated) {
+            updated.scrollIntoView({ block: 'nearest' });
+            const nextEye = updated.querySelector('.cp-kc-eye');
+            if (nextEye) nextEye.focus({ preventScroll: true });
+          }
+          return true;
+        }
+      }
+      const objectsPane = document.getElementById('cp-app-objects');
+      if (objectsPane && objectsPane.classList.contains('active') && kcObjectsList) {
+        const rows = Array.from(kcObjectsList.querySelectorAll('.cp-kc-obj-row'));
+        if (!rows.length) return false;
+        const curIdx = rows.findIndex(r => (ae && r.contains(ae)) || r.classList.contains('active'));
+        const nextIdx = curIdx < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, curIdx + delta));
+        const nextRow = rows[nextIdx];
+        if (!nextRow) return false;
+        rows.forEach((r, idx) => r.classList.toggle('active', idx === nextIdx));
+        nextRow.scrollIntoView({ block: 'nearest' });
+        const nextEye = nextRow.querySelector('.cp-kc-eye');
+        if (nextEye) nextEye.focus({ preventScroll: true });
+        return true;
+      }
+      const ordered = getOrderedLayers();
+      if (!ordered.length) return false;
+      stepPcbLayer(delta);
+      return true;
+    }
+    return false;
+  }
+
   function stepPcbLayer(delta) {
     const ordered = getOrderedLayers();
     if (!ordered.length) return false;
@@ -5379,7 +5499,14 @@ window.initAccessibleTablist = initAccessibleTablist;
     if (nextIdx !== curIdx) {
       setActiveLayer(ordered[nextIdx].name);
       const activeRow = kcLayersList.querySelector('.cp-kc-layer-row.active');
-      if (activeRow) activeRow.scrollIntoView({ block: 'nearest' });
+      if (activeRow) {
+        activeRow.scrollIntoView({ block: 'nearest' });
+        const ae = document.activeElement;
+        if (ae !== pcbPrevLayerBtn && ae !== pcbNextLayerBtn) {
+          const activeEye = activeRow.querySelector('.cp-kc-eye');
+          if (activeEye) activeEye.focus({ preventScroll: true });
+        }
+      }
       return true;
     }
     updatePcbLayerNavButtons();
@@ -9366,12 +9493,22 @@ window.initAccessibleTablist = initAccessibleTablist;
         return;
       }
       if (e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
-        if (!isPcbMounted) return;
-        const ordered = getOrderedLayers();
-        if (!ordered.length) return;
-        e.preventDefault();
-        stepPcbLayer(e.key === 'ArrowDown' ? 1 : -1);
-        return;
+        const dsLb = document.getElementById('ds-lightbox');
+        const navPanel = document.getElementById('nav-menu-panel');
+        if (dsLb && dsLb.classList.contains('open')) return;
+        if (navPanel && !navPanel.hidden) return;
+        const delta = e.key === 'ArrowDown' ? 1 : -1;
+        const targetPane =
+          (activePane === '3d' && is3dMounted) ? '3d'
+          : (activePane === 'pcb' && isPcbMounted) ? 'pcb'
+          : isPcbMounted ? 'pcb'
+          : is3dMounted ? '3d'
+          : '';
+        if (!targetPane) return;
+        if (stepSidebarSelection(targetPane, delta)) {
+          e.preventDefault();
+          return;
+        }
       }
     }
 
@@ -9455,7 +9592,7 @@ window.initAccessibleTablist = initAccessibleTablist;
         return;
       }
       if (sk === ' ') {
-        if (isStandardMode && ae && ae !== document.getElementById('cp-view-3d') && ae.closest && ae.closest('button, a[href], summary, [role="button"], [role="tab"], [role="menuitem"], [role="menuitemradio"], [role="checkbox"], [role="switch"]')) {
+        if (ae && ae !== document.getElementById('cp-view-3d') && ae.closest && ae.closest('button, a[href], summary, [role="button"], [role="tab"], [role="menuitem"], [role="menuitemradio"], [role="checkbox"], [role="switch"]')) {
           return;
         }
         if (paneTarget === '3d' || (!isStandardMode && !isSchMounted && !isPcbMounted && !isArMounted)) {
@@ -10895,7 +11032,13 @@ window.initAccessibleTablist = initAccessibleTablist;
       row.appendChild(nm);
       row.addEventListener('click', () => {
         v3d.pcbActiveLayer = e.name;
-        render3dPcbLayersPanel();
+        view3dLayersList.querySelectorAll('.cp-kc-layer-row').forEach(r => {
+          const act = r.dataset.layer3d === e.name;
+          r.classList.toggle('active', act);
+          const arr = r.querySelector('.cp-kc-arrow');
+          if (arr) arr.textContent = act ? '▶' : '';
+        });
+        eye.focus({ preventScroll: true });
         request3dRender();
       });
       view3dLayersList.appendChild(row);
