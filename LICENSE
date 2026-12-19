@@ -212,10 +212,13 @@ Third-Party Notices:
   Compiled with Emscripten runtime (MIT / NCSA License).
 
 - Roboto and Roboto Mono Fonts (source/vendor/fonts/roboto-400.woff2, source/vendor/fonts/roboto-600.woff2, source/vendor/fonts/roboto-mono-400.woff2, source/vendor/fonts/roboto-mono-600.woff2, source/vendor/fonts/roboto-mono-700.woff2, viewer/fonts/roboto-400.woff2, viewer/fonts/roboto-600.woff2, viewer/fonts/roboto-mono-400.woff2, viewer/fonts/roboto-mono-600.woff2, viewer/fonts/roboto-mono-700.woff2)
-  Copyright Google LLC.
-  Licensed under the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0).
+  Copyright 2011 The Roboto Project Authors (https://github.com/googlefonts/roboto-classic).
+  Copyright 2015 The Roboto Mono Project Authors (https://github.com/googlefonts/robotomono).
+  Licensed under the SIL Open Font License, Version 1.1 (OFL-1.1) (https://openfontlicense.org).
+  This Font Software is licensed under the SIL Open Font License, Version 1.1, and is provided "AS IS", without warranty of any kind.
 
 - Space Grotesk Font (source/vendor/fonts/space-grotesk-500.woff2, source/vendor/fonts/space-grotesk-700.woff2, viewer/fonts/space-grotesk-500.woff2, viewer/fonts/space-grotesk-700.woff2)
+  Copyright 2020 The Space Grotesk Project Authors (https://github.com/floriankarsten/space-grotesk).
   Copyright Florian Karsten (Florian Karsten Typefaces).
   Licensed under the SIL Open Font License, Version 1.1 (OFL-1.1) (https://openfontlicense.org).
   This Font Software is licensed under the SIL Open Font License, Version 1.1, and is provided "AS IS", without warranty of any kind.

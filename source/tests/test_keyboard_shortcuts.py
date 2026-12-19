@@ -46,6 +46,26 @@ class KeyboardShortcutsModeTests(unittest.TestCase):
         self.assertIn("resolveFocusedPane", html_inline)
         self.assertIn("e.key === 'F1'", html_inline)
         self.assertIn(".cp-view:focus-visible", html_inline)
+        # Compact modifier symbols, macOS label sync, modal tooltip suppression, and Settings arrow-key nav
+        self.assertIn("shortcutsAltShiftBtn.textContent = altShiftLabel;", html_inline)
+        self.assertIn("isMacPlatform ? '⌥⇧' : 'Alt+⇧'", html_inline)
+        self.assertIn("isMacPlatform ? '⌘' : 'Ctrl'", html_inline)
+        self.assertIn("data-tip-suppressed", html_inline)
+        self.assertIn("syncHints", html_inline)
+        self.assertIn('data-hk-text="Inactive layers{hk:H}:"', html_inline)
+        self.assertIn('data-hk-text="Flip board view{hk:V}"', html_inline)
+        self.assertIn('data-hk-text="X-Ray view{hk:X}"', html_inline)
+        self.assertIn('data-hk-text="Clear alignment{hk:R}"', html_inline)
+        self.assertIn('data-hk-text="Capture frame{hk:C}"', html_inline)
+        self.assertIn('data-hk-title="Fit Model{hk:F / =Home}"', html_inline)
+        self.assertIn('data-hk-title="Set default Top view{hk:Space}"', html_inline)
+        self.assertIn('data-hk-aria="Start or stop Live AR{hk:F}"', html_inline)
+        self.assertIn('data-hk-aria="Set camera light ON or OFF{hk:T}"', html_inline)
+        self.assertIn("initAccessibleSegGroup(shortcutsSegEl);", html_inline)
+        self.assertIn("initAccessibleSegGroup(themeSegEl);", html_inline)
+        self.assertIn('id="gem-shortcuts-seg"', html_inline)
+        self.assertIn('id="gem-theme-seg"', html_inline)
+        self.assertIn('id="gem-theme-auto" data-gem-theme="auto" aria-pressed="true"', html_inline)
 
 
 if __name__ == "__main__":
