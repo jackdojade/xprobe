@@ -431,7 +431,7 @@ body.cp-fullwidth #panel-cross-probe {
   --vc-home-hover-fg: #FFFFFF;
   --vc-ring-bg: rgba(255, 255, 255, 0.08);
   --vc-ring-stroke: rgba(148, 163, 184, 0.28);
-  --vc-ring-txt: #9CA3AF;
+  --vc-ring-txt: var(--ink-muted);
   --vc-wire: rgba(226, 232, 240, 0.56);
   --vc-txt: #F1F5F9;
   --vc-hover-fill: #3B82F6;
@@ -455,9 +455,12 @@ body.cp-fullwidth #panel-cross-probe {
 .cp-vc-iso {
   position: absolute;
   top: 0;
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
   padding: 0;
+  box-sizing: border-box;
   border-radius: 6px;
   border: 1px solid var(--vc-home-border);
   background: var(--vc-home-bg);
@@ -682,21 +685,29 @@ body.cp-fullwidth #panel-cross-probe {
   flex-shrink: 0;
 }
 .cp-kc-close {
-  width: 18px;
-  height: 18px;
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
   border-radius: 50%;
   border: none;
   background: #4B4E52;
   color: #E5E7EB;
-  font-size: 11px;
+  font-size: 13px;
   line-height: 1;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
 }
 .cp-kc-close:hover {
   background: #6B7280;
+}
+.cp-kc-close:focus-visible {
+  outline: 2px solid var(--gem-ring);
+  outline-offset: 2px;
 }
 .cp-kc-tabs {
   display: flex;
@@ -732,6 +743,10 @@ body.cp-fullwidth #panel-cross-probe {
 .cp-kc-tab.active {
   background: var(--primary);
   color: var(--primary-ink);
+}
+.cp-kc-tab:focus-visible {
+  outline: 2px solid var(--gem-ring, var(--primary));
+  outline-offset: 2px;
 }
 .cp-kc-scroll {
   flex: 1 1 auto;
@@ -937,7 +952,7 @@ body.cp-fullwidth #panel-cross-probe {
 .cp-kc-sec-summary::before {
   content: "▸";
   font-size: 10px;
-  color: #9CA3AF;
+  color: var(--ink-muted);
 }
 .cp-kc-sec[open] summary::before,
 .cp-kc-sec.open > .cp-kc-sec-summary::before {
@@ -950,24 +965,47 @@ body.cp-fullwidth #panel-cross-probe {
 }
 .cp-kc-radios {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 4px 5px;
   margin-bottom: 6px;
 }
 .cp-kc-radios label,
 .cp-kc-chk {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
+  min-height: 28px;
+  padding: 3px 7px;
+  box-sizing: border-box;
+  border-radius: 6px;
+  border: 1px solid #757A82;
+  background: #222426;
   font-size: 11.5px;
-  color: #E5E7EB;
+  line-height: 1.2;
+  color: #F3F4F6;
   cursor: pointer;
+  user-select: none;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+.cp-kc-chk {
+  display: flex;
+  width: 100%;
+  gap: 6px;
+  padding: 4px 8px;
 }
 .cp-kc-radios input,
 .cp-kc-chk input,
 .cp-kc-filter-grid input {
-  accent-color: #2E75D3;
+  margin: 0;
+  flex-shrink: 0;
+  accent-color: #60A5FA;
   cursor: pointer;
+}
+.cp-kc-radios input:focus-visible,
+.cp-kc-chk input:focus-visible,
+.cp-kc-filter-grid input:focus-visible {
+  outline: none;
 }
 .cp-kc-sel-dark {
   width: 100%;
@@ -983,19 +1021,56 @@ body.cp-fullwidth #panel-cross-probe {
 .cp-kc-filter-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 3px 8px;
+  gap: 5px 6px;
   padding-top: 4px;
 }
 .cp-kc-filter-grid label {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
+  min-width: 0;
+  min-height: 28px;
+  padding: 4px 7px;
+  box-sizing: border-box;
+  border-radius: 6px;
+  border: 1px solid #757A82;
+  background: #222426;
   font-size: 11px;
-  color: #D1D5DB;
+  line-height: 1.2;
+  color: #F3F4F6;
   cursor: pointer;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  user-select: none;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+.cp-kc-radios label:hover,
+.cp-kc-chk:hover,
+.cp-kc-filter-grid label:hover {
+  background: #35393F;
+  border-color: #8B95A5;
+  color: #FFFFFF;
+}
+.cp-kc-radios label:has(input:checked),
+.cp-kc-chk:has(input:checked),
+.cp-kc-filter-grid label:has(input:checked) {
+  background: #1B3B66;
+  border-color: #60A5FA;
+  color: #F8FAFC;
+}
+.cp-kc-radios label:has(input:checked):hover,
+.cp-kc-chk:has(input:checked):hover,
+.cp-kc-filter-grid label:has(input:checked):hover {
+  background: #21487D;
+  border-color: #93C5FD;
+  color: #FFFFFF;
+}
+.cp-kc-radios label:has(input:focus-visible),
+.cp-kc-chk:has(input:focus-visible),
+.cp-kc-filter-grid label:has(input:focus-visible) {
+  outline: 2px solid var(--gem-ring);
+  outline-offset: 1px;
 }
 
 /* SCH Properties Inspector (read-only project data) */
@@ -1028,7 +1103,7 @@ body.cp-fullwidth #panel-cross-probe {
 .cp-subhead-toggle::before {
   content: "▸";
   font-size: 10px;
-  color: #9CA3AF;
+  color: var(--ink-muted);
 }
 .cp-subhead-toggle.open::before {
   content: "▾";
@@ -1050,7 +1125,7 @@ body.cp-fullwidth #panel-cross-probe {
   user-select: none;
 }
 .cp-prop-grp summary::-webkit-details-marker { display: none; }
-.cp-prop-grp summary::before { content: "▸"; font-size: 10px; color: #9CA3AF; }
+.cp-prop-grp summary::before { content: "▸"; font-size: 10px; color: var(--ink-muted); }
 .cp-prop-grp[open] summary::before { content: "▾"; }
 .cp-prop-row {
   display: flex;
@@ -1076,6 +1151,20 @@ body.cp-fullwidth #panel-cross-probe {
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
+}
+.cp-empty-state {
+  padding: 12px;
+  color: var(--ink-muted);
+  line-height: 1.5;
+}
+.cp-helper-text {
+  padding: 8px;
+  color: var(--ink-muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+.cp-meta-muted {
+  color: var(--ink-muted);
 }
 .cp-prop-tbl {
   width: 100%;
@@ -1923,7 +2012,7 @@ CROSSPROBE_PANEL_HTML = r"""
             <div class="cp-pane-head">
               <div class="cp-controls">
                 <div class="cp-pane-mode-wrap" data-view-owner="sch">
-                  <button type="button" class="cp-mini-btn cp-pane-mode-btn" aria-haspopup="menu" aria-expanded="false" aria-label="Change pane mode (SCH)">
+                  <button type="button" class="cp-mini-btn cp-pane-mode-btn" aria-haspopup="menu" aria-expanded="false" aria-label="SCH change pane mode">
                     <span class="cp-pane-mode-ico" aria-hidden="true">
                       <!-- Material Icons: design_services -->
                       <svg viewBox="0 0 24 24" fill="currentColor"><path d="M16.24 11.51l1.57-1.57-3.75-3.75-1.57 1.57-4.14-4.13c-.78-.78-2.05-.78-2.83 0l-1.9 1.9c-.78.78-.78 2.05 0 2.83l4.13 4.13L3 17.25V21h3.75l4.76-4.76 4.13 4.13c.95.95 2.23.6 2.83 0l1.9-1.9c.78-.78.78-2.05 0-2.83l-4.13-4.13zm-7.06-2.44L5.04 4.94l1.9-1.9 4.13 4.13-1.89 1.9zm10.8 9.91l-1.9 1.9-4.13-4.13 1.9-1.9 4.13 4.13z" /></svg>
@@ -2011,7 +2100,7 @@ CROSSPROBE_PANEL_HTML = r"""
             <div class="cp-pane-head">
               <div class="cp-controls">
                 <div class="cp-pane-mode-wrap" data-view-owner="pcb">
-                  <button type="button" class="cp-mini-btn cp-pane-mode-btn" aria-haspopup="menu" aria-expanded="false" aria-label="Change pane mode (PCB)">
+                  <button type="button" class="cp-mini-btn cp-pane-mode-btn" aria-haspopup="menu" aria-expanded="false" aria-label="PCB change pane mode">
                     <span class="cp-pane-mode-ico" aria-hidden="true">
                       <!-- Material Icons: memory -->
                       <svg viewBox="0 0 24 24" fill="currentColor"><path d="M15 9H9v6h6V9zm-2 4h-2v-2h2v2zm8-2V9h-2V7c0-1.1-.9-2-2-2h-2V3h-2v2h-2V3H9v2H7c-1.1 0-2 .9-2 2v2H3v2h2v2H3v2h2v2c0 1.1.9 2 2 2h2v2h2v-2h2v2h2v-2h2c1.1 0 2-.9 2-2v-2h2v-2h-2v-2h2zm-4 6H7V7h10v10z" /></svg>
@@ -2073,15 +2162,15 @@ CROSSPROBE_PANEL_HTML = r"""
                   <span>Appearance</span>
                   <button type="button" class="cp-kc-close" id="cp-pcb-sb-close" title="Hide panel">×</button>
                 </div>
-                <div class="cp-kc-tabs" id="cp-pcb-app-tabs" role="tablist">
-                  <button type="button" class="cp-kc-tab active" data-app-tab="layers">Layers</button>
-                  <button type="button" class="cp-kc-tab" data-app-tab="objects">Objects</button>
-                  <button type="button" class="cp-kc-tab" data-app-tab="nets">Nets</button>
-                  <button type="button" class="cp-kc-tab" data-app-tab="props" title="Component and net properties">Props</button>
+                <div class="cp-kc-tabs" id="cp-pcb-app-tabs" role="tablist" aria-label="PCB appearance tabs">
+                  <button type="button" class="cp-kc-tab active" id="cp-pcb-tab-btn-layers" role="tab" aria-selected="true" aria-controls="cp-app-layers" tabindex="0" data-app-tab="layers">Layers</button>
+                  <button type="button" class="cp-kc-tab" id="cp-pcb-tab-btn-objects" role="tab" aria-selected="false" aria-controls="cp-app-objects" tabindex="-1" data-app-tab="objects">Objects</button>
+                  <button type="button" class="cp-kc-tab" id="cp-pcb-tab-btn-nets" role="tab" aria-selected="false" aria-controls="cp-app-nets" tabindex="-1" data-app-tab="nets">Nets</button>
+                  <button type="button" class="cp-kc-tab" id="cp-pcb-tab-btn-props" role="tab" aria-selected="false" aria-controls="cp-app-props" tabindex="-1" data-app-tab="props" title="Component and net properties">Props</button>
                 </div>
 
                 <!-- Appearance -> Layers -->
-                <div class="cp-kc-tabpane active" id="cp-app-layers">
+                <div class="cp-kc-tabpane active" id="cp-app-layers" role="tabpanel" aria-labelledby="cp-pcb-tab-btn-layers">
                   <div class="cp-kc-scroll" id="cp-kc-layers-list"></div>
 
                   <details class="cp-kc-sec" open>
@@ -2129,12 +2218,12 @@ CROSSPROBE_PANEL_HTML = r"""
                 </div>
 
                 <!-- Appearance -> Objects -->
-                <div class="cp-kc-tabpane" id="cp-app-objects">
+                <div class="cp-kc-tabpane" id="cp-app-objects" role="tabpanel" aria-labelledby="cp-pcb-tab-btn-objects">
                   <div class="cp-kc-scroll" id="cp-kc-objects-list"></div>
                 </div>
 
                 <!-- Appearance -> Nets -->
-                <div class="cp-kc-tabpane" id="cp-app-nets">
+                <div class="cp-kc-tabpane" id="cp-app-nets" role="tabpanel" aria-labelledby="cp-pcb-tab-btn-nets">
                   <div style="padding:4px 8px;">
                     <input type="search" id="cp-net-filter" class="cp-kc-sel-dark" style="margin-bottom:0;" placeholder="Filter nets..." />
                   </div>
@@ -2161,7 +2250,7 @@ CROSSPROBE_PANEL_HTML = r"""
                 </div>
 
                 <!-- Appearance -> Properties (for PCB-only / PCB Layout view) -->
-                <div class="cp-kc-tabpane" id="cp-app-props">
+                <div class="cp-kc-tabpane" id="cp-app-props" role="tabpanel" aria-labelledby="cp-pcb-tab-btn-props">
                   <div class="cp-sch-subhead" id="cp-pcb-props-type">Board Info</div>
                   <div class="cp-sch-props-wrap cp-kc-scroll" id="cp-pcb-props"></div>
                 </div>
@@ -2183,7 +2272,7 @@ CROSSPROBE_PANEL_HTML = r"""
           <div class="cp-pane-head">
             <div class="cp-controls">
               <div class="cp-pane-mode-wrap" data-view-owner="3d">
-                <button type="button" class="cp-mini-btn cp-pane-mode-btn" aria-haspopup="menu" aria-expanded="false" aria-label="Change pane mode (3D)">
+                <button type="button" class="cp-mini-btn cp-pane-mode-btn" aria-haspopup="menu" aria-expanded="false" aria-label="3D change pane mode">
                   <span class="cp-pane-mode-ico" aria-hidden="true">
                     <!-- Google Material Symbols: 3d -->
                     <svg viewBox="0 0 24 24" fill="currentColor"><path d="M5 20c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2h14c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H5zm0-2h14V6H5v12zm1.75-2.5H10c.69 0 1.25-.56 1.25-1.25v-1c0-.55-.35-1.02-.85-1.25.5-.23.85-.7.85-1.25v-1c0-.69-.56-1.25-1.25-1.25H6.75V10h3v1.25h-2v1.5h2V14h-3v1.5zm6 0h3c.83 0 1.5-.67 1.5-1.5v-4c0-.83-.67-1.5-1.5-1.5h-3v7zm1.5-1.5v-4h1.5v4h-1.5z" /></svg>
@@ -2276,15 +2365,15 @@ CROSSPROBE_PANEL_HTML = r"""
                 <span>Appearance</span>
                 <button type="button" class="cp-kc-close" id="cp-3d-sb-close" title="Hide panel">×</button>
               </div>
-              <div class="cp-kc-tabs" id="cp-3d-app-tabs" role="tablist">
-                <button type="button" class="cp-kc-tab active" data-3d-tab="layers">Layers</button>
-                <button type="button" class="cp-kc-tab" data-3d-tab="parts">Parts</button>
-                <button type="button" class="cp-kc-tab" data-3d-tab="nets">Nets</button>
-                <button type="button" class="cp-kc-tab" data-3d-tab="props" title="3D &amp; Selection Properties">Props</button>
+              <div class="cp-kc-tabs" id="cp-3d-app-tabs" role="tablist" aria-label="3D appearance tabs">
+                <button type="button" class="cp-kc-tab active" id="cp-3d-tab-btn-layers" role="tab" aria-selected="true" aria-controls="cp-3d-tab-layers" tabindex="0" data-3d-tab="layers">Layers</button>
+                <button type="button" class="cp-kc-tab" id="cp-3d-tab-btn-parts" role="tab" aria-selected="false" aria-controls="cp-3d-tab-parts" tabindex="-1" data-3d-tab="parts">Parts</button>
+                <button type="button" class="cp-kc-tab" id="cp-3d-tab-btn-nets" role="tab" aria-selected="false" aria-controls="cp-3d-tab-nets" tabindex="-1" data-3d-tab="nets">Nets</button>
+                <button type="button" class="cp-kc-tab" id="cp-3d-tab-btn-props" role="tab" aria-selected="false" aria-controls="cp-3d-tab-props" tabindex="-1" data-3d-tab="props" title="3D &amp; Selection Properties">Props</button>
               </div>
 
               <!-- 3D Appearance -> Layers -->
-              <div class="cp-kc-tabpane active" id="cp-3d-tab-layers">
+              <div class="cp-kc-tabpane active" id="cp-3d-tab-layers" role="tabpanel" aria-labelledby="cp-3d-tab-btn-layers">
                 <div class="cp-kc-scroll" id="cp-3d-layers-list"></div>
                 <details class="cp-kc-sec" id="cp-3d-layers-opts" open>
                   <summary>Layer Display Options</summary>
@@ -2303,7 +2392,7 @@ CROSSPROBE_PANEL_HTML = r"""
               </div>
 
               <!-- 3D Appearance -> Parts -->
-              <div class="cp-kc-tabpane" id="cp-3d-tab-parts">
+              <div class="cp-kc-tabpane" id="cp-3d-tab-parts" role="tabpanel" aria-labelledby="cp-3d-tab-btn-parts">
                 <div style="padding:4px 8px;">
                   <input type="search" id="cp-3d-comp-filter" class="cp-kc-sel-dark" style="margin-bottom:0;" placeholder="Filter components..." />
                 </div>
@@ -2311,7 +2400,7 @@ CROSSPROBE_PANEL_HTML = r"""
               </div>
 
               <!-- 3D Appearance -> Nets -->
-              <div class="cp-kc-tabpane" id="cp-3d-tab-nets">
+              <div class="cp-kc-tabpane" id="cp-3d-tab-nets" role="tabpanel" aria-labelledby="cp-3d-tab-btn-nets">
                 <div style="padding:4px 8px;">
                   <input type="search" id="cp-3d-net-filter" class="cp-kc-sel-dark" style="margin-bottom:0;" placeholder="Filter nets..." />
                 </div>
@@ -2319,7 +2408,7 @@ CROSSPROBE_PANEL_HTML = r"""
               </div>
 
               <!-- 3D Appearance -> Props (3D Properties when nothing selected) -->
-              <div class="cp-kc-tabpane" id="cp-3d-tab-props">
+              <div class="cp-kc-tabpane" id="cp-3d-tab-props" role="tabpanel" aria-labelledby="cp-3d-tab-btn-props">
                 <div class="cp-sch-subhead" id="cp-3d-props-type">3D Model</div>
                 <div class="cp-sch-props-wrap cp-kc-scroll" id="cp-3d-props"></div>
               </div>
@@ -2337,7 +2426,7 @@ CROSSPROBE_PANEL_HTML = r"""
           <div class="cp-pane-head">
             <div class="cp-controls">
               <div class="cp-pane-mode-wrap" data-view-owner="ar">
-                <button type="button" class="cp-mini-btn cp-pane-mode-btn" aria-haspopup="menu" aria-expanded="false" aria-label="Change pane mode (AR)">
+                <button type="button" class="cp-mini-btn cp-pane-mode-btn" aria-haspopup="menu" aria-expanded="false" aria-label="AR change pane mode">
                   <span class="cp-pane-mode-ico" aria-hidden="true">
                     <!-- Google Material Icons: view_in_ar -->
                     <svg viewBox="0 0 24 24" fill="currentColor"><path d="M18.25 7.6l-5.5-3.18c-.46-.27-1.04-.27-1.5 0L5.75 7.6c-.46.27-.75.76-.75 1.3v6.35c0 .54.29 1.03.75 1.3l5.5 3.18c.46.27 1.04.27 1.5 0l5.5-3.18c.46-.27.75-.76.75-1.3V8.9c0-.54-.29-1.03-.75-1.3zM7 14.96v-4.62l4 2.32v4.61l-4-2.31zm5-4.03L8 8.61l4-2.31 4 2.31-4 2.32zm1 6.34v-4.61l4-2.32v4.62l-4 2.31zM3 4c0-.55.45-1 1-1h2V1H4C2.35 1 1 2.35 1 4v2h2V4zm1 17c-.55 0-1-.45-1-1v-2H1v2c0 1.65 1.35 3 3 3h2v-2H4zm16-20h-2v2h2c.55 0 1 .45 1 1v2h2V4c0-1.65-1.35-3-3-3zm1 19c0 .55-.45 1-1 1h-2v2h2c1.65 0 3-1.35 3-3v-2h-2v2z" /></svg>
@@ -2433,15 +2522,15 @@ CROSSPROBE_PANEL_HTML = r"""
                 <span>Appearance</span>
                 <button type="button" class="cp-kc-close" id="cp-ar-sb-close" title="Hide panel">×</button>
               </div>
-              <div class="cp-kc-tabs" id="cp-ar-app-tabs" role="tablist">
-                <button type="button" class="cp-kc-tab active" data-ar-tab="ar">Live AR</button>
-                <button type="button" class="cp-kc-tab" data-ar-tab="parts">Parts</button>
-                <button type="button" class="cp-kc-tab" data-ar-tab="nets">Nets</button>
-                <button type="button" class="cp-kc-tab" data-ar-tab="props" title="Component &amp; Net Properties">Props</button>
+              <div class="cp-kc-tabs" id="cp-ar-app-tabs" role="tablist" aria-label="Live AR appearance tabs">
+                <button type="button" class="cp-kc-tab active" id="cp-ar-tab-btn-ar" role="tab" aria-selected="true" aria-controls="cp-ar-tab-ar" tabindex="0" data-ar-tab="ar">Live AR</button>
+                <button type="button" class="cp-kc-tab" id="cp-ar-tab-btn-parts" role="tab" aria-selected="false" aria-controls="cp-ar-tab-parts" tabindex="-1" data-ar-tab="parts">Parts</button>
+                <button type="button" class="cp-kc-tab" id="cp-ar-tab-btn-nets" role="tab" aria-selected="false" aria-controls="cp-ar-tab-nets" tabindex="-1" data-ar-tab="nets">Nets</button>
+                <button type="button" class="cp-kc-tab" id="cp-ar-tab-btn-props" role="tab" aria-selected="false" aria-controls="cp-ar-tab-props" tabindex="-1" data-ar-tab="props" title="Component &amp; Net Properties">Props</button>
               </div>
 
               <!-- Live AR -> Live AR -->
-              <div class="cp-kc-tabpane active" id="cp-ar-tab-ar">
+              <div class="cp-kc-tabpane active" id="cp-ar-tab-ar" role="tabpanel" aria-labelledby="cp-ar-tab-btn-ar">
                 <div class="cp-kc-scroll ar-sb-scroll">
                   <details class="cp-kc-sec ar-sb-section" open>
                     <summary>Overlay Display</summary>
@@ -2543,7 +2632,7 @@ CROSSPROBE_PANEL_HTML = r"""
               </div>
 
               <!-- Live AR -> Parts -->
-              <div class="cp-kc-tabpane" id="cp-ar-tab-parts">
+              <div class="cp-kc-tabpane" id="cp-ar-tab-parts" role="tabpanel" aria-labelledby="cp-ar-tab-btn-parts">
                 <div style="padding:4px 8px;">
                   <input type="search" id="cp-ar-comp-filter" class="cp-kc-sel-dark" style="margin-bottom:0;" placeholder="Filter components..." />
                 </div>
@@ -2551,7 +2640,7 @@ CROSSPROBE_PANEL_HTML = r"""
               </div>
 
               <!-- Live AR -> Nets -->
-              <div class="cp-kc-tabpane" id="cp-ar-tab-nets">
+              <div class="cp-kc-tabpane" id="cp-ar-tab-nets" role="tabpanel" aria-labelledby="cp-ar-tab-btn-nets">
                 <div style="padding:4px 8px;">
                   <input type="search" id="cp-ar-net-filter" class="cp-kc-sel-dark" style="margin-bottom:0;" placeholder="Filter nets..." />
                 </div>
@@ -2559,7 +2648,7 @@ CROSSPROBE_PANEL_HTML = r"""
               </div>
 
               <!-- Live AR -> Properties -->
-              <div class="cp-kc-tabpane" id="cp-ar-tab-props">
+              <div class="cp-kc-tabpane" id="cp-ar-tab-props" role="tabpanel" aria-labelledby="cp-ar-tab-btn-props">
                 <div class="cp-sch-subhead" id="cp-ar-props-type">Board Info</div>
                 <div class="cp-sch-props-wrap cp-kc-scroll" id="cp-ar-props"></div>
               </div>
@@ -2577,6 +2666,398 @@ CROSSPROBE_PANEL_HTML = r"""
 """
 
 CROSSPROBE_JS = r"""
+(function initXprobeModalManager() {
+  if (window.__XPROBE_MODAL_MANAGER__) return;
+
+  const FOCUSABLE_SELECTOR = [
+    'a[href]',
+    'area[href]',
+    'button:not([disabled])',
+    'input:not([disabled]):not([type="hidden"])',
+    'select:not([disabled])',
+    'textarea:not([disabled])',
+    'iframe',
+    'summary',
+    '[contenteditable]:not([contenteditable="false"])',
+    '[tabindex]:not([tabindex="-1"])',
+  ].join(',');
+
+  const stack = [];
+
+  function getShellEl() {
+    return document.querySelector('.gem-shell');
+  }
+
+  function setLayerInert(el, isInert) {
+    if (!el) return;
+    if (isInert) {
+      el.inert = true;
+      el.setAttribute('inert', '');
+      el.setAttribute('aria-hidden', 'true');
+    } else {
+      el.inert = false;
+      el.removeAttribute('inert');
+      el.removeAttribute('aria-hidden');
+    }
+  }
+
+  function syncInertState() {
+    const shell = getShellEl();
+    if (stack.length === 0) {
+      setLayerInert(shell, false);
+      return;
+    }
+    setLayerInert(shell, true);
+    for (let i = 0; i < stack.length; i++) {
+      setLayerInert(stack[i].el, i !== stack.length - 1);
+    }
+  }
+
+  function isElementFocusable(el) {
+    if (!el || el.nodeType !== 1 || !el.isConnected) return false;
+    if (el === document.body || el === document.documentElement) return false;
+    if (el.disabled) return false;
+    if (el.hidden || el.closest('[hidden], [inert], .gem-topbar-popup:not(.open)')) return false;
+    const ti = el.getAttribute('tabindex');
+    if (ti !== null && Number(ti) < 0) return false;
+    const style = window.getComputedStyle(el);
+    if (!style || style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse' || style.pointerEvents === 'none') {
+      return false;
+    }
+    if (el.getClientRects().length === 0) return false;
+    const rect = el.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) return false;
+    return true;
+  }
+
+  function getFocusableElements(container) {
+    if (!container) return [];
+    const nodes = container.querySelectorAll(FOCUSABLE_SELECTOR);
+    const result = [];
+    for (let i = 0; i < nodes.length; i++) {
+      if (isElementFocusable(nodes[i])) result.push(nodes[i]);
+    }
+    return result;
+  }
+
+  function resolveElement(ref) {
+    if (!ref) return null;
+    if (typeof ref === 'function') {
+      try { return resolveElement(ref()); } catch (_) { return null; }
+    }
+    if (typeof ref === 'string') return document.querySelector(ref);
+    if (ref.nodeType === 1) return ref;
+    return null;
+  }
+
+  function resolveCandidates(ref) {
+    if (!ref) return [];
+    if (Array.isArray(ref)) {
+      const out = [];
+      for (let i = 0; i < ref.length; i++) {
+        const el = resolveElement(ref[i]);
+        if (el) out.push(el);
+      }
+      return out;
+    }
+    const single = resolveElement(ref);
+    return single ? [single] : [];
+  }
+
+  function focusElement(el, preventScroll) {
+    if (!el || typeof el.focus !== 'function') return false;
+    try {
+      if (preventScroll) el.focus({ preventScroll: true });
+      else el.focus();
+    } catch (_) {
+      try { el.focus(); } catch (__) { return false; }
+    }
+    return document.activeElement === el;
+  }
+
+  function focusModalInitial(modalEl, initialFocusRef) {
+    const explicit = resolveElement(initialFocusRef);
+    if (explicit && modalEl.contains(explicit) && isElementFocusable(explicit)) {
+      focusElement(explicit, false);
+      return;
+    }
+    const focusables = getFocusableElements(modalEl);
+    if (focusables.length > 0) {
+      focusElement(focusables[0], false);
+      return;
+    }
+    if (!modalEl.hasAttribute('tabindex')) {
+      modalEl.setAttribute('tabindex', '-1');
+    }
+    focusElement(modalEl, false);
+  }
+
+  function captureTrigger(modalEl, opts) {
+    if (opts && Object.prototype.hasOwnProperty.call(opts, 'trigger')) {
+      const explicit = resolveElement(opts.trigger);
+      if (explicit && !modalEl.contains(explicit)) return explicit;
+      return null;
+    }
+    const ae = document.activeElement;
+    if (ae && ae.nodeType === 1 && ae !== document.body && ae !== document.documentElement && !modalEl.contains(ae)) {
+      return ae;
+    }
+    return null;
+  }
+
+  function restoreTriggerFocus(entry) {
+    const candidates = [];
+    if (entry.trigger) candidates.push(entry.trigger);
+    const fallbacks = resolveCandidates(entry.fallbackTrigger);
+    for (let i = 0; i < fallbacks.length; i++) {
+      candidates.push(fallbacks[i]);
+    }
+    for (let i = 0; i < candidates.length; i++) {
+      const el = candidates[i];
+      if (isElementFocusable(el) && focusElement(el, true)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function findIndex(modalEl) {
+    for (let i = stack.length - 1; i >= 0; i--) {
+      if (stack[i].el === modalEl) return i;
+    }
+    return -1;
+  }
+
+  function open(modalEl, opts = {}) {
+    if (!modalEl) return false;
+    const existingIdx = findIndex(modalEl);
+    let entry;
+    if (existingIdx >= 0) {
+      entry = stack.splice(existingIdx, 1)[0];
+      if (opts.fallbackTrigger !== undefined) entry.fallbackTrigger = opts.fallbackTrigger;
+      if (opts.initialFocus !== undefined) entry.initialFocus = opts.initialFocus;
+      if (typeof opts.onClose === 'function') entry.onClose = opts.onClose;
+    } else {
+      entry = {
+        el: modalEl,
+        trigger: captureTrigger(modalEl, opts),
+        fallbackTrigger: opts.fallbackTrigger || null,
+        initialFocus: opts.initialFocus || null,
+        onClose: typeof opts.onClose === 'function' ? opts.onClose : null,
+      };
+    }
+    modalEl.classList.add('open');
+    stack.push(entry);
+    syncInertState();
+    if (existingIdx < 0 || !modalEl.contains(document.activeElement) || opts.initialFocus) {
+      focusModalInitial(modalEl, entry.initialFocus);
+    }
+    return true;
+  }
+
+  function close(modalEl, opts = {}) {
+    if (!modalEl) return false;
+    const idx = findIndex(modalEl);
+    if (idx < 0) {
+      modalEl.classList.remove('open');
+      setLayerInert(modalEl, false);
+      return false;
+    }
+    const wasTopmost = idx === stack.length - 1;
+    const entry = stack.splice(idx, 1)[0];
+    modalEl.classList.remove('open');
+    setLayerInert(modalEl, false);
+    syncInertState();
+    if (wasTopmost && opts.restoreFocus !== false) {
+      restoreTriggerFocus(entry);
+    }
+    return true;
+  }
+
+  function closeTop(opts = {}) {
+    if (stack.length === 0) return false;
+    const top = stack[stack.length - 1];
+    if (typeof top.onClose === 'function') {
+      top.onClose(opts);
+      if (findIndex(top.el) >= 0) {
+        close(top.el, opts);
+      }
+      return true;
+    }
+    return close(top.el, opts);
+  }
+
+  function closeAll(opts = {}) {
+    const exceptEl = opts && opts.except ? opts.except : null;
+    let guard = stack.length + 4;
+    while (stack.length > 0 && guard-- > 0) {
+      const top = stack[stack.length - 1];
+      if (exceptEl && top.el === exceptEl) {
+        if (stack.length === 1) break;
+        const lower = stack[stack.length - 2];
+        close(lower.el, { restoreFocus: false });
+        continue;
+      }
+      closeTop(opts);
+    }
+  }
+
+  function isOpen(modalEl) {
+    return findIndex(modalEl) >= 0;
+  }
+
+  function isTopmost(modalEl) {
+    return stack.length > 0 && stack[stack.length - 1].el === modalEl;
+  }
+
+  function hasOpenModal() {
+    return stack.length > 0;
+  }
+
+  function getTop() {
+    return stack.length > 0 ? stack[stack.length - 1].el : null;
+  }
+
+  window.addEventListener('keydown', (e) => {
+    if (stack.length === 0) return;
+    const top = stack[stack.length - 1];
+    if (!top || !top.el || !top.el.classList.contains('open')) return;
+
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      closeTop();
+      return;
+    }
+
+    if (e.key === 'Tab') {
+      const focusables = getFocusableElements(top.el);
+      if (focusables.length === 0) {
+        e.preventDefault();
+        if (!top.el.hasAttribute('tabindex')) top.el.setAttribute('tabindex', '-1');
+        focusElement(top.el, false);
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const ae = document.activeElement;
+      const inside = top.el.contains(ae);
+      if (e.shiftKey) {
+        if (!inside || ae === first || ae === top.el) {
+          e.preventDefault();
+          focusElement(last, false);
+        }
+      } else {
+        if (!inside || ae === last) {
+          e.preventDefault();
+          focusElement(first, false);
+        }
+      }
+    }
+  }, true);
+
+  window.__XPROBE_MODAL_MANAGER__ = {
+    open,
+    close,
+    closeTop,
+    closeAll,
+    isOpen,
+    isTopmost,
+    hasOpenModal,
+    getTop,
+    getFocusableElements,
+  };
+})();
+
+function initAccessibleTablist(tablistEl, options) {
+  const opts = options || {};
+  if (!tablistEl) {
+    return { activate: () => false, activateByIndex: () => false, getTabs: () => [] };
+  }
+  const getTabs = () => Array.from(tablistEl.querySelectorAll('[role="tab"]'));
+  const getKey = typeof opts.getKey === 'function'
+    ? opts.getKey
+    : (tab) => tab.getAttribute('aria-controls') || tab.id || '';
+  const getPanel = typeof opts.getPanel === 'function'
+    ? opts.getPanel
+    : (tab) => {
+        const ctrlId = tab.getAttribute('aria-controls');
+        return ctrlId ? document.getElementById(ctrlId) : null;
+      };
+  const onActivate = typeof opts.onActivate === 'function' ? opts.onActivate : null;
+
+  function activateTabEl(targetTab, moveFocus) {
+    const tabs = getTabs();
+    if (!tabs.length || !targetTab || !tabs.includes(targetTab)) return false;
+    const targetIdx = tabs.indexOf(targetTab);
+    tabs.forEach((tab) => {
+      const isActive = tab === targetTab;
+      tab.classList.toggle('active', isActive);
+      tab.setAttribute('aria-selected', String(isActive));
+      tab.setAttribute('tabindex', isActive ? '0' : '-1');
+      const panelEl = getPanel(tab);
+      if (panelEl) panelEl.classList.toggle('active', isActive);
+    });
+    if (moveFocus && typeof targetTab.focus === 'function') {
+      targetTab.focus();
+    }
+    if (onActivate) {
+      onActivate(getKey(targetTab), targetIdx, targetTab);
+    }
+    return true;
+  }
+
+  function activate(key, moveFocus) {
+    const tabs = getTabs();
+    const targetStr = String(key);
+    const targetTab = tabs.find((tab) => String(getKey(tab)) === targetStr);
+    return activateTabEl(targetTab, Boolean(moveFocus));
+  }
+
+  function activateByIndex(idx, moveFocus) {
+    const tabs = getTabs();
+    if (!tabs.length) return false;
+    const count = tabs.length;
+    const normIdx = ((idx % count) + count) % count;
+    return activateTabEl(tabs[normIdx], Boolean(moveFocus));
+  }
+
+  tablistEl.addEventListener('click', (e) => {
+    const tab = e.target && e.target.closest ? e.target.closest('[role="tab"]') : null;
+    if (!tab || !tablistEl.contains(tab)) return;
+    activateTabEl(tab, false);
+  });
+
+  tablistEl.addEventListener('keydown', (e) => {
+    const tab = e.target && e.target.closest ? e.target.closest('[role="tab"]') : null;
+    if (!tab || !tablistEl.contains(tab)) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const tabs = getTabs().filter((t) => !t.disabled && !t.hidden);
+    const currentIdx = tabs.indexOf(tab);
+    if (currentIdx < 0) return;
+
+    let nextIdx = -1;
+    if (e.key === 'ArrowRight') {
+      nextIdx = (currentIdx + 1) % tabs.length;
+    } else if (e.key === 'ArrowLeft') {
+      nextIdx = (currentIdx - 1 + tabs.length) % tabs.length;
+    } else if (e.key === 'Home') {
+      nextIdx = 0;
+    } else if (e.key === 'End') {
+      nextIdx = tabs.length - 1;
+    } else {
+      return;
+    }
+
+    e.preventDefault();
+    e.stopPropagation();
+    activateTabEl(tabs[nextIdx], true);
+  });
+
+  return { activate, activateByIndex, getTabs };
+}
+window.initAccessibleTablist = initAccessibleTablist;
+
 (function initCrossProbe() {
   const panel = document.getElementById('panel-cross-probe');
   if (!panel) return;
@@ -3842,7 +4323,7 @@ CROSSPROBE_JS = r"""
       CP_DATA = window.__CROSSPROBE_DATA__;
       setupFromData();
     } else {
-      schProps.innerHTML = '<div style="padding:12px;color:#9CA3AF;line-height:1.5;">No design files loaded.<br/>Open <strong>Add new files</strong> to drop or select VisECAD (<code>.ccz</code>) or Generic (SCH PDF, Fabrication output file, BOM, Netlist) files.</div>';
+      schProps.innerHTML = '<div class="cp-empty-state">No design files loaded.<br/>Open <strong>Add new files</strong> to drop or select VisECAD (<code>.ccz</code>) or Generic (SCH PDF, Fabrication output file, BOM, Netlist) files.</div>';
     }
   }
 
@@ -3870,16 +4351,24 @@ CROSSPROBE_JS = r"""
     return { hasSch, hasPcb, has3d, has3dModel };
   }
 
+  const pcbAppTablist = initAccessibleTablist(document.getElementById('cp-pcb-app-tabs'), {
+    getKey: (b) => b.dataset.appTab,
+  });
+
   function setPcbAppTab(target) {
-    document.querySelectorAll('#cp-pcb-app-tabs .cp-kc-tab').forEach(b => b.classList.toggle('active', b.dataset.appTab === target));
-    document.querySelectorAll('#cp-pcb-sidebar .cp-kc-tabpane').forEach(p => p.classList.toggle('active', p.id === 'cp-app-' + target));
+    pcbAppTablist.activate(target, false);
   }
 
+  const arAppTablist = initAccessibleTablist(document.getElementById('cp-ar-app-tabs'), {
+    getKey: (b) => b.dataset.arTab,
+    onActivate: (target) => {
+      if (target === 'parts') renderArComponentList();
+      if (target === 'nets') buildKcNetsPanel();
+    },
+  });
+
   function setArAppTab(target) {
-    document.querySelectorAll('#cp-ar-app-tabs .cp-kc-tab').forEach(b => b.classList.toggle('active', b.dataset.arTab === target));
-    document.querySelectorAll('#cp-ar-sidebar .cp-kc-tabpane').forEach(p => p.classList.toggle('active', p.id === 'cp-ar-tab-' + target));
-    if (target === 'parts') renderArComponentList();
-    if (target === 'nets') buildKcNetsPanel();
+    arAppTablist.activate(target, false);
   }
 
   function setupFromData() {
@@ -3928,7 +4417,7 @@ CROSSPROBE_JS = r"""
       activeLayerLbl.textContent = '—';
       activeLayerLbl.title = '';
       activeLayerLbl.classList.remove('cp-layer-sm');
-      kcLayersList.innerHTML = '<div style="padding:10px;color:#9CA3AF;font-size:11.5px;">No PCB file loaded.</div>';
+      kcLayersList.innerHTML = '<div class="cp-empty-state" style="padding:10px;font-size:11.5px;">No PCB file loaded.</div>';
       buildKcObjectsPanel();
       kcNetsList.innerHTML = '';
       kcNetClasses.innerHTML = '';
@@ -4320,11 +4809,11 @@ CROSSPROBE_JS = r"""
             ${np ? propRow('Symbol Pins', String(np)) : ''}
           </table>
         </details>
-        <div style="padding:8px;color:#9CA3AF;font-size:11px;line-height:1.45;">
+        <div class="cp-helper-text">
           Click a symbol, pin, wire trace, or net label to ${hasPcb ? 'cross-probe' : 'inspect'}.<br/>
           <strong>Shift + Click</strong>: multi-select.<br/>
           <strong>Esc</strong> or empty click: clear selection.
-        </div>` : `<div style="padding:12px;color:#9CA3AF;font-size:11.5px;line-height:1.5;">No schematic loaded (PCB-only mode).</div>`;
+        </div>` : `<div class="cp-empty-state" style="font-size:11.5px;">No schematic loaded (PCB-only mode).</div>`;
 
       const pcbNetCount = (CP_DATA.pcb?.nets || []).filter(n => n && n !== '$NONE$').length;
       const pcbCompCount = (CP_DATA.pcb?.components || []).length;
@@ -4340,11 +4829,11 @@ CROSSPROBE_JS = r"""
             ${propRow('Layers', String(pcbLayerCount))}
           </table>
         </details>
-        <div style="padding:8px;color:#9CA3AF;font-size:11px;line-height:1.45;">
+        <div class="cp-helper-text">
           Click a footprint, pad, track, or copper zone to inspect properties.<br/>
           <strong>Shift + Click</strong>: multi-select.<br/>
           <strong>Esc</strong> or empty click: clear selection.
-        </div>` : `<div style="padding:12px;color:#9CA3AF;font-size:11.5px;line-height:1.5;">No PCB file loaded (Schematic-only mode).</div>`;
+        </div>` : `<div class="cp-empty-state" style="font-size:11.5px;">No PCB file loaded (Schematic-only mode).</div>`;
 
       setPropsOutputs(
         hasSch ? 'Schematic Sheet' : 'Board Info',
@@ -4503,7 +4992,7 @@ CROSSPROBE_JS = r"""
           <div style="padding:6px 8px;display:flex;flex-wrap:wrap;gap:4px;">
             ${comps.slice(0, 36).map(r => `<button type="button" class="cp-kc-link-btn" data-jump-comp="${escHtml(r)}">${escHtml(r)}</button>`).join('')}
           </div>
-          ${edifPins.length ? `<div style="padding:2px 8px 8px;font-size:10.5px;color:#9CA3AF;font-family:var(--font-mono);">Pins (${edifPins.length}): ${escHtml(edifPins.slice(0, 14).join(', '))}${edifPins.length > 14 ? '…' : ''}</div>` : ''}
+          ${edifPins.length ? `<div class="cp-meta-muted" style="padding:2px 8px 8px;font-size:10.5px;font-family:var(--font-mono);">Pins (${edifPins.length}): ${escHtml(edifPins.slice(0, 14).join(', '))}${edifPins.length > 14 ? '…' : ''}</div>` : ''}
         </details>`;
       setPropsOutputs(typeLbl, html);
     }
@@ -4635,11 +5124,11 @@ CROSSPROBE_JS = r"""
   }
 
   function loadSavedViewports() {
-    try { return JSON.parse(localStorage.getItem(getViewportStorageKey()) || '{}'); }
+    try { return JSON.parse(sessionStorage.getItem(getViewportStorageKey()) || '{}'); }
     catch (_) { return {}; }
   }
   function saveViewportsMap(map) {
-    try { localStorage.setItem(getViewportStorageKey(), JSON.stringify(map)); } catch (_) {}
+    try { sessionStorage.setItem(getViewportStorageKey(), JSON.stringify(map)); } catch (_) {}
   }
   function refreshViewportsDropdown() {
     const vps = loadSavedViewports();
@@ -8336,13 +8825,6 @@ CROSSPROBE_JS = r"""
   );
 
   // ── UI CONTROLS & EVENTS ────────────────────────────────────────────
-  document.getElementById('cp-pcb-app-tabs').querySelectorAll('[data-app-tab]').forEach(btn => {
-    btn.addEventListener('click', () => setPcbAppTab(btn.dataset.appTab));
-  });
-  document.getElementById('cp-ar-app-tabs')?.querySelectorAll('[data-ar-tab]').forEach(btn => {
-    btn.addEventListener('click', () => setArAppTab(btn.dataset.arTab));
-  });
-
   function setDimMode(mode) {
     state.dimMode = mode;
     document.querySelectorAll('#cp-dim-radios input[name="cp-dim"]').forEach(r => { r.checked = (r.value === mode); });
@@ -8859,13 +9341,12 @@ CROSSPROBE_JS = r"""
   const view3dNetFilter = document.getElementById('cp-3d-net-filter');
   const view3dNetsList = document.getElementById('cp-3d-nets-list');
 
-  function set3dAppTab(target) {
-    document.querySelectorAll('#cp-3d-app-tabs .cp-kc-tab').forEach(b => b.classList.toggle('active', b.dataset['3dTab'] === target));
-    document.querySelectorAll('#cp-3d-sidebar .cp-kc-tabpane').forEach(p => p.classList.toggle('active', p.id === 'cp-3d-tab-' + target));
-  }
-  document.querySelectorAll('#cp-3d-app-tabs .cp-kc-tab').forEach(btn => {
-    btn.addEventListener('click', () => set3dAppTab(btn.dataset['3dTab']));
+  const view3dAppTablist = initAccessibleTablist(document.getElementById('cp-3d-app-tabs'), {
+    getKey: (b) => b.dataset['3dTab'],
   });
+  function set3dAppTab(target) {
+    view3dAppTablist.activate(target, false);
+  }
   if (view3dResetColorsBtn) {
     view3dResetColorsBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -9689,7 +10170,7 @@ CROSSPROBE_JS = r"""
     if (!view3dLayersList) return;
     const entries = get3dOrderedPcbLayerEntries();
     if (!entries.length) {
-      view3dLayersList.innerHTML = '<div style="padding:10px;color:#9CA3AF;font-size:11.5px;">No PCB file loaded.</div>';
+      view3dLayersList.innerHTML = '<div class="cp-empty-state" style="padding:10px;font-size:11.5px;">No PCB file loaded.</div>';
       if (view3dResetColorsBtn) view3dResetColorsBtn.hidden = true;
       return;
     }
@@ -11092,7 +11573,7 @@ CROSSPROBE_JS = r"""
     if (!view3dNetsList) return;
     const nets = (CP_DATA?.pcb?.nets || []).filter(n => n && n !== '$NONE$');
     if (!nets.length) {
-      view3dNetsList.innerHTML = '<div style="padding:8px;color:#9CA3AF;font-size:11px;">No PCB nets loaded.</div>';
+      view3dNetsList.innerHTML = '<div class="cp-empty-state" style="padding:8px;font-size:11px;">No PCB nets loaded.</div>';
       return;
     }
     const q = (view3dNetFilter?.value || '').trim().toLowerCase();
@@ -11165,7 +11646,7 @@ CROSSPROBE_JS = r"""
     const sc = v3d.pcbScene;
     if (!m && !sc) {
       view3dPropsType.textContent = '3D Model';
-      view3dProps.innerHTML = '<div style="padding:12px;color:#9CA3AF;line-height:1.5;">No PCB or 3D model loaded.<br/>Open <strong>Add new files</strong> to load PCB fabrication files or an optional 3D model file.</div>';
+      view3dProps.innerHTML = '<div class="cp-empty-state">No PCB or 3D model loaded.<br/>Open <strong>Add new files</strong> to load PCB fabrication files or an optional 3D model file.</div>';
       return;
     }
 
@@ -11299,7 +11780,7 @@ CROSSPROBE_JS = r"""
       ? m.components.map((c) => ({ refdes: c.refdes, side: c.side, pkg: c.packageName || (c.native ? '3D' : 'XY') }))
       : (CP_DATA?.pcb?.components || []).map((c) => ({ refdes: c.refdes, side: String(c.side || '').toLowerCase().startsWith('b') ? 'bottom' : 'top', pkg: c.pkg || 'PCB' }));
     if (!rawList.length) {
-      listEl.innerHTML = '<div style="padding:8px;color:#9CA3AF;font-size:11px;">No named or mapped components loaded.</div>';
+      listEl.innerHTML = '<div class="cp-empty-state" style="padding:8px;font-size:11px;">No named or mapped components loaded.</div>';
       return;
     }
     const q = (filterEl?.value || '').trim().toLowerCase();
@@ -11312,7 +11793,7 @@ CROSSPROBE_JS = r"""
       return `<div class="cp-kc-layer-row${active ? ' active' : ''}" ${dataAttr}="${escHtml(c.refdes)}" title="${escHtml(c.refdes)}${c.pkg ? ' · ' + escHtml(c.pkg) : ''}">` +
         `<span class="cp-kc-arrow">${sideBadge}</span>` +
         `<span class="cp-kc-lname">${escHtml(c.refdes)}</span>` +
-        `<span style="font-size:10px;color:#9CA3AF;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:96px;">${escHtml(c.pkg)}</span>` +
+        `<span class="cp-meta-muted" style="font-size:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:96px;">${escHtml(c.pkg)}</span>` +
         `</div>`;
     }).join('');
   }
@@ -12997,6 +13478,10 @@ CROSSPROBE_JS = r"""
   const AR_LS_ARUCO_CFG = 'xprobe_ar_cfg_aruco_v1';
   const AR_LS_CHARUCO_CFG = 'xprobe_ar_cfg_charuco_v1';
   const AR_LS_ALIGN_PREFIX = 'xprobe_ar_align_v1_';
+  const AR_STORAGE_ENVELOPE_VERSION = 1;
+  const AR_CAM_TTL_MS = 30 * 24 * 60 * 60 * 1000;   // 30 days
+  const AR_CFG_TTL_MS = 90 * 24 * 60 * 60 * 1000;   // 90 days
+  const AR_CALIB_TTL_MS = 90 * 24 * 60 * 60 * 1000; // 90 days
 
   const arState = {
     mounted: false,
@@ -13048,18 +13533,125 @@ CROSSPROBE_JS = r"""
     cv: null,
   };
 
-  try { arState.selectedDeviceId = localStorage.getItem(AR_LS_CAM_KEY) || ''; } catch (_) {}
-
-  function arSafeJsonGet(key, fallback) {
+  function arTtlSet(key, value, ttlMs) {
     try {
-      const raw = localStorage.getItem(key);
-      return raw ? Object.assign({}, fallback, JSON.parse(raw)) : Object.assign({}, fallback);
+      const env = {
+        v: AR_STORAGE_ENVELOPE_VERSION,
+        value,
+        expiresAt: Date.now() + ttlMs,
+      };
+      localStorage.setItem(key, JSON.stringify(env));
+    } catch (_) {}
+  }
+
+  function arSetSavedCameraId(deviceId) {
+    try {
+      if (!deviceId || typeof deviceId !== 'string') {
+        localStorage.removeItem(AR_LS_CAM_KEY);
+      } else {
+        arTtlSet(AR_LS_CAM_KEY, deviceId, AR_CAM_TTL_MS);
+      }
+    } catch (_) {}
+  }
+
+  function arGetSavedCameraId() {
+    try {
+      const raw = localStorage.getItem(AR_LS_CAM_KEY);
+      if (raw === null) return '';
+      const trimmed = raw.trim();
+      if (!trimmed) {
+        localStorage.removeItem(AR_LS_CAM_KEY);
+        return '';
+      }
+      if (trimmed.startsWith('{') || trimmed.startsWith('[') || trimmed === 'null' || trimmed === 'true' || trimmed === 'false') {
+        let parsed;
+        try { parsed = JSON.parse(raw); } catch (_) {
+          localStorage.removeItem(AR_LS_CAM_KEY);
+          return '';
+        }
+        if (
+          parsed && typeof parsed === 'object' && !Array.isArray(parsed) &&
+          parsed.v === AR_STORAGE_ENVELOPE_VERSION &&
+          typeof parsed.expiresAt === 'number' && Number.isFinite(parsed.expiresAt) &&
+          parsed.expiresAt > Date.now() &&
+          typeof parsed.value === 'string' && parsed.value.trim().length > 0
+        ) {
+          return parsed.value;
+        }
+        localStorage.removeItem(AR_LS_CAM_KEY);
+        return '';
+      }
+      // Migrate legacy un-enveloped camera deviceId string to a bounded TTL envelope.
+      arTtlSet(AR_LS_CAM_KEY, raw, AR_CAM_TTL_MS);
+      return raw;
     } catch (_) {
-      return Object.assign({}, fallback);
+      return '';
     }
   }
-  function arSafeJsonSet(key, val) {
-    try { localStorage.setItem(key, JSON.stringify(val)); } catch (_) {}
+
+  function arTtlGetObject(key, ttlMs) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (raw === null) return null;
+      let parsed;
+      try { parsed = JSON.parse(raw); } catch (_) {
+        localStorage.removeItem(key);
+        return null;
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        localStorage.removeItem(key);
+        return null;
+      }
+      const hasEnvelopeFields =
+        Object.prototype.hasOwnProperty.call(parsed, 'v') ||
+        Object.prototype.hasOwnProperty.call(parsed, 'expiresAt');
+      if (hasEnvelopeFields) {
+        if (
+          parsed.v === AR_STORAGE_ENVELOPE_VERSION &&
+          typeof parsed.expiresAt === 'number' && Number.isFinite(parsed.expiresAt) &&
+          parsed.expiresAt > Date.now() &&
+          parsed.value && typeof parsed.value === 'object' && !Array.isArray(parsed.value)
+        ) {
+          return parsed.value;
+        }
+        localStorage.removeItem(key);
+        return null;
+      }
+      // Migrate valid legacy un-enveloped object record to a bounded TTL envelope.
+      if (Object.keys(parsed).length === 0) {
+        localStorage.removeItem(key);
+        return null;
+      }
+      arTtlSet(key, parsed, ttlMs);
+      return parsed;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function arPruneExpiredStorage() {
+    try {
+      arGetSavedCameraId();
+      arTtlGetObject(AR_LS_ARUCO_CFG, AR_CFG_TTL_MS);
+      arTtlGetObject(AR_LS_CHARUCO_CFG, AR_CFG_TTL_MS);
+      const calibKeys = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith(AR_LS_CALIB_PREFIX)) calibKeys.push(k);
+      }
+      calibKeys.forEach((k) => { arTtlGetObject(k, AR_CALIB_TTL_MS); });
+    } catch (_) {}
+  }
+
+  arPruneExpiredStorage();
+  arState.selectedDeviceId = arGetSavedCameraId();
+
+  function arSafeJsonGet(key, fallback, ttlMs = AR_CFG_TTL_MS) {
+    const val = arTtlGetObject(key, ttlMs);
+    return val ? Object.assign({}, fallback, val) : Object.assign({}, fallback);
+  }
+  function arSafeJsonSet(key, val, ttlMs = AR_CFG_TTL_MS) {
+    arTtlSet(key, val, ttlMs);
   }
 
   function arEnsureEngineScript() {
@@ -13109,10 +13701,10 @@ CROSSPROBE_JS = r"""
       return;
     }
     try {
-      const raw = localStorage.getItem(AR_LS_ALIGN_PREFIX + fp);
+      const raw = sessionStorage.getItem(AR_LS_ALIGN_PREFIX + fp);
       if (raw) {
         const parsed = JSON.parse(raw);
-        arState.alignData = { top: parsed.top || null, bottom: parsed.bottom || null };
+        arState.alignData = { top: parsed?.top || null, bottom: parsed?.bottom || null };
       } else {
         arState.alignData = { top: null, bottom: null };
       }
@@ -13124,24 +13716,19 @@ CROSSPROBE_JS = r"""
   function arSaveBoardAlignment() {
     const fp = arBoardFingerprint();
     if (!fp) return;
-    arSafeJsonSet(AR_LS_ALIGN_PREFIX + fp, arState.alignData);
+    try { sessionStorage.setItem(AR_LS_ALIGN_PREFIX + fp, JSON.stringify(arState.alignData)); } catch (_) {}
   }
 
   function arGetCalib(deviceId) {
     const key = AR_LS_CALIB_PREFIX + (deviceId || 'default');
-    try {
-      const raw = localStorage.getItem(key);
-      return raw ? JSON.parse(raw) : null;
-    } catch (_) {
-      return null;
-    }
+    return arTtlGetObject(key, AR_CALIB_TTL_MS);
   }
 
   function arSaveCalib(deviceId, calib) {
     const key = AR_LS_CALIB_PREFIX + (deviceId || 'default');
     try {
       if (!calib) localStorage.removeItem(key);
-      else localStorage.setItem(key, JSON.stringify(calib));
+      else arTtlSet(key, calib, AR_CALIB_TTL_MS);
     } catch (_) {}
     arUpdateCalibLabels();
   }
@@ -13764,7 +14351,7 @@ CROSSPROBE_JS = r"""
       const activeId = newStream?.getVideoTracks?.()[0]?.getSettings?.()?.deviceId;
       if (activeId) {
         arState.selectedDeviceId = activeId;
-        try { localStorage.setItem(AR_LS_CAM_KEY, activeId); } catch (_) {}
+        arSetSavedCameraId(activeId);
       }
     } catch (_) {}
     refreshCameraList();
@@ -14002,6 +14589,20 @@ CROSSPROBE_JS = r"""
     }
   }
 
+  const AR_PAUSED_HIDDEN_STATUS = 'Status: Live AR paused (tab hidden) — click Start to resume';
+
+  function arAbortIfHiddenOrUnmounted() {
+    const hidden = document.visibilityState === 'hidden';
+    if (!arState.mounted || hidden || !arState.stream) {
+      if (arState.stream || arState.running) stopLiveAr();
+      if (hidden && arFooterStatus) {
+        arFooterStatus.textContent = AR_PAUSED_HIDDEN_STATUS;
+      }
+      return true;
+    }
+    return false;
+  }
+
   function stopLiveAr() {
     arState.running = false;
     arState.torchOn = false;
@@ -14182,10 +14783,7 @@ CROSSPROBE_JS = r"""
       return;
     }
 
-    if (!arState.mounted) {
-      stopLiveAr();
-      return;
-    }
+    if (arAbortIfHiddenOrUnmounted()) return;
 
     // Sync active camera deviceId (e.g. rear environment camera) so refreshCameraList does not overwrite it with cams[0] (front camera on Android).
     try {
@@ -14193,26 +14791,26 @@ CROSSPROBE_JS = r"""
       const activeId = activeTrack?.getSettings?.()?.deviceId;
       if (activeId) {
         arState.selectedDeviceId = activeId;
-        try { localStorage.setItem(AR_LS_CAM_KEY, activeId); } catch (_) {}
+        arSetSavedCameraId(activeId);
       }
     } catch (_) {}
 
     if (arStatusBadge) arStatusBadge.textContent = 'Loading CV…';
     try {
       await arEnsureCv((msg) => {
-        if (arFooterStatus) arFooterStatus.textContent = `Status: ${msg}`;
+        if (arFooterStatus && arState.stream && document.visibilityState !== 'hidden') {
+          arFooterStatus.textContent = `Status: ${msg}`;
+        }
       });
     } catch (err) {
+      if (arAbortIfHiddenOrUnmounted()) return;
       stopLiveAr();
       if (arStatusBadge) arStatusBadge.textContent = 'Engine Error';
       if (arFooterStatus) arFooterStatus.textContent = `Status: ${err.message || 'OpenCV failed to load'}`;
       return;
     }
 
-    if (!arState.mounted) {
-      stopLiveAr();
-      return;
-    }
+    if (arAbortIfHiddenOrUnmounted()) return;
 
     arEnsureBoardRefs();
     arUpdateCalibLabels();
@@ -14223,6 +14821,7 @@ CROSSPROBE_JS = r"""
       arVideo.srcObject = arState.stream;
       try { await arVideo.play(); } catch (_) {}
     }
+    if (arAbortIfHiddenOrUnmounted()) return;
     arState.running = true;
     arState.fpsFrames = 0;
     arState.fpsLastTs = performance.now();
@@ -15386,7 +15985,7 @@ CROSSPROBE_JS = r"""
       const activeId = arState.stream?.getVideoTracks?.()[0]?.getSettings?.()?.deviceId || '';
       if (activeId) {
         arState.selectedDeviceId = activeId;
-        try { localStorage.setItem(AR_LS_CAM_KEY, activeId); } catch (_) {}
+        arSetSavedCameraId(activeId);
       }
       arSetupCamSelect.innerHTML = '';
       if (!cams.length) {
@@ -15400,7 +15999,7 @@ CROSSPROBE_JS = r"""
         const rearCam = cams.find(c => c.deviceId && /back|rear|environment/i.test(c.label || ''));
         if (rearCam) {
           arState.selectedDeviceId = rearCam.deviceId;
-          try { localStorage.setItem(AR_LS_CAM_KEY, arState.selectedDeviceId); } catch (_) {}
+          arSetSavedCameraId(arState.selectedDeviceId);
         }
       }
       cams.forEach((cam, idx) => {
@@ -15530,9 +16129,18 @@ CROSSPROBE_JS = r"""
     }
   }
 
-  async function openArSetupModal() {
+  async function openArSetupModal(opts = {}) {
     if (!arSetupModal) return;
-    arSetupModal.classList.add('open');
+    const mm = window.__XPROBE_MODAL_MANAGER__;
+    if (mm) {
+      mm.open(arSetupModal, {
+        trigger: opts.trigger !== undefined ? opts.trigger : arSetupBtn,
+        fallbackTrigger: [arSetupBtn, document.getElementById('gem-view-ar'), document.getElementById('gem-topbar-mode-btn')],
+        onClose: closeArSetupModal,
+      });
+    } else {
+      arSetupModal.classList.add('open');
+    }
     try {
       await arEnsureEngineScript();
       if (!arState.arucoCfg) arState.arucoCfg = arSafeJsonGet(AR_LS_ARUCO_CFG, window.XprobeAR.DEFAULT_ARUCO_CFG);
@@ -15543,12 +16151,15 @@ CROSSPROBE_JS = r"""
     renderGeneratorPreview();
   }
 
-  function closeArSetupModal() {
-    if (arSetupModal) arSetupModal.classList.remove('open');
+  function closeArSetupModal(opts = {}) {
+    if (!arSetupModal) return;
+    const mm = window.__XPROBE_MODAL_MANAGER__;
+    if (mm) mm.close(arSetupModal, opts);
+    else arSetupModal.classList.remove('open');
   }
 
-  if (arSetupBtn) arSetupBtn.addEventListener('click', () => openArSetupModal());
-  if (arSetupClose) arSetupClose.addEventListener('click', closeArSetupModal);
+  if (arSetupBtn) arSetupBtn.addEventListener('click', () => openArSetupModal({ trigger: arSetupBtn }));
+  if (arSetupClose) arSetupClose.addEventListener('click', () => closeArSetupModal());
   if (arSetupModal) {
     arSetupModal.addEventListener('click', (e) => { if (e.target === arSetupModal) closeArSetupModal(); });
   }
@@ -15556,7 +16167,7 @@ CROSSPROBE_JS = r"""
   if (arSetupCamSelect) {
     arSetupCamSelect.addEventListener('change', () => {
       arState.selectedDeviceId = arSetupCamSelect.value;
-      try { localStorage.setItem(AR_LS_CAM_KEY, arState.selectedDeviceId); } catch (_) {}
+      arSetSavedCameraId(arState.selectedDeviceId);
       arUpdateCalibLabels();
       if (arState.running) {
         stopLiveAr();
@@ -15680,12 +16291,15 @@ CROSSPROBE_JS = r"""
     }
   }
   window.addEventListener('pagehide', () => { stopLiveAr(); });
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && arSetupModal?.classList.contains('open')) {
-      e.preventDefault();
-      closeArSetupModal();
-      return;
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden' && (arState.running || arState.stream)) {
+      stopLiveAr();
+      if (arFooterStatus) {
+        arFooterStatus.textContent = AR_PAUSED_HIDDEN_STATUS;
+      }
     }
+  });
+  document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && arState.alignWizard) {
       e.preventDefault();
       cancelArAlignWizard();
@@ -15898,6 +16512,9 @@ CROSSPROBE_JS = r"""
     onArMountedChange: (mounted) => {
       onArMountedChange(mounted);
     },
+    stopLiveAr: () => {
+      stopLiveAr();
+    },
     unprojectArScreenToBoard: (clientX, clientY) => unprojectArScreenToBoard(clientX, clientY),
     fitAll: () => {
       const caps = getDataCapabilities(CP_DATA);
@@ -15953,6 +16570,8 @@ CROSSPROBE_JS = r"""
       revokeActiveObjectUrls();
       CP_DATA = null;
       arState.alignData = { top: null, bottom: null };
+      arState.refTopImgData = null;
+      arState.refBotImgData = null;
       arState.refBoardKey = '';
       upload3dModel(null);
       compByRef = Object.create(null);
@@ -15982,7 +16601,7 @@ CROSSPROBE_JS = r"""
       if (arCompList) arCompList.innerHTML = '';
       if (arNetsList) arNetsList.innerHTML = '';
       schHierarchy.innerHTML = '';
-      const emptyMsg = '<div style="padding:12px;color:#9CA3AF;line-height:1.5;">No design files loaded.<br/>Open <strong>Add new files</strong> to drop or select VisECAD (<code>.ccz</code>) or Generic (SCH PDF, Fabrication output file, BOM, Netlist) files.</div>';
+      const emptyMsg = '<div class="cp-empty-state">No design files loaded.<br/>Open <strong>Add new files</strong> to drop or select VisECAD (<code>.ccz</code>) or Generic (SCH PDF, Fabrication output file, BOM, Netlist) files.</div>';
       schPropsType.textContent = 'Schematic Sheet';
       schProps.innerHTML = emptyMsg;
       if (pcbPropsType) pcbPropsType.textContent = 'Board Info';
@@ -16020,10 +16639,45 @@ __HTML_HEADER_COMMENT__<html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="referrer" content="no-referrer" />
   <title>__TITLE__</title>
 __PWA_HEAD_TAGS__
-__FONT_HEAD_TAGS__
   <style>
+    @font-face {
+      font-family: 'Roboto';
+      font-style: normal;
+      font-weight: 400;
+      font-display: swap;
+      src: url('./fonts/roboto-400.woff2') format('woff2');
+    }
+    @font-face {
+      font-family: 'Roboto';
+      font-style: normal;
+      font-weight: 600;
+      font-display: swap;
+      src: url('./fonts/roboto-600.woff2') format('woff2');
+    }
+    @font-face {
+      font-family: 'Roboto Mono';
+      font-style: normal;
+      font-weight: 400;
+      font-display: swap;
+      src: url('./fonts/roboto-mono-400.woff2') format('woff2');
+    }
+    @font-face {
+      font-family: 'Roboto Mono';
+      font-style: normal;
+      font-weight: 600;
+      font-display: swap;
+      src: url('./fonts/roboto-mono-600.woff2') format('woff2');
+    }
+    @font-face {
+      font-family: 'Roboto Mono';
+      font-style: normal;
+      font-weight: 700;
+      font-display: swap;
+      src: url('./fonts/roboto-mono-700.woff2') format('woff2');
+    }
     @font-face {
       font-family: 'Space Grotesk';
       font-style: normal;
@@ -16625,9 +17279,9 @@ __FONT_HEAD_TAGS__
       line-height: 1.2;
     }
     :root[data-theme="light"] .gem-ver-badge {
-      border-color: rgba(5, 150, 105, 0.45);
+      border-color: rgba(4, 108, 78, 0.45);
       background: rgba(5, 150, 105, 0.08);
-      color: #059669;
+      color: #046C4E;
     }
     :root[data-theme="papal"] .gem-ver-badge {
       border-color: rgba(180, 83, 9, 0.45);
@@ -16692,6 +17346,64 @@ __FONT_HEAD_TAGS__
     }
     .gem-terms-body a:hover {
       text-decoration: underline;
+    }
+    .gem-license-viewer {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin: 4px 0 2px;
+    }
+    .gem-license-details {
+      border: 1px solid var(--gem-border, rgba(128, 128, 128, 0.28));
+      border-radius: 8px;
+      background: var(--gem-surface, rgba(128, 128, 128, 0.06));
+      overflow: hidden;
+    }
+    .gem-license-details > summary {
+      cursor: pointer;
+      padding: 8px 11px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--gem-ink);
+      user-select: none;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .gem-license-details > summary::-webkit-details-marker {
+      display: none;
+    }
+    .gem-license-details > summary::after {
+      content: "Show";
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--gem-ring);
+      flex-shrink: 0;
+    }
+    .gem-license-details[open] > summary {
+      border-bottom: 1px solid var(--gem-border, rgba(128, 128, 128, 0.22));
+    }
+    .gem-license-details[open] > summary::after {
+      content: "Hide";
+    }
+    .gem-license-details:not([open]) > .gem-license-pre {
+      display: none;
+    }
+    .gem-license-pre {
+      margin: 0;
+      padding: 10px 12px;
+      max-height: 240px;
+      overflow: auto;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      line-height: 1.45;
+      color: var(--gem-ink);
+      background: var(--gem-bg, rgba(0, 0, 0, 0.14));
+      white-space: pre-wrap;
+      word-break: break-word;
+      user-select: text;
     }
 
     /* ── HOW-TO-USE MODAL ─────────────────────────────────────────────── */
@@ -17102,18 +17814,28 @@ __FONT_HEAD_TAGS__
       scrollbar-width: thin;
       scrollbar-color: var(--gem-hover) transparent;
     }
+    .gem-search-results[hidden] {
+      display: none;
+    }
     .gem-search-section-lbl {
-      padding: 8px 12px 6px;
+      padding: 12px 26px 6px;
       font-size: 12.5px;
       font-weight: 500;
       color: var(--gem-muted);
+      flex-shrink: 0;
+    }
+    .gem-search-section-lbl[hidden] {
+      display: none;
     }
     .gem-search-no-results {
-      padding: 28px 16px;
+      padding: 32px 30px;
       text-align: center;
       font-size: 14px;
       line-height: 1.5;
       color: var(--gem-muted);
+    }
+    .gem-search-no-results:empty {
+      padding: 0;
     }
     .gem-search-item {
       display: flex;
@@ -17690,6 +18412,19 @@ __FONT_HEAD_TAGS__
       flex: 0.85;
       min-width: 0;
     }
+    .gem-clear-status {
+      margin-top: 10px;
+      font-size: 11.5px;
+      line-height: 1.45;
+      color: var(--gem-muted);
+    }
+    .gem-clear-status code {
+      font-family: 'Roboto Mono', monospace;
+      font-size: 11px;
+      padding: 1px 4px;
+      border-radius: 4px;
+      background: var(--gem-surface-2, rgba(127, 127, 127, 0.12));
+    }
     .gem-field-lbl {
       display: block;
       font-size: 12px;
@@ -17730,6 +18465,10 @@ __FONT_HEAD_TAGS__
     .gem-seg-btn.active {
       background: var(--primary);
       color: var(--primary-ink);
+    }
+    .howto-tabs .gem-seg-btn:focus-visible {
+      outline: 2px solid var(--gem-ring, var(--primary));
+      outline-offset: 2px;
     }
     @media (max-width: 440px) {
       .gem-controls-row {
@@ -18347,13 +19086,43 @@ __FONT_HEAD_TAGS__
     :root[data-theme="light"] .cp-kc-swatch {
       border-color: rgba(31, 31, 31, 0.2);
     }
+    :root[data-theme="light"] .cp-kc-radios label,
+    :root[data-theme="light"] .cp-kc-chk,
+    :root[data-theme="light"] .cp-kc-filter-grid label {
+      background: #FFFFFF;
+      border-color: #747775;
+      color: #1F1F1F;
+    }
+    :root[data-theme="light"] .cp-kc-radios label:hover,
+    :root[data-theme="light"] .cp-kc-chk:hover,
+    :root[data-theme="light"] .cp-kc-filter-grid label:hover {
+      background: #E1E7F0;
+      border-color: #5F6368;
+      color: #1F1F1F;
+    }
+    :root[data-theme="light"] .cp-kc-radios label:has(input:checked),
+    :root[data-theme="light"] .cp-kc-chk:has(input:checked),
+    :root[data-theme="light"] .cp-kc-filter-grid label:has(input:checked) {
+      background: #D3E3FD;
+      border-color: #0B57D0;
+      color: #041E49;
+    }
+    :root[data-theme="light"] .cp-kc-radios label:has(input:checked):hover,
+    :root[data-theme="light"] .cp-kc-chk:has(input:checked):hover,
+    :root[data-theme="light"] .cp-kc-filter-grid label:has(input:checked):hover {
+      background: #C2D7FA;
+      border-color: #0842A0;
+      color: #041E49;
+    }
+    :root[data-theme="light"] .cp-kc-radios input,
+    :root[data-theme="light"] .cp-kc-chk input,
+    :root[data-theme="light"] .cp-kc-filter-grid input {
+      accent-color: #0B57D0;
+    }
     :root[data-theme="light"] .cp-kc-eye,
     :root[data-theme="light"] .cp-kc-obj-lbl,
     :root[data-theme="light"] .cp-kc-sec summary,
     :root[data-theme="light"] .cp-kc-sec-summary,
-    :root[data-theme="light"] .cp-kc-radios label,
-    :root[data-theme="light"] .cp-kc-chk,
-    :root[data-theme="light"] .cp-kc-filter-grid label,
     :root[data-theme="light"] .cp-tree-root,
     :root[data-theme="light"] .cp-tree-node {
       color: #1F1F1F;
@@ -18516,13 +19285,43 @@ __FONT_HEAD_TAGS__
     :root[data-theme="papal"] .cp-kc-swatch {
       border-color: rgba(43, 29, 0, 0.25);
     }
+    :root[data-theme="papal"] .cp-kc-radios label,
+    :root[data-theme="papal"] .cp-kc-chk,
+    :root[data-theme="papal"] .cp-kc-filter-grid label {
+      background: #FFFDF5;
+      border-color: #9A6700;
+      color: #2B1D00;
+    }
+    :root[data-theme="papal"] .cp-kc-radios label:hover,
+    :root[data-theme="papal"] .cp-kc-chk:hover,
+    :root[data-theme="papal"] .cp-kc-filter-grid label:hover {
+      background: #FEF08A;
+      border-color: #854D0E;
+      color: #2B1D00;
+    }
+    :root[data-theme="papal"] .cp-kc-radios label:has(input:checked),
+    :root[data-theme="papal"] .cp-kc-chk:has(input:checked),
+    :root[data-theme="papal"] .cp-kc-filter-grid label:has(input:checked) {
+      background: #FCD34D;
+      border-color: #78350F;
+      color: #2B1D00;
+    }
+    :root[data-theme="papal"] .cp-kc-radios label:has(input:checked):hover,
+    :root[data-theme="papal"] .cp-kc-chk:has(input:checked):hover,
+    :root[data-theme="papal"] .cp-kc-filter-grid label:has(input:checked):hover {
+      background: #FBBF24;
+      border-color: #78350F;
+      color: #2B1D00;
+    }
+    :root[data-theme="papal"] .cp-kc-radios input,
+    :root[data-theme="papal"] .cp-kc-chk input,
+    :root[data-theme="papal"] .cp-kc-filter-grid input {
+      accent-color: #B45309;
+    }
     :root[data-theme="papal"] .cp-kc-eye,
     :root[data-theme="papal"] .cp-kc-obj-lbl,
     :root[data-theme="papal"] .cp-kc-sec summary,
     :root[data-theme="papal"] .cp-kc-sec-summary,
-    :root[data-theme="papal"] .cp-kc-radios label,
-    :root[data-theme="papal"] .cp-kc-chk,
-    :root[data-theme="papal"] .cp-kc-filter-grid label,
     :root[data-theme="papal"] .cp-tree-root,
     :root[data-theme="papal"] .cp-tree-node {
       color: #2B1D00;
@@ -18630,7 +19429,7 @@ __FONT_HEAD_TAGS__
     </button>
 
     <div class="gem-topbar-mode-wrap" id="gem-topbar-mode-wrap">
-      <button type="button" class="gem-topbar-mode-btn" id="gem-topbar-mode-btn" aria-haspopup="menu" aria-expanded="false" aria-label="Change visualization mode">
+      <button type="button" class="gem-topbar-mode-btn" id="gem-topbar-mode-btn" aria-haspopup="menu" aria-expanded="false" aria-label="xprobe Cross-probe, change visualization mode">
         <span class="gem-topbar-title xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span>
         <span class="gem-topbar-mode-label" id="gem-topbar-mode-label">Cross-probe</span>
         <!-- Google Material Icons: arrow_drop_down -->
@@ -18792,7 +19591,7 @@ __FONT_HEAD_TAGS__
         <span class="gem-nav-label">How to use</span>
         <span class="gem-tip">How to use</span>
       </button>
-      <button type="button" class="gem-nav-row active" id="gem-view-split" data-view-mode="split" aria-label="Cross-probe" aria-pressed="true">
+      <button type="button" class="gem-nav-row active" id="gem-view-split" data-view-mode="split" aria-label="Cross-probe SCH • PCB" aria-pressed="true">
         <!-- Material Icons: vertical_split -->
         <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
           <path d="M3 15h8v-2H3v2zm0 4h8v-2H3v2zm0-8h8V9H3v2zm0-6v2h8V5H3zm10 0h8v14h-8V5z" />
@@ -18887,7 +19686,7 @@ __CROSSPROBE_PANEL_HTML__
     <div class="gem-modal-body">
       <div class="gem-add-files-section">
         <span class="gem-field-lbl" id="gem-files-lbl">Design files (VisECAD CCZ, SCH, PCB, BOM, Netlist, or 3D model)</span>
-        <div class="gem-dropzone" id="gem-dropzone" role="button" tabindex="0" aria-labelledby="gem-files-lbl gem-dropzone-title" title="Drag and drop VisECAD (.ccz), Generic (SCH PDF, PCB output, BOM, Netlist), or optional 3D model files here, or click to select files">
+        <div class="gem-dropzone" id="gem-dropzone" role="button" tabindex="0" aria-describedby="gem-files-lbl" title="Drag and drop VisECAD (.ccz), Generic (SCH PDF, PCB output, BOM, Netlist), or optional 3D model files here, or click to select files">
           <span class="gem-dropzone-badge" id="gem-dropzone-badge" aria-hidden="true">
             <svg id="gem-dropzone-icon-upload" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
               <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
@@ -18980,8 +19779,11 @@ __CROSSPROBE_PANEL_HTML__
 
         <div class="gem-clear-group">
           <span class="gem-field-lbl" title="xprobe processes files locally in browser memory and does not upload them.">Local memory &middot; No upload</span>
-          <button type="button" class="gem-btn gem-clear-btn" id="gem-clear-data-btn" title="Clear loaded files, session data, and local browser cache">Clear Local Data</button>
+          <button type="button" class="gem-btn gem-clear-btn" id="gem-clear-data-btn" title="Clear loaded files, session data, active AR camera stream, and local browser storage and caches">Clear Local Data</button>
         </div>
+      </div>
+      <div class="gem-clear-status" id="gem-clear-data-status" role="status" aria-live="polite">
+        Clears browser storage, caches, Service Workers, and active Live AR camera streams. Desktop builds also keep a Chromium profile folder outside the web sandbox (Windows: <code>%LOCALAPPDATA%\xprobe\profile</code> via <strong>xprobe (Reset Profile)</strong>; Linux: <code>~/.local/share/xprobe/profile</code> via <code>launch.sh --reset-profile</code>).
       </div>
     </div>
   </div>
@@ -19105,9 +19907,9 @@ __CROSSPROBE_PANEL_HTML__
     </div>
     <div class="gem-terms-body">
       <h3>1. Operator and Jurisdiction</h3>
-      <p><strong>Viktar Hryhoryeu</strong> (an independent private individual in Poland, with no registered business entity) makes and operates <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> for non-commercial use. The laws of Poland and applicable European Union regulations govern these terms.</p>
+      <p><strong>Viktar Hryhoryeu</strong> (an independent private individual in Poland, with no registered business entity) develops and operates <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> on a non-commercial basis. This non-commercial operation applies only to the author&apos;s hosting and maintenance of the project and does not restrict your rights to use, modify, or redistribute the software&mdash;including for commercial purposes&mdash;under the Apache License, Version 2.0 (see Section 6). The laws of Poland and applicable European Union regulations govern these terms.</p>
       <h3>2. Local Processing, Storage, and Privacy</h3>
-      <p><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> processes all loaded files (schematics, PCB files, BOM files, netlists, and 3D models) only in the temporary memory (RAM) on your device. <strong>The app does not send or upload your files to any remote server.</strong> Live AR camera frames stay in local memory and are not recorded or transmitted. When necessary for speed, <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> can save processed data in isolated local storage (Origin Private File System, OPFS). The app keeps interface settings (theme, last design name, and camera calibration) in local storage. You can erase all local data at any time through <strong>Settings &rarr; Clear Local Data</strong>. When you open the web version over HTTPS, the hosting service or CDN can temporarily record standard connection data (for example, IP address and browser type) for security and delivery.</p>
+      <p><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> processes all loaded files (schematics, PCB files, BOM files, netlists, and 3D models) only in the temporary memory (RAM) on your device. <strong>The app does not send or upload your files to any remote server.</strong> Live AR camera frames stay in local memory and are not recorded or transmitted. When necessary for speed, <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> can save processed data in isolated local storage (Origin Private File System, OPFS), which is cleared on exit or when loading a new design. For returning-user convenience, the app stores only the following preferences in browser <code>localStorage</code> on your device: UI theme preference (retained until you change it or clear local data), Live AR camera selection (retained for up to 30 days), and Live AR ArUco/ChArUco target configurations and per-camera lens calibration (retained for up to 90 days); expired AR entries are removed automatically on startup or read. Temporary engineering session state (saved PCB viewports and Live AR board alignment) is stored only in tab-scoped browser <code>sessionStorage</code> and is discarded automatically when the tab closes. You can erase all local browser data at any time through <strong>Settings &rarr; Clear Local Data</strong>, which stops active Live AR camera streams, clears loaded design data and AR reference rasters from memory, deletes OPFS (<code>derived/</code>), clears <code>localStorage</code> and <code>sessionStorage</code>, deletes all Cache Storage entries, and unregisters active Service Workers. On Windows and Linux desktop installations, the standalone launcher also keeps a local Chromium profile folder outside the web sandbox (<code>%LOCALAPPDATA%\xprobe\profile</code> on Windows and <code>~/.local/share/xprobe/profile</code> on Linux) that is preserved across normal reinstalls; you can remove it cleanly with the Windows <strong>xprobe (Reset Profile)</strong> shortcut or <code>--reset-profile</code> installer flag, or by running <code>~/.local/share/xprobe/launch.sh --reset-profile</code> on Linux. When you open the web version over HTTPS, the hosting service or CDN can temporarily record standard connection data (for example, IP address and browser type) for security and delivery.</p>
       <h3>3. Cookies</h3>
       <p><strong><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> does not use cookies.</strong> The app does not store or read tracking, analytics, advertising, or session cookies.</p>
       <h3>4. Voluntary Support (buycoffee.to)</h3>
@@ -19115,10 +19917,22 @@ __CROSSPROBE_PANEL_HTML__
       <h3>5. Engineering Verification and Warranty Disclaimer</h3>
       <p>Unless required by applicable law or agreed to in writing, software distributed under the Apache License, Version 2.0 is distributed on an &ldquo;AS IS&rdquo; BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied, including, without limitation, any warranties or conditions of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A PARTICULAR PURPOSE. You are solely responsible for determining the appropriateness of using or redistributing the software and assume any risks associated with your exercise of permissions under the License. Always compare schematic, netlist, BOM, PCB layout, 3D model, and Live AR data against your original design source files before fabrication, assembly, or sign-off.</p>
       <h3>6. Intellectual Property and Third-Party Software</h3>
-      <p><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> v__APP_VERSION__ &middot; Engineered by <strong>Viktar Hryhoryeu</strong> <em>(with Google Gemini)</em>. Copyright 2026 Viktar Hryhoryeu. Licensed under the <strong>Apache License, Version 2.0</strong> (<a href="https://www.apache.org/licenses/LICENSE-2.0" target="_blank" rel="noopener noreferrer">https://www.apache.org/licenses/LICENSE-2.0</a>; refer also to the repository <a href="https://raw.githubusercontent.com/jackdojade/xprobe/refs/heads/main/LICENSE" target="_blank" rel="noopener noreferrer"><code>LICENSE</code></a> file and GitHub <a href="https://github.com/jackdojade/xprobe" target="_blank" rel="noopener noreferrer">repository</a>).</p>
+      <p><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> v__APP_VERSION__ &middot; Engineered by <strong>Viktar Hryhoryeu</strong> <em>(with Google Gemini)</em>. Copyright 2026 Viktar Hryhoryeu. Licensed under the <strong>Apache License, Version 2.0</strong>. Complete offline license texts for xprobe (Apache-2.0) and bundled third-party components, including the full SIL Open Font License, Version 1.1 (OFL-1.1) for Space Grotesk, are embedded below and bundled in the distributed <code>LICENSE</code> and <code>THIRD_PARTY_LICENSES.txt</code> files.</p>
+      <div class="gem-license-viewer" id="gem-offline-license-viewer">
+        <details class="gem-license-details" id="gem-license-apache">
+          <summary>Apache License, Version 2.0 &amp; Project Notices (Offline)</summary>
+          <pre class="gem-license-pre">__OFFLINE_APACHE_LICENSE_TEXT__</pre>
+        </details>
+        <details class="gem-license-details" id="gem-license-third-party">
+          <summary>Third-Party Licenses &amp; SIL OFL-1.1 Full Text (Offline)</summary>
+          <pre class="gem-license-pre">__OFFLINE_THIRD_PARTY_LICENSES_TEXT__</pre>
+        </details>
+      </div>
+      <p><strong>Optional online references:</strong> <a href="https://www.apache.org/licenses/LICENSE-2.0" target="_blank" rel="noopener noreferrer">Apache-2.0 (apache.org)</a> &middot; <a href="https://raw.githubusercontent.com/jackdojade/xprobe/refs/heads/main/LICENSE" target="_blank" rel="noopener noreferrer"><code>LICENSE</code> (GitHub)</a> &middot; <a href="https://github.com/jackdojade/xprobe" target="_blank" rel="noopener noreferrer">GitHub repository</a>.</p>
       <p><strong>Third-Party Components:</strong></p>
       <p>&bull; <strong>Mozilla PDF.js (v4.10.38)</strong> &mdash; Copyright Mozilla Foundation. Licensed under the Apache License, Version 2.0.<br />
       &bull; <strong>OpenCV.js (v4.10.0)</strong> &mdash; Copyright OpenCV team, Intel Corporation, and contributors (compiled with Emscripten, MIT/NCSA). Licensed under the Apache License, Version 2.0.<br />
+      &bull; <strong>Roboto and Roboto Mono Fonts</strong> &mdash; Copyright Google LLC. Licensed under the Apache License, Version 2.0.<br />
       &bull; <strong>Space Grotesk Font</strong> &mdash; Copyright Florian Karsten. Licensed under the SIL Open Font License, Version 1.1 (OFL-1.1).<br />
       &bull; <strong>Google Material Icons and Material Symbols</strong> &mdash; Copyright Google LLC. Licensed under the Apache License, Version 2.0.<br />
       &bull; <strong>buycoffee.to Button Graphics</strong> &mdash; Trademarks and brand assets of buycoffee.to (Coffee Cup Sp. z o.o.). Used only to link to the author&apos;s support page and excluded from the Apache-2.0 license.</p>
@@ -19140,7 +19954,7 @@ __CROSSPROBE_PANEL_HTML__
       <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
         <path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z" />
       </svg>
-      <input type="text" id="gem-search-input" placeholder="Search items" autocomplete="off" spellcheck="false" />
+      <input type="text" id="gem-search-input" placeholder="Search items" aria-label="Search items" role="combobox" aria-autocomplete="list" aria-controls="gem-search-results" aria-expanded="false" autocomplete="off" spellcheck="false" />
       <button type="button" class="gem-search-clear-btn" id="gem-search-clear" aria-label="Clear search">Clear</button>
       <button type="button" class="gem-search-close-btn" id="gem-search-close" aria-label="Close search">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
@@ -19149,7 +19963,9 @@ __CROSSPROBE_PANEL_HTML__
         </svg>
       </button>
     </div>
-    <div class="gem-search-results" id="gem-search-results" role="listbox" aria-label="Search results"></div>
+    <div class="gem-search-section-lbl" id="gem-search-section-lbl" hidden></div>
+    <div class="gem-search-no-results" id="gem-search-status" role="status" aria-live="polite"></div>
+    <div class="gem-search-results" id="gem-search-results" role="listbox" aria-label="Search results" hidden></div>
   </div>
 </div>
 
@@ -19162,14 +19978,14 @@ __CROSSPROBE_PANEL_HTML__
     </div>
     <div class="howto-body">
       <div class="gem-seg howto-tabs" role="tablist" aria-label="How to use sections">
-        <button type="button" class="gem-seg-btn active" role="tab" aria-selected="true" data-howto-tab="0">Modes</button>
-        <button type="button" class="gem-seg-btn" role="tab" aria-selected="false" data-howto-tab="1">File combinations</button>
-        <button type="button" class="gem-seg-btn" role="tab" aria-selected="false" data-howto-tab="2">Hotkeys</button>
+        <button type="button" class="gem-seg-btn active" id="howto-tab-0" role="tab" aria-selected="true" aria-controls="howto-panel-0" tabindex="0" data-howto-tab="0">Modes</button>
+        <button type="button" class="gem-seg-btn" id="howto-tab-1" role="tab" aria-selected="false" aria-controls="howto-panel-1" tabindex="-1" data-howto-tab="1">File combinations</button>
+        <button type="button" class="gem-seg-btn" id="howto-tab-2" role="tab" aria-selected="false" aria-controls="howto-panel-2" tabindex="-1" data-howto-tab="2">Hotkeys</button>
       </div>
 
       <div class="howto-panels">
         <!-- Tab 0: Modes -->
-        <div class="howto-panel active" data-howto-panel="0" role="tabpanel">
+        <div class="howto-panel active" id="howto-panel-0" data-howto-panel="0" role="tabpanel" aria-labelledby="howto-tab-0">
           <p class="howto-intro"><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> operates fully offline in local device memory. Select a mode from the sidebar or top bar to inspect your design.</p>
           <div class="howto-mode-list" id="howto-mode-track" role="region" aria-label="Modes gallery" tabindex="0">
             <div class="howto-mode-card">
@@ -19236,7 +20052,7 @@ __CROSSPROBE_PANEL_HTML__
         </div>
 
         <!-- Tab 1: File combinations -->
-        <div class="howto-panel" data-howto-panel="1" role="tabpanel">
+        <div class="howto-panel" id="howto-panel-1" data-howto-panel="1" role="tabpanel" aria-labelledby="howto-tab-1">
           <p class="howto-intro">Open <strong>Add files</strong> (<code>A</code>) and add files together or one after the other. <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> automatically detects the file set.</p>
           <table class="howto-table">
             <colgroup>
@@ -19319,7 +20135,7 @@ __CROSSPROBE_PANEL_HTML__
         </div>
 
         <!-- Tab 2: Hotkeys -->
-        <div class="howto-panel" data-howto-panel="2" role="tabpanel">
+        <div class="howto-panel" id="howto-panel-2" data-howto-panel="2" role="tabpanel" aria-labelledby="howto-tab-2">
           <p class="howto-intro">Single-key shortcuts for overlapping keys (<code>H</code>, <code>F</code>, <code>T</code>, <code>Home</code>, <code>+</code>/<code>-</code>, <code>PageUp</code>/<code>PageDown</code>) act on the hovered or active pane.</p>
           <table class="howto-table">
             <colgroup>
@@ -19503,6 +20319,8 @@ GEMINI_SHELL_JS = r"""
   const searchClose = document.getElementById('gem-search-close');
   const searchInput = document.getElementById('gem-search-input');
   const searchClear = document.getElementById('gem-search-clear');
+  const searchSectionLbl = document.getElementById('gem-search-section-lbl');
+  const searchStatus = document.getElementById('gem-search-status');
   const searchResults = document.getElementById('gem-search-results');
   const settingsBtn = document.getElementById('gem-settings-btn');
   const settingsModal = document.getElementById('gem-settings-modal');
@@ -19517,6 +20335,7 @@ GEMINI_SHELL_JS = r"""
   const directFilesInput = document.getElementById('gem-files-input');
   const folderStatus = document.getElementById('gem-folder-status');
   const clearDataBtn = document.getElementById('gem-clear-data-btn');
+  const clearDataStatus = document.getElementById('gem-clear-data-status');
   const installBtn = document.getElementById('gem-install-btn');
   const installCard = document.getElementById('gem-install-card');
   const modalInstallBtn = document.getElementById('gem-modal-install-btn');
@@ -19945,7 +20764,6 @@ GEMINI_SHELL_JS = r"""
   if (modalInstallBtn) modalInstallBtn.addEventListener('click', triggerOneClickInstall);
 
   const THEME_KEY = 'sch_odb_viewer_theme_v1';
-  const FOLDER_KEY = 'sch_odb_viewer_folder_v1';
 
   const esc = (s) => String(s ?? '')
     .replace(/&/g, '&amp;')
@@ -19995,7 +20813,7 @@ GEMINI_SHELL_JS = r"""
   if (searchTipCollapsed) searchTipCollapsed.textContent = searchTipText;
   if (searchBtnTop) searchBtnTop.setAttribute('aria-label', searchTipText);
   if (searchBtn) searchBtn.setAttribute('aria-label', searchTipText);
-  const addFilesTipText = isTouchMobilePlatform() ? 'Add new files' : 'Add new files (A)';
+  const addFilesTipText = isTouchMobilePlatform() ? 'Add files' : 'Add files (A)';
   if (addFilesTip) addFilesTip.textContent = addFilesTipText;
   if (addFilesBtn) addFilesBtn.setAttribute('aria-label', addFilesTipText);
   if (topbarAddBtn) topbarAddBtn.setAttribute('title', addFilesTipText);
@@ -20091,6 +20909,14 @@ GEMINI_SHELL_JS = r"""
     if (sidebarSplitBadge) sidebarSplitBadge.textContent = label;
     if (topbarSplitBadge) topbarSplitBadge.textContent = label;
     if (viewSplitTip) viewSplitTip.textContent = `Cross-probe (${label})`;
+    if (viewSplitBtn) {
+      viewSplitBtn.setAttribute(
+        'aria-label',
+        loadedCount >= 2
+          ? `Cross-probe ${label}`
+          : `Cross-probe ${label}, load at least two file types (Schematic, PCB, or 3D) to enable`,
+      );
+    }
   }
 
   function mountViewsForState() {
@@ -20241,27 +21067,26 @@ GEMINI_SHELL_JS = r"""
     if (viewSplitBtn) {
       viewSplitBtn.disabled = !allowSplit;
       viewSplitBtn.removeAttribute('title');
-      viewSplitBtn.setAttribute('aria-label', allowSplit ? 'Cross-probe' : 'Load at least two file types (Schematic, PCB, or 3D) to enable Cross-probe');
     }
     if (viewSchBtn) {
       viewSchBtn.disabled = !caps.hasSch;
       viewSchBtn.removeAttribute('title');
-      viewSchBtn.setAttribute('aria-label', caps.hasSch ? 'Schematic' : 'Load Schematic (.ccz or .pdf) to enable');
+      viewSchBtn.setAttribute('aria-label', caps.hasSch ? 'Schematic' : 'Schematic, load Schematic (.ccz or .pdf) to enable');
     }
     if (viewPcbBtn) {
       viewPcbBtn.disabled = !caps.hasPcb;
       viewPcbBtn.removeAttribute('title');
-      viewPcbBtn.setAttribute('aria-label', caps.hasPcb ? 'PCB layout' : 'Load PCB (.ccz or Fabrication output file) to enable');
+      viewPcbBtn.setAttribute('aria-label', caps.hasPcb ? 'PCB layout' : 'PCB layout, load PCB (.ccz or Fabrication output file) to enable');
     }
     if (view3dBtn) {
       view3dBtn.disabled = !caps.has3d;
       view3dBtn.removeAttribute('title');
-      view3dBtn.setAttribute('aria-label', caps.has3d ? '3D model' : 'Load PCB or 3D model file to enable');
+      view3dBtn.setAttribute('aria-label', caps.has3d ? '3D model' : '3D model, load PCB or 3D model file to enable');
     }
     if (viewArBtn) {
       viewArBtn.disabled = !hasAnyFile;
       viewArBtn.removeAttribute('title');
-      viewArBtn.setAttribute('aria-label', hasAnyFile ? 'Live AR view' : 'Load design files to enable Live AR view');
+      viewArBtn.setAttribute('aria-label', hasAnyFile ? 'Live AR view' : 'Live AR view, load design files to enable');
     }
     if (modeOptSplit) modeOptSplit.disabled = !allowSplit;
     if (modeOptSch) modeOptSch.disabled = !caps.hasSch;
@@ -20330,7 +21155,9 @@ GEMINI_SHELL_JS = r"""
       btn.classList.toggle('active', on);
       btn.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
-    if (topbarModeLabel) topbarModeLabel.textContent = FULL_MODE[m] || 'Cross-probe';
+    const modeLabel = FULL_MODE[m] || 'Cross-probe';
+    if (topbarModeLabel) topbarModeLabel.textContent = modeLabel;
+    if (topbarModeBtn) topbarModeBtn.setAttribute('aria-label', `xprobe ${modeLabel}, change visualization mode`);
     [
       [modeOptSplit, 'split'],
       [modeOptSch, 'sch'],
@@ -20397,14 +21224,14 @@ GEMINI_SHELL_JS = r"""
       moreHowtoBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         closeTopbarPopups();
-        openHowto();
+        openHowto({ trigger: moreHowtoBtn, fallbackTrigger: [topbarMoreBtn, howtoBtn] });
       });
     }
     if (moreTermsBtn) {
       moreTermsBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         closeTopbarPopups();
-        openTerms();
+        openTerms({ trigger: moreTermsBtn, fallbackTrigger: [topbarMoreBtn, addFilesBtn] });
       });
     }
   }
@@ -20455,28 +21282,55 @@ GEMINI_SHELL_JS = r"""
   }
   if (collapseBtn) collapseBtn.addEventListener('click', () => setExpanded(false));
 
-  function openSearch() {
-    if (addFilesModal && addFilesModal.classList.contains('open')) closeAddFiles();
-    if (settingsModal && settingsModal.classList.contains('open')) closeSettings();
-    if (termsModal && termsModal.classList.contains('open')) closeTerms();
-    if (howtoModal && howtoModal.classList.contains('open')) closeHowto();
-    if (searchModal) searchModal.classList.add('open');
+  const modalManager = window.__XPROBE_MODAL_MANAGER__;
+
+  function openSearch(opts = {}) {
+    if (!searchModal) return;
+    if (modalManager) {
+      if (!modalManager.isTopmost(searchModal)) {
+        modalManager.closeAll({ except: searchModal });
+        const openOpts = {
+          fallbackTrigger: opts.fallbackTrigger || [searchBtn, searchBtnTop, topbarMenuBtn, addFilesBtn, topbarAddBtn],
+          initialFocus: searchInput,
+          onClose: closeSearch,
+        };
+        if (opts && Object.prototype.hasOwnProperty.call(opts, 'trigger')) {
+          openOpts.trigger = opts.trigger;
+        }
+        modalManager.open(searchModal, openOpts);
+      }
+    } else {
+      if (termsModal && termsModal.classList.contains('open')) closeTerms();
+      if (addFilesModal && addFilesModal.classList.contains('open')) closeAddFiles();
+      if (settingsModal && settingsModal.classList.contains('open')) closeSettings();
+      if (howtoModal && howtoModal.classList.contains('open')) closeHowto();
+      searchModal.classList.add('open');
+    }
     renderSearchResults();
     if (searchInput) {
       searchInput.focus();
       searchInput.select();
       setTimeout(() => {
-        searchInput.focus();
+        if (!modalManager || modalManager.isTopmost(searchModal)) {
+          searchInput.focus();
+        }
       }, 40);
     }
   }
-  function closeSearch() {
-    if (searchModal) searchModal.classList.remove('open');
+  function closeSearch(opts = {}) {
+    if (!searchModal) return;
+    if (modalManager) modalManager.close(searchModal, opts);
+    else searchModal.classList.remove('open');
+    activeResultIdx = -1;
+    if (searchInput) {
+      searchInput.setAttribute('aria-expanded', 'false');
+      searchInput.removeAttribute('aria-activedescendant');
+    }
   }
 
-  if (searchBtn) searchBtn.addEventListener('click', () => { collapseIfCompact(); openSearch(); });
-  if (searchBtnTop) searchBtnTop.addEventListener('click', () => { collapseIfCompact(); openSearch(); });
-  if (searchClose) searchClose.addEventListener('click', closeSearch);
+  if (searchBtn) searchBtn.addEventListener('click', () => { collapseIfCompact(); openSearch({ trigger: searchBtn, fallbackTrigger: [searchBtn, searchBtnTop, topbarMenuBtn] }); });
+  if (searchBtnTop) searchBtnTop.addEventListener('click', () => { collapseIfCompact(); openSearch({ trigger: searchBtnTop, fallbackTrigger: [searchBtnTop, searchBtn, topbarMenuBtn] }); });
+  if (searchClose) searchClose.addEventListener('click', () => closeSearch());
   if (searchModal) {
     searchModal.addEventListener('click', (e) => {
       if (e.target === searchModal) closeSearch();
@@ -20540,44 +21394,88 @@ GEMINI_SHELL_JS = r"""
   }, 10000);
 
   // ── ADD NEW FILES & SETTINGS MODALS ────────────────────────────────
-  function openAddFiles() {
-    if (addFilesModal) addFilesModal.classList.add('open');
+  function openAddFiles(opts = {}) {
+    if (!addFilesModal) return;
+    if (modalManager) {
+      const openOpts = {
+        fallbackTrigger: opts.fallbackTrigger || [addFilesBtn, topbarAddBtn, topbarMenuBtn],
+        initialFocus: opts.initialFocus !== undefined ? opts.initialFocus : dropzone,
+        onClose: closeAddFiles,
+      };
+      if (opts && Object.prototype.hasOwnProperty.call(opts, 'trigger')) {
+        openOpts.trigger = opts.trigger;
+      }
+      modalManager.open(addFilesModal, openOpts);
+    } else {
+      addFilesModal.classList.add('open');
+    }
   }
-  function closeAddFiles() {
-    if (addFilesModal) addFilesModal.classList.remove('open');
+  function closeAddFiles(opts = {}) {
+    if (!addFilesModal) return;
+    if (modalManager) modalManager.close(addFilesModal, opts);
+    else addFilesModal.classList.remove('open');
   }
-  if (addFilesBtn) addFilesBtn.addEventListener('click', () => { collapseIfCompact(); openAddFiles(); });
-  if (topbarAddBtn) topbarAddBtn.addEventListener('click', () => { closeTopbarPopups(); collapseIfCompact(); openAddFiles(); });
-  if (addFilesX) addFilesX.addEventListener('click', closeAddFiles);
+  if (addFilesBtn) addFilesBtn.addEventListener('click', () => { collapseIfCompact(); openAddFiles({ trigger: addFilesBtn, fallbackTrigger: [addFilesBtn, topbarAddBtn, topbarMenuBtn] }); });
+  if (topbarAddBtn) topbarAddBtn.addEventListener('click', () => { closeTopbarPopups(); collapseIfCompact(); openAddFiles({ trigger: topbarAddBtn, fallbackTrigger: [topbarAddBtn, addFilesBtn] }); });
+  if (addFilesX) addFilesX.addEventListener('click', () => closeAddFiles());
   if (addFilesModal) {
     addFilesModal.addEventListener('click', e => {
       if (e.target === addFilesModal) closeAddFiles();
     });
   }
 
-  function openSettings() {
+  function openSettings(opts = {}) {
+    if (!settingsModal) return;
     syncInstallUiState();
-    settingsModal.classList.add('open');
+    if (modalManager) {
+      const openOpts = {
+        fallbackTrigger: opts.fallbackTrigger || [settingsBtn, topbarMenuBtn],
+        onClose: closeSettings,
+      };
+      if (opts && Object.prototype.hasOwnProperty.call(opts, 'trigger')) {
+        openOpts.trigger = opts.trigger;
+      }
+      modalManager.open(settingsModal, openOpts);
+    } else {
+      settingsModal.classList.add('open');
+    }
   }
-  function closeSettings() {
-    settingsModal.classList.remove('open');
+  function closeSettings(opts = {}) {
+    if (!settingsModal) return;
+    if (modalManager) modalManager.close(settingsModal, opts);
+    else settingsModal.classList.remove('open');
   }
-  settingsBtn.addEventListener('click', () => { collapseIfCompact(); openSettings(); });
-  settingsX.addEventListener('click', closeSettings);
+  settingsBtn.addEventListener('click', () => { collapseIfCompact(); openSettings({ trigger: settingsBtn, fallbackTrigger: [settingsBtn, topbarMenuBtn] }); });
+  settingsX.addEventListener('click', () => closeSettings());
   settingsModal.addEventListener('click', e => {
     if (e.target === settingsModal) closeSettings();
   });
   const termsBtn = document.getElementById('gem-terms-btn');
   const termsModal = document.getElementById('gem-terms-modal');
   const termsX = document.getElementById('gem-terms-x');
-  function openTerms() {
-    if (termsModal) termsModal.classList.add('open');
+  function openTerms(opts = {}) {
+    if (!termsModal) return;
+    termsModal.querySelectorAll('.gem-license-details[open]').forEach((el) => el.removeAttribute('open'));
+    if (modalManager) {
+      const openOpts = {
+        fallbackTrigger: opts.fallbackTrigger || [termsBtn, dropzone, addFilesX, topbarMoreBtn, addFilesBtn],
+        onClose: closeTerms,
+      };
+      if (opts && Object.prototype.hasOwnProperty.call(opts, 'trigger')) {
+        openOpts.trigger = opts.trigger;
+      }
+      modalManager.open(termsModal, openOpts);
+    } else {
+      termsModal.classList.add('open');
+    }
   }
-  function closeTerms() {
-    if (termsModal) termsModal.classList.remove('open');
+  function closeTerms(opts = {}) {
+    if (!termsModal) return;
+    if (modalManager) modalManager.close(termsModal, opts);
+    else termsModal.classList.remove('open');
   }
-  if (termsBtn) termsBtn.addEventListener('click', openTerms);
-  if (termsX) termsX.addEventListener('click', closeTerms);
+  if (termsBtn) termsBtn.addEventListener('click', () => openTerms({ trigger: termsBtn, fallbackTrigger: [termsBtn, dropzone, addFilesX, addFilesBtn] }));
+  if (termsX) termsX.addEventListener('click', () => closeTerms());
   if (termsModal) {
     termsModal.addEventListener('click', e => {
       if (e.target === termsModal) closeTerms();
@@ -20617,13 +21515,33 @@ GEMINI_SHELL_JS = r"""
     });
   }
 
+  const howtoTablistEl = howtoModal ? howtoModal.querySelector('.howto-tabs') : null;
+  const howtoTablist = typeof window.initAccessibleTablist === 'function'
+    ? window.initAccessibleTablist(howtoTablistEl, {
+        getKey: (tab) => tab.dataset.howtoTab,
+        onActivate: (_key, normIdx) => {
+          howtoStep = normIdx;
+          const body = howtoModal?.querySelector('.howto-body');
+          if (body) body.scrollTop = 0;
+          if (howtoStep === 0 && howtoModeTrack) {
+            howtoModeTrack.scrollLeft = 0;
+          }
+        },
+      })
+    : null;
+
   function goToHowtoStep(idx) {
+    if (howtoTablist) {
+      howtoTablist.activateByIndex(idx, false);
+      return;
+    }
     const count = howtoTabs.length || 3;
     howtoStep = ((idx % count) + count) % count;
     howtoTabs.forEach((tab, i) => {
       const isAct = i === howtoStep;
       tab.classList.toggle('active', isAct);
       tab.setAttribute('aria-selected', String(isAct));
+      tab.setAttribute('tabindex', isAct ? '0' : '-1');
     });
     howtoPanels.forEach((p, i) => p.classList.toggle('active', i === howtoStep));
     const body = howtoModal?.querySelector('.howto-body');
@@ -20633,25 +21551,37 @@ GEMINI_SHELL_JS = r"""
     }
   }
 
-  howtoTabs.forEach((tab, i) => tab.addEventListener('click', () => goToHowtoStep(i)));
-
-  function openHowto() {
+  function openHowto(opts = {}) {
     if (!howtoModal) return;
-    howtoModal.classList.add('open');
     goToHowtoStep(0);
+    if (modalManager) {
+      const openOpts = {
+        fallbackTrigger: opts.fallbackTrigger || [howtoBtn, topbarMoreBtn, topbarMenuBtn],
+        onClose: closeHowto,
+      };
+      if (opts && Object.prototype.hasOwnProperty.call(opts, 'trigger')) {
+        openOpts.trigger = opts.trigger;
+      }
+      modalManager.open(howtoModal, openOpts);
+    } else {
+      howtoModal.classList.add('open');
+    }
   }
-  function closeHowto() {
-    if (howtoModal) howtoModal.classList.remove('open');
+  function closeHowto(opts = {}) {
+    if (!howtoModal) return;
+    if (modalManager) modalManager.close(howtoModal, opts);
+    else howtoModal.classList.remove('open');
   }
-  if (howtoBtn) howtoBtn.addEventListener('click', () => { collapseIfCompact(); openHowto(); });
-  if (howtoX) howtoX.addEventListener('click', closeHowto);
+  if (howtoBtn) howtoBtn.addEventListener('click', () => { collapseIfCompact(); openHowto({ trigger: howtoBtn, fallbackTrigger: [howtoBtn, topbarMoreBtn, topbarMenuBtn] }); });
+  if (howtoX) howtoX.addEventListener('click', () => closeHowto());
   if (howtoModal) {
     howtoModal.addEventListener('click', e => {
       if (e.target === howtoModal) closeHowto();
     });
   }
   window.addEventListener('keydown', e => {
-    if (howtoModal && howtoModal.classList.contains('open')) {
+    const howtoIsTop = modalManager ? modalManager.isTopmost(howtoModal) : Boolean(howtoModal && howtoModal.classList.contains('open'));
+    if (howtoIsTop && !(e.target && e.target.closest && e.target.closest('.howto-tabs'))) {
       if (e.key === 'ArrowRight') {
         e.preventDefault();
         goToHowtoStep(howtoStep + 1);
@@ -20662,36 +21592,6 @@ GEMINI_SHELL_JS = r"""
         goToHowtoStep(howtoStep - 1);
         return;
       }
-    }
-    if (e.key === 'Escape' && searchModal && searchModal.classList.contains('open')) {
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      closeSearch();
-      return;
-    }
-    if (e.key === 'Escape' && howtoModal && howtoModal.classList.contains('open')) {
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      closeHowto();
-      return;
-    }
-    if (e.key === 'Escape' && termsModal && termsModal.classList.contains('open')) {
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      closeTerms();
-      return;
-    }
-    if (e.key === 'Escape' && addFilesModal && addFilesModal.classList.contains('open')) {
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      closeAddFiles();
-      return;
-    }
-    if (e.key === 'Escape' && settingsModal.classList.contains('open')) {
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      closeSettings();
-      return;
     }
     if (e.key === 'Escape' && ((topbarModePopup && topbarModePopup.classList.contains('open')) || (topbarMorePopup && topbarMorePopup.classList.contains('open')))) {
       e.preventDefault();
@@ -20716,6 +21616,7 @@ GEMINI_SHELL_JS = r"""
       const ae = document.activeElement;
       if (ae && (['INPUT', 'SELECT', 'TEXTAREA'].includes(ae.tagName) || ae.isContentEditable)) return;
       const anyModalOpen = Boolean(
+        (modalManager && modalManager.hasOpenModal()) ||
         (addFilesModal && addFilesModal.classList.contains('open')) ||
         (settingsModal && settingsModal.classList.contains('open')) ||
         (searchModal && searchModal.classList.contains('open')) ||
@@ -21164,7 +22065,6 @@ GEMINI_SHELL_JS = r"""
         ? ` · Saved locally in browser storage (<code>${esc(dataset._derived.path)}/</code>)`
         : ' · Held in RAM for this session — never uploaded or written to disk';
       stagedFiles = { sch: null, odb: null, bom: null, netlist: null, schCcz: null, pcbCcz: null, model3d: null, model3dLib: null };
-      try { localStorage.setItem(FOLDER_KEY, dataset.design_id || 'DESIGN'); } catch (_) {}
       const modelNote = dataset.model3d ? `, 3D ${dataset.model3d.format} (${dataset.model3d.stats.triangles.toLocaleString()} tris)` : '';
       folderStatus.innerHTML =
         `<strong style="color:var(--gem-ink);">Processed &amp; loaded <code>${esc(dataset.design_id)}</code> (${scopeLbl})</strong> ` +
@@ -21292,6 +22192,7 @@ GEMINI_SHELL_JS = r"""
     directFilesInput.addEventListener('change', () => handleSelectedFiles(directFilesInput.files));
   }
 
+  const LEGACY_FOLDER_KEY = 'sch_odb_viewer_folder_v1';
   const ENGINEERING_LS_PREFIXES = ['hw_cp_viewports_', 'xprobe_ar_align_v1_'];
   const AR_SETTINGS_LS_KEYS = [
     'xprobe_ar_camera_id_v1',
@@ -21299,6 +22200,17 @@ GEMINI_SHELL_JS = r"""
     'xprobe_ar_cfg_charuco_v1',
   ];
   const AR_SETTINGS_LS_PREFIXES = ['xprobe_ar_calib_v1_'];
+
+  function clearStorageByPrefixes(storage, prefixes) {
+    try {
+      const toRemove = [];
+      for (let i = 0; i < storage.length; i++) {
+        const k = storage.key(i);
+        if (k && prefixes.some((p) => k.startsWith(p))) toRemove.push(k);
+      }
+      toRemove.forEach((k) => storage.removeItem(k));
+    } catch (_) {}
+  }
 
   function clearOpfsDerivedData() {
     try {
@@ -21317,15 +22229,10 @@ GEMINI_SHELL_JS = r"""
   }
 
   function clearEngineeringLocalStorage() {
-    try {
-      localStorage.removeItem(FOLDER_KEY);
-      const toRemove = [];
-      for (let i = 0; i < localStorage.length; i++) {
-        const k = localStorage.key(i);
-        if (k && ENGINEERING_LS_PREFIXES.some((p) => k.startsWith(p))) toRemove.push(k);
-      }
-      toRemove.forEach((k) => localStorage.removeItem(k));
-    } catch (_) {}
+    try { localStorage.removeItem(LEGACY_FOLDER_KEY); } catch (_) {}
+    try { sessionStorage.removeItem(LEGACY_FOLDER_KEY); } catch (_) {}
+    clearStorageByPrefixes(localStorage, ENGINEERING_LS_PREFIXES);
+    clearStorageByPrefixes(sessionStorage, ENGINEERING_LS_PREFIXES);
   }
 
   async function clearEngineeringFilesLocalData() {
@@ -21334,19 +22241,17 @@ GEMINI_SHELL_JS = r"""
   }
 
   async function clearAllAppLocalData() {
-    await clearOpfsDerivedData();
+    try { await clearOpfsDerivedData(); } catch (_) {}
     try {
-      localStorage.removeItem(FOLDER_KEY);
+      localStorage.removeItem(LEGACY_FOLDER_KEY);
       localStorage.removeItem(THEME_KEY);
       AR_SETTINGS_LS_KEYS.forEach((k) => localStorage.removeItem(k));
-      const prefixes = ENGINEERING_LS_PREFIXES.concat(AR_SETTINGS_LS_PREFIXES);
-      const toRemove = [];
-      for (let i = 0; i < localStorage.length; i++) {
-        const k = localStorage.key(i);
-        if (k && prefixes.some((p) => k.startsWith(p))) toRemove.push(k);
-      }
-      toRemove.forEach((k) => localStorage.removeItem(k));
     } catch (_) {}
+    clearStorageByPrefixes(localStorage, ENGINEERING_LS_PREFIXES.concat(AR_SETTINGS_LS_PREFIXES));
+    try { localStorage.clear(); } catch (_) {}
+    try { sessionStorage.removeItem(LEGACY_FOLDER_KEY); } catch (_) {}
+    clearStorageByPrefixes(sessionStorage, ENGINEERING_LS_PREFIXES);
+    try { sessionStorage.clear(); } catch (_) {}
   }
 
   function cleanupEngineeringDataOnExit() {
@@ -21358,13 +22263,26 @@ GEMINI_SHELL_JS = r"""
 
   if (clearDataBtn) {
     clearDataBtn.addEventListener('click', async () => {
+      try { window.__CP_API__?.stopLiveAr?.(); } catch (_) {}
       await clearAllAppLocalData();
+      try {
+        if ('caches' in window && window.caches && typeof window.caches.keys === 'function') {
+          const keys = await window.caches.keys();
+          await Promise.all(keys.map((k) => window.caches.delete(k).catch(() => false)));
+        }
+      } catch (_) {}
+      try {
+        if (navigator.serviceWorker && typeof navigator.serviceWorker.getRegistrations === 'function') {
+          const regs = await navigator.serviceWorker.getRegistrations();
+          await Promise.all(regs.map((r) => r.unregister().catch(() => false)));
+        }
+      } catch (_) {}
       applyTheme('auto', { skipPersist: true });
-      window.__CP_API__?.clearArSettingsState?.();
+      try { window.__CP_API__?.clearArSettingsState?.(); } catch (_) {}
       stagedFiles = { sch: null, odb: null, bom: null, netlist: null, schCcz: null, pcbCcz: null, model3d: null, model3dLib: null };
       setDropzoneReady(false);
       if (directFilesInput) directFilesInput.value = '';
-      window.__CP_API__?.clearDataset?.();
+      try { window.__CP_API__?.clearDataset?.(); } catch (_) {}
       syncViewModeAvailability(null);
       searchInput.value = '';
       renderSearchResults();
@@ -21374,8 +22292,10 @@ GEMINI_SHELL_JS = r"""
         folderStatus.removeAttribute('tabindex');
         folderStatus.removeAttribute('title');
       }
-      folderStatus.innerHTML =
-        'Cleared staged files, session design data, saved viewports, theme, camera calibration, AR settings, and any cached browser storage (<code>derived/</code>).';
+      const clearedSummaryHtml =
+        'Cleared staged files, session design data, AR reference rasters, active Live AR camera streams, <code>localStorage</code>, <code>sessionStorage</code>, OPFS (<code>derived/</code>), Cache Storage, and registered Service Workers. On Windows and Linux desktop builds, reset the local Chromium profile outside the web sandbox via <strong>xprobe (Reset Profile)</strong> (<code>%LOCALAPPDATA%\\xprobe\\profile</code>) or <code>~/.local/share/xprobe/launch.sh --reset-profile</code> (<code>~/.local/share/xprobe/profile</code>).';
+      if (folderStatus) folderStatus.innerHTML = clearedSummaryHtml;
+      if (clearDataStatus) clearDataStatus.innerHTML = clearedSummaryHtml;
       clearDataBtn.textContent = 'Local Data Cleared';
       clearTimeout(clearDataBtn._resetTimer);
       clearDataBtn._resetTimer = setTimeout(() => {
@@ -21384,13 +22304,18 @@ GEMINI_SHELL_JS = r"""
     });
   }
 
+  // One-time legacy cleanup for removed FOLDER_KEY on every startup
+  try { localStorage.removeItem(LEGACY_FOLDER_KEY); } catch (_) {}
+
   // Auto-open Add new files on startup when no design files are loaded
   if (!window.__CROSSPROBE_DATA__) {
     clearEngineeringFilesLocalData();
     syncViewModeAvailability(null);
-    openAddFiles();
+    openAddFiles({ trigger: null, initialFocus: dropzone, fallbackTrigger: [addFilesBtn, topbarAddBtn, topbarMenuBtn] });
     setTimeout(() => {
-      try { dropzone?.focus(); } catch (_) {}
+      if ((!modalManager || modalManager.isTopmost(addFilesModal)) && addFilesModal && !addFilesModal.contains(document.activeElement)) {
+        try { dropzone?.focus(); } catch (_) {}
+      }
     }, 80);
   } else {
     const d = window.__CROSSPROBE_DATA__;
@@ -21504,6 +22429,32 @@ GEMINI_SHELL_JS = r"""
     return sel.some(s => s.type === m.type && s.id === m.id);
   }
 
+  function syncSearchActiveDescendant() {
+    if (!searchInput) return;
+    const isOpen = Boolean(searchModal && searchModal.classList.contains('open'));
+    if (!isOpen || searchResults.hidden || activeResultIdx < 0 || activeResultIdx >= currentMatches.length) {
+      searchInput.removeAttribute('aria-activedescendant');
+      return;
+    }
+    const optId = `gem-search-opt-${activeResultIdx}`;
+    if (document.getElementById(optId)) {
+      searchInput.setAttribute('aria-activedescendant', optId);
+    } else {
+      searchInput.removeAttribute('aria-activedescendant');
+    }
+  }
+
+  function syncSearchActiveOption(scrollIntoView = false) {
+    searchResults.querySelectorAll('.gem-search-item').forEach((el) => {
+      const idx = Number(el.dataset.srIdx);
+      const isActive = idx === activeResultIdx;
+      el.classList.toggle('active', isActive);
+      el.setAttribute('aria-selected', isActive ? 'true' : 'false');
+      if (isActive && scrollIntoView) el.scrollIntoView({ block: 'nearest' });
+    });
+    syncSearchActiveDescendant();
+  }
+
   function syncSearchSelectionHighlight() {
     searchResults.querySelectorAll('[data-sr-idx]').forEach(el => {
       const idx = Number(el.dataset.srIdx);
@@ -21512,6 +22463,7 @@ GEMINI_SHELL_JS = r"""
       el.classList.toggle('active', on);
       el.setAttribute('aria-selected', on ? 'true' : 'false');
     });
+    syncSearchActiveDescendant();
   }
 
   function appendSearchChunk() {
@@ -21530,6 +22482,7 @@ GEMINI_SHELL_JS = r"""
     const q = rawVal.trim().toLowerCase();
     searchClear.classList.toggle('visible', rawVal.length > 0);
     const allItems = buildSearchItems();
+    const isOpen = Boolean(searchModal && searchModal.classList.contains('open'));
     renderedMatchCount = 0;
     searchResults.scrollTop = 0;
 
@@ -21540,13 +22493,31 @@ GEMINI_SHELL_JS = r"""
       }));
       activeResultIdx = -1;
       if (!currentMatches.length) {
-        searchResults.innerHTML = `<div class="gem-search-no-results">No items loaded. Open Add new files to load design files.</div>`;
+        if (searchSectionLbl) {
+          searchSectionLbl.textContent = '';
+          searchSectionLbl.hidden = true;
+        }
+        if (searchStatus) {
+          searchStatus.textContent = 'No items loaded. Open Add new files to load design files.';
+        }
+        searchResults.innerHTML = '';
+        searchResults.hidden = true;
+        searchInput.setAttribute('aria-expanded', 'false');
+        searchInput.removeAttribute('aria-activedescendant');
         return;
       }
       const compCnt = allItems.filter(x => x.type === 'comp').length;
       const netCnt = allItems.filter(x => x.type === 'net').length;
-      searchResults.innerHTML = `<div class="gem-search-section-lbl">All items (${compCnt} components, ${netCnt} nets)</div>`;
+      if (searchStatus) searchStatus.textContent = '';
+      if (searchSectionLbl) {
+        searchSectionLbl.textContent = `All items (${compCnt} components, ${netCnt} nets)`;
+        searchSectionLbl.hidden = false;
+      }
+      searchResults.innerHTML = '';
+      searchResults.hidden = false;
       appendSearchChunk();
+      searchInput.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+      syncSearchActiveDescendant();
       return;
     }
 
@@ -21559,12 +22530,25 @@ GEMINI_SHELL_JS = r"""
     currentMatches = hits;
     activeResultIdx = currentMatches.length ? 0 : -1;
 
+    if (searchSectionLbl) {
+      searchSectionLbl.textContent = '';
+      searchSectionLbl.hidden = true;
+    }
+
     if (!currentMatches.length) {
-      searchResults.innerHTML = `<div class="gem-search-no-results">No results found</div>`;
+      if (searchStatus) searchStatus.textContent = 'No results found';
+      searchResults.innerHTML = '';
+      searchResults.hidden = true;
+      searchInput.setAttribute('aria-expanded', 'false');
+      searchInput.removeAttribute('aria-activedescendant');
       return;
     }
+    if (searchStatus) searchStatus.textContent = '';
     searchResults.innerHTML = '';
+    searchResults.hidden = false;
     appendSearchChunk();
+    searchInput.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+    syncSearchActiveDescendant();
   }
 
   function renderResultHtml(m, idx) {
@@ -21573,7 +22557,7 @@ GEMINI_SHELL_JS = r"""
     const isSel = isMatchSelected(m) || (activeResultIdx >= 0 && idx === activeResultIdx && !(window.__CP_API__?.getSelection?.() || []).length);
     const actCls = isSel ? ' active' : '';
     return `
-      <button type="button" class="gem-search-item${actCls}" data-sr-idx="${idx}" role="option" aria-selected="${isSel}">
+      <button type="button" id="gem-search-opt-${idx}" class="gem-search-item${actCls}" data-sr-idx="${idx}" role="option" aria-selected="${isSel ? 'true' : 'false'}">
         <div class="gem-search-item-top">
           <span class="gem-search-id">${esc(m.id)}</span>
           <span class="gem-search-pills">
@@ -21613,23 +22597,17 @@ GEMINI_SHELL_JS = r"""
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       activeResultIdx = (activeResultIdx + 1) % currentMatches.length;
-      if (activeResultIdx >= renderedMatchCount) appendSearchChunk();
-      searchResults.querySelectorAll('.gem-search-item').forEach((el, i) => {
-        el.classList.toggle('active', i === activeResultIdx);
-        if (i === activeResultIdx) el.scrollIntoView({ block: 'nearest' });
-      });
+      while (renderedMatchCount <= activeResultIdx && renderedMatchCount < currentMatches.length) {
+        appendSearchChunk();
+      }
+      syncSearchActiveOption(true);
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
-      activeResultIdx = (activeResultIdx - 1 + currentMatches.length) % currentMatches.length;
-      if (activeResultIdx >= renderedMatchCount) {
-        while (renderedMatchCount <= activeResultIdx && renderedMatchCount < currentMatches.length) {
-          appendSearchChunk();
-        }
+      activeResultIdx = activeResultIdx <= 0 ? currentMatches.length - 1 : activeResultIdx - 1;
+      while (renderedMatchCount <= activeResultIdx && renderedMatchCount < currentMatches.length) {
+        appendSearchChunk();
       }
-      searchResults.querySelectorAll('.gem-search-item').forEach((el, i) => {
-        el.classList.toggle('active', i === activeResultIdx);
-        if (i === activeResultIdx) el.scrollIntoView({ block: 'nearest' });
-      });
+      syncSearchActiveOption(true);
     } else if (e.key === 'Enter' && activeResultIdx >= 0) {
       e.preventDefault();
       selectMatch(currentMatches[activeResultIdx]);
