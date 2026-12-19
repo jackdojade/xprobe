@@ -100,11 +100,87 @@ body.cp-fullwidth #panel-cross-probe {
   border-right: 1px solid var(--line);
   cursor: col-resize;
   position: relative;
+  z-index: 6;
+  touch-action: none;
   transition: background 0.15s;
 }
 .cp-splitter:hover,
-.cp-splitter.dragging {
+.cp-splitter.dragging,
+.cp-splitter:focus-within {
   background: var(--primary);
+  z-index: 30;
+}
+.cp-splitter:focus-visible {
+  background: var(--primary);
+  outline: 2px solid var(--gem-ring, var(--primary));
+  outline-offset: 1px;
+  z-index: 30;
+}
+.cp-splitter-controls {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 6px;
+  background: var(--surface-elevated, #282A2C);
+  border: 1px solid var(--line-strong, #5F6368);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 35;
+  transition: opacity 0.14s ease;
+}
+.cp-splitter:hover > .cp-splitter-controls,
+.cp-splitter:focus-visible > .cp-splitter-controls,
+.cp-splitter:focus-within > .cp-splitter-controls,
+.cp-sb-resizer:hover > .cp-splitter-controls,
+.cp-sb-resizer:focus-visible > .cp-splitter-controls,
+.cp-sb-resizer:focus-within > .cp-splitter-controls {
+  opacity: 1;
+  pointer-events: auto;
+}
+.cp-splitter.dragging > .cp-splitter-controls,
+.cp-sb-resizer.dragging > .cp-splitter-controls {
+  opacity: 0;
+  pointer-events: none;
+}
+.cp-splitter-step-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+  margin: 0;
+  border: 1px solid var(--line, #3C4043);
+  border-radius: 4px;
+  background: var(--surface, #1E1F20);
+  color: var(--ink, #E3E3E3);
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+.cp-splitter-step-btn:hover {
+  background: var(--primary);
+  color: var(--primary-ink, #062E6F);
+  border-color: var(--primary);
+}
+.cp-splitter-step-btn:focus-visible {
+  outline: 2px solid var(--gem-ring, var(--primary));
+  outline-offset: 1px;
+  background: var(--primary);
+  color: var(--primary-ink, #062E6F);
+  border-color: var(--primary);
 }
 .cp-pane-head {
   position: relative;
@@ -628,11 +704,20 @@ body.cp-fullwidth #panel-cross-probe {
   cursor: col-resize;
   position: relative;
   z-index: 5;
+  touch-action: none;
   transition: background 0.14s;
 }
 .cp-sb-resizer:hover,
-.cp-sb-resizer.dragging {
+.cp-sb-resizer.dragging,
+.cp-sb-resizer:focus-within {
   background: var(--primary);
+  z-index: 30;
+}
+.cp-sb-resizer:focus-visible {
+  background: var(--primary);
+  outline: 2px solid var(--gem-ring, var(--primary));
+  outline-offset: 1px;
+  z-index: 30;
 }
 .cp-sb-resizer[hidden] {
   display: none !important;
@@ -1315,6 +1400,9 @@ body.cp-fullwidth #panel-cross-probe {
   cursor: default;
   pointer-events: none;
 }
+.cp-split[data-split-dir="horizontal"] .cp-splitter > .cp-splitter-controls {
+  display: none !important;
+}
 .cp-split:not([data-view-mode="split"]) .cp-pane-right,
 .cp-split:not([data-view-mode="split"]) .cp-splitter {
   display: none !important;
@@ -1994,7 +2082,7 @@ CROSSPROBE_PANEL_HTML = r"""
                   </div>
                 </details>
               </aside>
-              <div class="cp-sb-resizer" id="cp-sch-sb-resizer" title="Drag to change the width of the Properties panel"></div>
+              <div class="cp-sb-resizer" id="cp-sch-sb-resizer" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize Schematic Properties panel" aria-controls="cp-sch-sidebar" aria-valuemin="256" aria-valuemax="600" aria-valuenow="256" aria-valuetext="256 pixels" title="Drag, click to cycle, or use Arrow keys to resize the Schematic Properties panel"></div>
 
               <!-- SCH Render Area -->
               <div class="cp-viewport" id="cp-sch-viewport">
@@ -2010,7 +2098,7 @@ CROSSPROBE_PANEL_HTML = r"""
           </div>
         </div>
 
-        <div class="cp-splitter" id="cp-splitter" title="Drag to change pane width"></div>
+        <div class="cp-splitter" id="cp-splitter" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize split workspace panes" aria-controls="cp-pane-left cp-pane-right" aria-valuemin="20" aria-valuemax="80" aria-valuenow="50" aria-valuetext="50 percent" title="Drag, click to cycle, or use Arrow keys to resize workspace panes"></div>
 
         <!-- SECONDARY SLOT (RIGHT in vertical split, BOTTOM in horizontal split) -->
         <div class="cp-pane cp-pane-right" id="cp-pane-right">
@@ -2074,7 +2162,7 @@ CROSSPROBE_PANEL_HTML = r"""
                 <div class="cp-tooltip" id="cp-pcb-tooltip"></div>
               </div>
 
-              <div class="cp-sb-resizer" id="cp-pcb-sb-resizer" title="Drag to change the width of the Appearance panel"></div>
+              <div class="cp-sb-resizer" id="cp-pcb-sb-resizer" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize PCB Appearance panel" aria-controls="cp-pcb-sidebar" aria-valuemin="256" aria-valuemax="600" aria-valuenow="256" aria-valuetext="256 pixels" title="Drag, click to cycle, or use Arrow keys to resize the PCB Appearance panel"></div>
               <!-- Right-hand KiCad Pcbnew Appearance Panel -->
               <aside class="cp-kc-sidebar pcb-right" id="cp-pcb-sidebar" aria-label="KiCad PCB Appearance">
                 <div class="cp-kc-head">
@@ -2278,7 +2366,7 @@ CROSSPROBE_PANEL_HTML = r"""
               <div class="cp-tooltip" id="cp-3d-tooltip"></div>
               <div class="cp-pcb-hint" id="cp-3d-empty" hidden></div>
             </div>
-            <div class="cp-sb-resizer" id="cp-3d-sb-resizer" title="Drag to resize 3D Model panel"></div>
+            <div class="cp-sb-resizer" id="cp-3d-sb-resizer" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize 3D Model Appearance panel" aria-controls="cp-3d-sidebar" aria-valuemin="256" aria-valuemax="600" aria-valuenow="256" aria-valuetext="256 pixels" title="Drag, click to cycle, or use Arrow keys to resize the 3D Model Appearance panel"></div>
             <aside class="cp-kc-sidebar pcb-right" id="cp-3d-sidebar" aria-label="3D Appearance &amp; Properties">
               <div class="cp-kc-head">
                 <span>Appearance</span>
@@ -2435,7 +2523,7 @@ CROSSPROBE_PANEL_HTML = r"""
                 <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span>
               </div>
             </div>
-            <div class="cp-sb-resizer" id="cp-ar-sb-resizer" title="Drag to resize Live AR panel"></div>
+            <div class="cp-sb-resizer" id="cp-ar-sb-resizer" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize Live AR Appearance panel" aria-controls="cp-ar-sidebar" aria-valuemin="256" aria-valuemax="600" aria-valuenow="256" aria-valuetext="256 pixels" title="Drag, click to cycle, or use Arrow keys to resize the Live AR Appearance panel"></div>
             <aside class="cp-kc-sidebar" id="cp-ar-sidebar" aria-label="Live AR Appearance">
               <div class="cp-kc-head">
                 <span>Appearance</span>
@@ -8877,46 +8965,284 @@ window.initAccessibleTablist = initAccessibleTablist;
     });
   });
 
-  function wireSidebarResizer(handle, sidebarEl) {
-    if (!handle || !sidebarEl) return;
-    let dragging = false;
-    handle.addEventListener('pointerdown', e => {
-      dragging = true;
-      handle.classList.add('dragging');
-      sidebarEl.classList.add('resizing');
-      handle.setPointerCapture(e.pointerId);
-      e.preventDefault();
-    });
-    handle.addEventListener('pointermove', e => {
-      if (!dragging) return;
-      const bodyRect = sidebarEl.parentElement.getBoundingClientRect();
-      const side = sidebarEl.closest('#cp-pane-right') ? 'right' : 'left';
-      const minW = window.innerWidth <= 760 ? 210 : 256;
-      const maxW = Math.max(minW, bodyRect.width - 140);
-      const rawW = side === 'left' ? (e.clientX - bodyRect.left) : (bodyRect.right - e.clientX);
-      const nextW = Math.max(minW, Math.min(maxW, Math.round(rawW)));
-      sidebarEl.style.width = `${nextW}px`;
-      sidebarEl.style.flex = `0 0 ${nextW}px`;
+  function initAccessibleSplitter(cfg) {
+    const handle = cfg?.handle;
+    if (!handle) return null;
+    const isDisabled = typeof cfg.isDisabled === 'function' ? cfg.isDisabled : () => false;
+    const getDirectionSign = typeof cfg.getDirectionSign === 'function' ? cfg.getDirectionSign : () => 1;
+    const formatValueText = typeof cfg.formatValueText === 'function' ? cfg.formatValueText : (v => String(Math.round(v)));
+    const step = cfg.step || 1;
+    const largeStep = cfg.largeStep || step * 2;
+    const tolerance = cfg.presetTolerance ?? 1;
+
+    handle.setAttribute('role', 'separator');
+    handle.setAttribute('aria-orientation', 'vertical');
+    if (cfg.ariaLabel) handle.setAttribute('aria-label', cfg.ariaLabel);
+    if (cfg.ariaControls) handle.setAttribute('aria-controls', cfg.ariaControls);
+
+    // Inline single-pointer step controls revealed on focus or hover (WCAG 2.2 SC 2.5.7)
+    let controlsEl = handle.querySelector('.cp-splitter-controls');
+    let decBtn = null;
+    let incBtn = null;
+    if (!controlsEl) {
+      controlsEl = document.createElement('div');
+      controlsEl.className = 'cp-splitter-controls';
+
+      decBtn = document.createElement('button');
+      decBtn.type = 'button';
+      decBtn.className = 'cp-splitter-step-btn';
+      decBtn.textContent = '−';
+      decBtn.setAttribute('aria-label', cfg.decreaseLabel || 'Decrease panel size');
+      decBtn.title = cfg.decreaseLabel || 'Decrease panel size';
+
+      incBtn = document.createElement('button');
+      incBtn.type = 'button';
+      incBtn.className = 'cp-splitter-step-btn';
+      incBtn.textContent = '+';
+      incBtn.setAttribute('aria-label', cfg.increaseLabel || 'Increase panel size');
+      incBtn.title = cfg.increaseLabel || 'Increase panel size';
+
+      controlsEl.appendChild(decBtn);
+      controlsEl.appendChild(incBtn);
+      handle.appendChild(controlsEl);
+    } else {
+      const btns = controlsEl.querySelectorAll('.cp-splitter-step-btn');
+      decBtn = btns[0] || null;
+      incBtn = btns[1] || null;
+    }
+
+    function syncAria(valOverride) {
+      const bounds = cfg.getBounds();
+      const rawVal = typeof valOverride === 'number' && Number.isFinite(valOverride)
+        ? valOverride
+        : cfg.getValue(bounds);
+      const clamped = Math.max(bounds.min, Math.min(bounds.max, rawVal));
+      const rounded = Math.round(clamped);
+      handle.setAttribute('aria-valuemin', String(Math.round(bounds.min)));
+      handle.setAttribute('aria-valuemax', String(Math.round(bounds.max)));
+      handle.setAttribute('aria-valuenow', String(rounded));
+      handle.setAttribute('aria-valuetext', formatValueText(rounded));
+      return clamped;
+    }
+
+    function syncDisabledState(disabledOverride) {
+      const disabled = typeof disabledOverride === 'boolean' ? disabledOverride : isDisabled();
+      if (disabled) {
+        if (document.activeElement && handle.contains(document.activeElement)) {
+          document.activeElement.blur();
+        }
+        handle.removeAttribute('tabindex');
+        handle.setAttribute('aria-disabled', 'true');
+        if (decBtn) { decBtn.disabled = true; decBtn.tabIndex = -1; }
+        if (incBtn) { incBtn.disabled = true; incBtn.tabIndex = -1; }
+      } else {
+        handle.setAttribute('tabindex', '0');
+        handle.removeAttribute('aria-disabled');
+        if (decBtn) { decBtn.disabled = false; decBtn.removeAttribute('tabindex'); }
+        if (incBtn) { incBtn.disabled = false; incBtn.removeAttribute('tabindex'); }
+      }
+    }
+
+    function applyResize(targetVal, fromDrag) {
+      if (isDisabled()) return;
+      const bounds = cfg.getBounds();
+      const clamped = Math.max(bounds.min, Math.min(bounds.max, targetVal));
+      const applied = cfg.setValue(clamped, { fromDrag: Boolean(fromDrag), bounds });
+      syncAria(typeof applied === 'number' ? applied : clamped);
       markPcbInteracting();
       resizeCanvases();
       scheduleRenderAll();
+    }
+
+    function cyclePresets() {
+      if (isDisabled()) return;
+      const bounds = cfg.getBounds();
+      const presets = (cfg.getPresets ? cfg.getPresets(bounds) : [bounds.min, bounds.defaultValue, bounds.max])
+        .map(v => Math.max(bounds.min, Math.min(bounds.max, Math.round(v))))
+        .filter((v, idx, arr) => idx === 0 || Math.abs(v - arr[idx - 1]) > tolerance);
+      if (!presets.length) return;
+      const cur = cfg.getValue(bounds);
+      let next = presets.find(p => p > cur + tolerance);
+      if (next === undefined) next = presets[0];
+      applyResize(next, false);
+    }
+
+    [decBtn, incBtn].forEach((btn, idx) => {
+      if (!btn) return;
+      const dir = idx === 0 ? -1 : 1;
+      btn.addEventListener('pointerdown', e => {
+        e.stopPropagation();
+      });
+      btn.addEventListener('click', e => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (isDisabled()) return;
+        const bounds = cfg.getBounds();
+        const delta = (e.shiftKey ? largeStep : step) * dir;
+        applyResize(cfg.getValue(bounds) + delta, false);
+      });
     });
-    const endDrag = e => {
+
+    let dragging = false;
+    let moved = false;
+    let startX = 0;
+    let startY = 0;
+    let handledPointerUp = false;
+
+    handle.addEventListener('pointerdown', e => {
+      if (isDisabled()) return;
+      if (e.button !== 0) return;
+      if (controlsEl && controlsEl.contains(e.target)) return;
+      dragging = true;
+      moved = false;
+      startX = e.clientX;
+      startY = e.clientY;
+      handle.classList.add('dragging');
+      if (cfg.onDragStart) cfg.onDragStart();
+      try { handle.setPointerCapture(e.pointerId); } catch (_) {}
+      e.preventDefault();
+    });
+
+    handle.addEventListener('pointermove', e => {
+      if (!dragging || isDisabled()) return;
+      if (!moved && Math.hypot(e.clientX - startX, e.clientY - startY) > 4) {
+        moved = true;
+      }
+      if (!moved) return;
+      const bounds = cfg.getBounds();
+      const rawVal = cfg.valueFromPointer(e, bounds);
+      applyResize(rawVal, true);
+    });
+
+    const finishPointer = (e, allowClickCycle) => {
       if (!dragging) return;
+      const wasMoved = moved;
       dragging = false;
+      moved = false;
       handle.classList.remove('dragging');
-      sidebarEl.classList.remove('resizing');
+      if (cfg.onDragEnd) cfg.onDragEnd();
       try { handle.releasePointerCapture(e.pointerId); } catch (_) {}
+      if (allowClickCycle && !wasMoved && !isDisabled()) {
+        handledPointerUp = true;
+        cyclePresets();
+        setTimeout(() => { handledPointerUp = false; }, 0);
+      }
     };
-    handle.addEventListener('pointerup', endDrag);
-    handle.addEventListener('pointercancel', endDrag);
+
+    handle.addEventListener('pointerup', e => finishPointer(e, true));
+    handle.addEventListener('pointercancel', e => finishPointer(e, false));
+
+    handle.addEventListener('click', e => {
+      if (e.target !== handle || isDisabled()) return;
+      if (handledPointerUp) {
+        handledPointerUp = false;
+        return;
+      }
+      cyclePresets();
+    });
+
+    handle.addEventListener('keydown', e => {
+      if (e.target !== handle || isDisabled()) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const bounds = cfg.getBounds();
+      const cur = cfg.getValue(bounds);
+      const delta = e.shiftKey ? largeStep : step;
+      const sign = getDirectionSign();
+      let next = null;
+      if (e.key === 'ArrowLeft') {
+        next = cur - delta * sign;
+      } else if (e.key === 'ArrowRight') {
+        next = cur + delta * sign;
+      } else if (e.key === 'Home') {
+        next = bounds.min;
+      } else if (e.key === 'End') {
+        next = bounds.max;
+      } else if (e.key === 'Enter') {
+        next = bounds.defaultValue;
+      }
+      if (next === null) return;
+      e.preventDefault();
+      e.stopPropagation();
+      applyResize(next, false);
+    });
+
+    syncDisabledState();
+    syncAria();
+
+    return {
+      syncAria,
+      syncDisabledState,
+      applyResize,
+    };
+  }
+
+  function wireSidebarResizer(handle, sidebarEl, panelName) {
+    if (!handle || !sidebarEl) return null;
+    const labelName = panelName || 'sidebar panel';
+    let isDraggingSidebar = false;
+    return initAccessibleSplitter({
+      handle,
+      ariaLabel: `Resize ${labelName}`,
+      ariaControls: sidebarEl.id,
+      decreaseLabel: `Narrow ${labelName}`,
+      increaseLabel: `Widen ${labelName}`,
+      step: 24,
+      largeStep: 64,
+      presetTolerance: 2,
+      getBounds: () => {
+        const bodyRect = sidebarEl.parentElement ? sidebarEl.parentElement.getBoundingClientRect() : { width: 0 };
+        const minW = window.innerWidth <= 760 ? 210 : 256;
+        const maxW = bodyRect.width > 0 ? Math.max(minW, Math.round(bodyRect.width - 140)) : Math.max(minW, 600);
+        return { min: minW, max: maxW, defaultValue: minW };
+      },
+      getValue: (bounds) => {
+        const inlineW = parseFloat(sidebarEl.style.width);
+        if (Number.isFinite(inlineW) && inlineW > 0) return inlineW;
+        const rectW = sidebarEl.getBoundingClientRect().width;
+        if (rectW > 0) return Math.round(rectW);
+        return bounds.defaultValue;
+      },
+      setValue: (nextW, { fromDrag }) => {
+        const rounded = Math.round(nextW);
+        if (!fromDrag) sidebarEl.classList.add('resizing');
+        sidebarEl.style.width = `${rounded}px`;
+        sidebarEl.style.flex = `0 0 ${rounded}px`;
+        if (!fromDrag) {
+          requestAnimationFrame(() => {
+            if (!isDraggingSidebar) sidebarEl.classList.remove('resizing');
+          });
+        }
+        return rounded;
+      },
+      valueFromPointer: (e) => {
+        const bodyRect = sidebarEl.parentElement.getBoundingClientRect();
+        const side = sidebarEl.closest('#cp-pane-right') ? 'right' : 'left';
+        return side === 'left' ? (e.clientX - bodyRect.left) : (bodyRect.right - e.clientX);
+      },
+      getDirectionSign: () => (sidebarEl.closest('#cp-pane-right') ? -1 : 1),
+      getPresets: (bounds) => {
+        const narrow = bounds.min;
+        const mid = Math.min(bounds.max, Math.max(bounds.min, Math.min(340, Math.round((bounds.min + bounds.max) / 2))));
+        const wide = Math.min(bounds.max, Math.max(bounds.min, Math.min(460, bounds.max)));
+        return [narrow, mid, wide];
+      },
+      formatValueText: (val) => `${val} pixels`,
+      onDragStart: () => {
+        isDraggingSidebar = true;
+        sidebarEl.classList.add('resizing');
+      },
+      onDragEnd: () => {
+        isDraggingSidebar = false;
+        sidebarEl.classList.remove('resizing');
+      },
+    });
   }
   const view3dSbResizer = document.getElementById('cp-3d-sb-resizer');
   const arSbResizer = document.getElementById('cp-ar-sb-resizer');
-  wireSidebarResizer(schSbResizer, schSidebar);
-  wireSidebarResizer(pcbSbResizer, pcbSidebar);
-  wireSidebarResizer(view3dSbResizer, document.getElementById('cp-3d-sidebar'));
-  wireSidebarResizer(arSbResizer, document.getElementById('cp-ar-sidebar'));
+  wireSidebarResizer(schSbResizer, schSidebar, 'Schematic Properties panel');
+  wireSidebarResizer(pcbSbResizer, pcbSidebar, 'PCB Appearance panel');
+  wireSidebarResizer(view3dSbResizer, document.getElementById('cp-3d-sidebar'), '3D Model Appearance panel');
+  wireSidebarResizer(arSbResizer, document.getElementById('cp-ar-sidebar'), 'Live AR Appearance panel');
   schPanelToggle.addEventListener('click', () => toggleSchSidebar());
   document.getElementById('cp-sch-sb-close').addEventListener('click', () => toggleSchSidebar(false));
   pcbPanelToggle.addEventListener('click', () => togglePcbSidebar());
@@ -16010,35 +16336,42 @@ window.initAccessibleTablist = initAccessibleTablist;
   });
   document.getElementById('cp-pcb-fit').addEventListener('click', () => { fitPcb(); renderPcb(); });
 
-  // Draggable splitter (supports both vertical and horizontal split orientation)
+  // Accessible split-pane divider (vertical split supports drag, keyboard, click-to-cycle, and step buttons)
   const splitter = document.getElementById('cp-splitter');
   const splitEl = document.getElementById('cp-split');
   const leftPane = document.getElementById('cp-pane-left');
-  let splitDrag = false;
-  splitter.addEventListener('pointerdown', e => {
-    if (splitEl.getAttribute('data-split-dir') === 'horizontal') return;
-    splitDrag = true;
-    splitter.classList.add('dragging');
-    splitter.setPointerCapture(e.pointerId);
-  });
-  splitter.addEventListener('pointermove', e => {
-    if (!splitDrag || splitEl.getAttribute('data-split-dir') === 'horizontal') return;
-    const rect = splitEl.getBoundingClientRect();
-    const isHoriz = splitEl.getAttribute('data-split-dir') === 'horizontal';
-    const rawPct = isHoriz
-      ? ((e.clientY - rect.top) / Math.max(rect.height, 1)) * 100
-      : ((e.clientX - rect.left) / Math.max(rect.width, 1)) * 100;
-    const pct = Math.max(20, Math.min(80, rawPct));
-    leftPane.style.flex = `0 0 ${pct.toFixed(1)}%`;
-    markPcbInteracting();
-    resizeCanvases();
-    scheduleRenderAll();
-  });
-  splitter.addEventListener('pointerup', e => {
-    if (!splitDrag) return;
-    splitDrag = false;
-    splitter.classList.remove('dragging');
-    try { splitter.releasePointerCapture(e.pointerId); } catch (_) {}
+  const mainSplitterCtrl = initAccessibleSplitter({
+    handle: splitter,
+    ariaLabel: 'Resize split workspace panes',
+    ariaControls: 'cp-pane-left cp-pane-right',
+    decreaseLabel: 'Decrease left pane width',
+    increaseLabel: 'Increase left pane width',
+    step: 5,
+    largeStep: 10,
+    presetTolerance: 1,
+    isDisabled: () => splitEl?.getAttribute('data-split-dir') === 'horizontal',
+    getBounds: () => ({ min: 20, max: 80, defaultValue: 50 }),
+    getValue: () => {
+      const m = (leftPane?.style?.flex || '').match(/(\d+(?:\.\d+)?)%/);
+      if (m) return parseFloat(m[1]);
+      const splitRect = splitEl?.getBoundingClientRect();
+      const leftRect = leftPane?.getBoundingClientRect();
+      if (splitRect && splitRect.width > 0 && leftRect && leftRect.width > 0) {
+        return (leftRect.width / splitRect.width) * 100;
+      }
+      return 50;
+    },
+    setValue: (pct, { fromDrag }) => {
+      const val = fromDrag ? Number(pct.toFixed(1)) : Math.round(pct);
+      if (leftPane) leftPane.style.flex = `0 0 ${fromDrag ? val.toFixed(1) : val}%`;
+      return val;
+    },
+    valueFromPointer: (e) => {
+      const rect = splitEl.getBoundingClientRect();
+      return ((e.clientX - rect.left) / Math.max(rect.width, 1)) * 100;
+    },
+    getPresets: () => [30, 50, 70],
+    formatValueText: (val) => `${val} percent`,
   });
 
   function syncTabState() {
@@ -16117,6 +16450,11 @@ window.initAccessibleTablist = initAccessibleTablist;
     },
     syncPanelIcons: () => {
       syncAllPanelToggleIcons();
+    },
+    syncMainSplitter: (dir, valueOverride) => {
+      if (!mainSplitterCtrl) return;
+      mainSplitterCtrl.syncDisabledState(dir === 'horizontal');
+      mainSplitterCtrl.syncAria(typeof valueOverride === 'number' ? valueOverride : undefined);
     },
     onArMountedChange: (mounted) => {
       onArMountedChange(mounted);
@@ -20552,6 +20890,7 @@ GEMINI_SHELL_JS = r"""
       if (cpLeftPane && currentViewMode === 'split') {
         cpLeftPane.style.flex = '0 0 50%';
       }
+      window.__CP_API__?.syncMainSplitter?.(dir, 50);
       if (forceResize) triggerResize();
     }
   }
@@ -20662,7 +21001,10 @@ GEMINI_SHELL_JS = r"""
     closePaneModePopups();
     if (cpSplitEl) {
       cpSplitEl.setAttribute('data-view-mode', m);
-      if (m === 'split' && cpLeftPane) cpLeftPane.style.flex = '0 0 50%';
+      if (m === 'split' && cpLeftPane) {
+        cpLeftPane.style.flex = '0 0 50%';
+        window.__CP_API__?.syncMainSplitter?.(cpSplitEl.getAttribute('data-split-dir') || lastSplitDir, 50);
+      }
     }
     mountViewsForState();
     [
