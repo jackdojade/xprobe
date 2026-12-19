@@ -3586,6 +3586,273 @@ function pointToSegDistSq(px, py, x1, y1, x2, y2) {
   return (px - nx) * (px - nx) + (py - ny) * (py - ny);
 }
 
+function buildPolyYSlabs(pts, minY, maxY, maxSlabs, slabCounts, slabOffsets, slabCursor) {
+  const vLen = pts.length;
+  let edgeCount = 0;
+  for (let i = 0, j = vLen - 1; i < vLen; j = i++) {
+    if (pts[i][1] !== pts[j][1]) edgeCount++;
+  }
+  if (edgeCount === 0) return null;
+
+  const eXi = new Float64Array(edgeCount);
+  const eYi = new Float64Array(edgeCount);
+  const eYj = new Float64Array(edgeCount);
+  const eInvSlope = new Float64Array(edgeCount);
+  let ei = 0;
+  for (let i = 0, j = vLen - 1; i < vLen; j = i++) {
+    const yi = pts[i][1];
+    const yj = pts[j][1];
+    if (yi === yj) continue;
+    const xi = pts[i][0];
+    const xj = pts[j][0];
+    eXi[ei] = xi;
+    eYi[ei] = yi;
+    eYj[ei] = yj;
+    eInvSlope[ei] = (xj - xi) / (yj - yi + 1e-12);
+    ei++;
+  }
+
+  const numSlabs = edgeCount <= 8 ? 1 : Math.min(maxSlabs, Math.max(1, edgeCount >> 1));
+  const slabInvH = numSlabs / (maxY - minY);
+  let slabEdgeIds;
+  if (numSlabs === 1) {
+    slabOffsets[0] = 0;
+    slabOffsets[1] = edgeCount;
+    slabEdgeIds = new Int32Array(edgeCount);
+    for (let e = 0; e < edgeCount; e++) slabEdgeIds[e] = e;
+  } else {
+    slabCounts.fill(0, 0, numSlabs);
+    for (let e = 0; e < edgeCount; e++) {
+      const yi = eYi[e];
+      const yj = eYj[e];
+      const eMinY = yi < yj ? yi : yj;
+      const eMaxY = yi > yj ? yi : yj;
+      let s0 = Math.floor((eMinY - minY) * slabInvH);
+      let s1 = Math.floor((eMaxY - minY) * slabInvH);
+      if (s0 < 0) s0 = 0; else if (s0 >= numSlabs) s0 = numSlabs - 1;
+      if (s1 < 0) s1 = 0; else if (s1 >= numSlabs) s1 = numSlabs - 1;
+      for (let s = s0; s <= s1; s++) slabCounts[s]++;
+    }
+    slabOffsets[0] = 0;
+    for (let s = 0; s < numSlabs; s++) {
+      slabOffsets[s + 1] = slabOffsets[s] + slabCounts[s];
+      slabCursor[s] = slabOffsets[s];
+    }
+    slabEdgeIds = new Int32Array(slabOffsets[numSlabs]);
+    for (let e = 0; e < edgeCount; e++) {
+      const yi = eYi[e];
+      const yj = eYj[e];
+      const eMinY = yi < yj ? yi : yj;
+      const eMaxY = yi > yj ? yi : yj;
+      let s0 = Math.floor((eMinY - minY) * slabInvH);
+      let s1 = Math.floor((eMaxY - minY) * slabInvH);
+      if (s0 < 0) s0 = 0; else if (s0 >= numSlabs) s0 = numSlabs - 1;
+      if (s1 < 0) s1 = 0; else if (s1 >= numSlabs) s1 = numSlabs - 1;
+      for (let s = s0; s <= s1; s++) slabEdgeIds[slabCursor[s]++] = e;
+    }
+  }
+  return { eXi, eYi, eYj, eInvSlope, slabEdgeIds, numSlabs, slabInvH };
+}
+
+function pointInPolyYSlabs(lx, ly, minY, slabInvH, numSlabs, slabOffsets, slabEdgeIds, eXi, eYi, eYj, eInvSlope) {
+  let si = numSlabs === 1 ? 0 : Math.floor((ly - minY) * slabInvH);
+  if (si < 0) si = 0; else if (si >= numSlabs) si = numSlabs - 1;
+  const sStart = slabOffsets[si];
+  const sEnd = slabOffsets[si + 1];
+  let inside = false;
+  for (let k = sStart; k < sEnd; k++) {
+    const e = slabEdgeIds[k];
+    const yi = eYi[e];
+    const yj = eYj[e];
+    if ((yi > ly) !== (yj > ly) && lx < eInvSlope[e] * (ly - yi) + eXi[e]) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+function assignLayerPolygonNets(lyr) {
+  if (!lyr.polys || !lyr.polys.length) return;
+  let hasUnlabeledPoly = false;
+  for (let i = 0; i < lyr.polys.length; i++) {
+    if (!(lyr.polys[i].n > 0)) { hasUnlabeledPoly = true; break; }
+  }
+  if (!hasUnlabeledPoly) return;
+
+  const ptX = [];
+  const ptY = [];
+  const ptNet = [];
+  let ptsMinX = Infinity, ptsMinY = Infinity, ptsMaxX = -Infinity, ptsMaxY = -Infinity;
+  for (let i = 0; i < lyr.pads.length; i++) {
+    const p = lyr.pads[i];
+    if (p[6] > 0) {
+      const x = p[0], y = p[1];
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      ptX.push(x); ptY.push(y); ptNet.push(p[6]);
+      if (x < ptsMinX) ptsMinX = x;
+      if (x > ptsMaxX) ptsMaxX = x;
+      if (y < ptsMinY) ptsMinY = y;
+      if (y > ptsMaxY) ptsMaxY = y;
+    }
+  }
+  for (let i = 0; i < lyr.lines.length; i++) {
+    const s = lyr.lines[i];
+    if (s[5] > 0) {
+      const x = (s[0] + s[2]) * 0.5, y = (s[1] + s[3]) * 0.5;
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      ptX.push(x); ptY.push(y); ptNet.push(s[5]);
+      if (x < ptsMinX) ptsMinX = x;
+      if (x > ptsMaxX) ptsMaxX = x;
+      if (y < ptsMinY) ptsMinY = y;
+      if (y > ptsMaxY) ptsMaxY = y;
+    }
+  }
+
+  const ptCount = ptX.length;
+  if (ptCount === 0) return;
+
+  const MAX_GRID_DIM = 128;
+  const spanX = ptsMaxX - ptsMinX;
+  const spanY = ptsMaxY - ptsMinY;
+  const targetCells = Math.max(1, ptCount / 8);
+  let cols = 1;
+  let rows = 1;
+  if (spanX > 0 && spanY > 0) {
+    const rawAspect = spanX / spanY;
+    const aspect = rawAspect > 8 ? 8 : (rawAspect < 0.125 ? 0.125 : rawAspect);
+    cols = Math.min(MAX_GRID_DIM, Math.max(1, Math.ceil(Math.sqrt(targetCells * aspect))));
+    rows = Math.min(MAX_GRID_DIM, Math.max(1, Math.ceil(Math.sqrt(targetCells / aspect))));
+  } else if (spanX > 0) {
+    cols = Math.min(MAX_GRID_DIM, Math.max(1, Math.ceil(Math.sqrt(targetCells))));
+  } else if (spanY > 0) {
+    rows = Math.min(MAX_GRID_DIM, Math.max(1, Math.ceil(Math.sqrt(targetCells))));
+  }
+
+  const invCellW = spanX > 0 ? cols / spanX : 0;
+  const invCellH = spanY > 0 ? rows / spanY : 0;
+  const numCells = cols * rows;
+  const cellCounts = new Int32Array(numCells);
+  const ptCell = new Int32Array(ptCount);
+
+  for (let k = 0; k < ptCount; k++) {
+    let cx = invCellW > 0 ? Math.floor((ptX[k] - ptsMinX) * invCellW) : 0;
+    if (cx < 0) cx = 0; else if (cx >= cols) cx = cols - 1;
+    let cy = invCellH > 0 ? Math.floor((ptY[k] - ptsMinY) * invCellH) : 0;
+    if (cy < 0) cy = 0; else if (cy >= rows) cy = rows - 1;
+    const cellIdx = cy * cols + cx;
+    ptCell[k] = cellIdx;
+    cellCounts[cellIdx]++;
+  }
+
+  const cellOffsets = new Int32Array(numCells + 1);
+  for (let c = 0; c < numCells; c++) {
+    cellOffsets[c + 1] = cellOffsets[c] + cellCounts[c];
+  }
+  const cellCursor = new Int32Array(cellOffsets.subarray(0, numCells));
+  const gridX = new Float64Array(ptCount);
+  const gridY = new Float64Array(ptCount);
+  const gridNet = new Int32Array(ptCount);
+  const gridOrigIdx = new Int32Array(ptCount);
+
+  for (let k = 0; k < ptCount; k++) {
+    const dst = cellCursor[ptCell[k]]++;
+    gridX[dst] = ptX[k];
+    gridY[dst] = ptY[k];
+    gridNet[dst] = ptNet[k];
+    gridOrigIdx[dst] = k;
+  }
+
+  const MAX_Y_SLABS = 64;
+  const slabCounts = new Int32Array(MAX_Y_SLABS);
+  const slabOffsets = new Int32Array(MAX_Y_SLABS + 1);
+  const slabCursor = new Int32Array(MAX_Y_SLABS);
+  const netVotes = new Map();
+
+  for (let pi = 0; pi < lyr.polys.length; pi++) {
+    const poly = lyr.polys[pi];
+    if (poly.n > 0) continue;
+    const outer = poly.c && poly.c.find((c) => c.i === 1 && c.pts && c.pts.length >= 3);
+    if (!outer) continue;
+    const pts = outer.pts;
+    const vLen = pts.length;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (let i = 0; i < vLen; i++) {
+      const px = pts[i][0], py = pts[i][1];
+      if (px < minX) minX = px;
+      if (px > maxX) maxX = px;
+      if (py < minY) minY = py;
+      if (py > maxY) maxY = py;
+    }
+    if (!(maxY > minY) || !(maxX > minX)) continue;
+    if (maxX < ptsMinX || minX > ptsMaxX || maxY < ptsMinY || minY > ptsMaxY) continue;
+
+    let gx0 = invCellW > 0 ? Math.floor((minX - ptsMinX) * invCellW) : 0;
+    let gx1 = invCellW > 0 ? Math.floor((maxX - ptsMinX) * invCellW) : 0;
+    if (gx0 < 0) gx0 = 0; else if (gx0 >= cols) gx0 = cols - 1;
+    if (gx1 < 0) gx1 = 0; else if (gx1 >= cols) gx1 = cols - 1;
+
+    let gy0 = invCellH > 0 ? Math.floor((minY - ptsMinY) * invCellH) : 0;
+    let gy1 = invCellH > 0 ? Math.floor((maxY - ptsMinY) * invCellH) : 0;
+    if (gy0 < 0) gy0 = 0; else if (gy0 >= rows) gy0 = rows - 1;
+    if (gy1 < 0) gy1 = 0; else if (gy1 >= rows) gy1 = rows - 1;
+
+    // Lazily build Y-slab edge index on first candidate point inside polygon bbox
+    let slabData = null;
+    let slabsBuilt = false;
+    netVotes.clear();
+
+    for (let cy = gy0; cy <= gy1; cy++) {
+      const rowOffset = cy * cols;
+      for (let cx = gx0; cx <= gx1; cx++) {
+        const cellIdx = rowOffset + cx;
+        const start = cellOffsets[cellIdx];
+        const end = cellOffsets[cellIdx + 1];
+        for (let idx = start; idx < end; idx++) {
+          const lx = gridX[idx];
+          const ly = gridY[idx];
+          if (lx < minX || lx > maxX || ly < minY || ly > maxY) continue;
+
+          if (!slabsBuilt) {
+            slabsBuilt = true;
+            slabData = buildPolyYSlabs(pts, minY, maxY, MAX_Y_SLABS, slabCounts, slabOffsets, slabCursor);
+          }
+          if (!slabData) continue;
+
+          if (pointInPolyYSlabs(
+            lx, ly, minY, slabData.slabInvH, slabData.numSlabs,
+            slabOffsets, slabData.slabEdgeIds,
+            slabData.eXi, slabData.eYi, slabData.eYj, slabData.eInvSlope
+          )) {
+            const nIdx = gridNet[idx];
+            const origIdx = gridOrigIdx[idx];
+            const rec = netVotes.get(nIdx);
+            if (rec === undefined) {
+              netVotes.set(nIdx, [1, origIdx]);
+            } else {
+              rec[0]++;
+              if (origIdx < rec[1]) rec[1] = origIdx;
+            }
+          }
+        }
+      }
+    }
+
+    let bestNet = 0;
+    let bestCount = 0;
+    let bestFirstIdx = Infinity;
+    for (const [nIdx, rec] of netVotes.entries()) {
+      const cnt = rec[0];
+      const firstIdx = rec[1];
+      if (cnt > bestCount || (cnt === bestCount && firstIdx < bestFirstIdx)) {
+        bestCount = cnt;
+        bestNet = nIdx;
+        bestFirstIdx = firstIdx;
+      }
+    }
+    if (bestNet > 0) poly.n = bestNet;
+  }
+}
+
 function propagateCopperLayerNets(copperLayers) {
   if (!copperLayers || !copperLayers.length) return;
   const CELL = 2.0; // 2 mm spatial hash cell
@@ -3741,41 +4008,7 @@ function propagateCopperLayerNets(copperLayers) {
     }
 
     // Assign unlabeled copper polygons (zones/pours) by checking labeled pads & trace endpoints inside them
-    if (lyr.polys.length) {
-      const labeledPts = [];
-      for (const p of lyr.pads) {
-        if (p[6] > 0) labeledPts.push([p[0], p[1], p[6]]);
-      }
-      for (const s of lyr.lines) {
-        if (s[5] > 0) labeledPts.push([(s[0] + s[2]) * 0.5, (s[1] + s[3]) * 0.5, s[5]]);
-      }
-      for (const poly of lyr.polys) {
-        if (poly.n > 0) continue;
-        const outer = poly.c.find((c) => c.i === 1 && c.pts && c.pts.length >= 3);
-        if (!outer) continue;
-        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-        for (const [px, py] of outer.pts) {
-          if (px < minX) minX = px;
-          if (px > maxX) maxX = px;
-          if (py < minY) minY = py;
-          if (py > maxY) maxY = py;
-        }
-        const netVotes = new Map();
-        for (let k = 0; k < labeledPts.length; k++) {
-          const [lx, ly, nIdx] = labeledPts[k];
-          if (lx < minX || lx > maxX || ly < minY || ly > maxY) continue;
-          if (pointInPoly2D(lx, ly, outer.pts)) {
-            netVotes.set(nIdx, (netVotes.get(nIdx) || 0) + 1);
-          }
-        }
-        let bestNet = 0;
-        let bestCount = 0;
-        for (const [nIdx, cnt] of netVotes.entries()) {
-          if (cnt > bestCount) { bestCount = cnt; bestNet = nIdx; }
-        }
-        if (bestNet > 0) poly.n = bestNet;
-      }
-    }
+    assignLayerPolygonNets(lyr);
   }
 }
 
