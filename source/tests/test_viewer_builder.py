@@ -7,6 +7,9 @@ import gzip
 import io
 import plistlib
 import re
+import shutil
+import struct
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -289,6 +292,274 @@ class OfflineLicenseBundlingTests(unittest.TestCase):
             'if (p.endsWith(".txt") || p.equals("license") || p.endsWith("/license")) return "text/plain";',
             builder_src,
         )
+
+    @staticmethod
+    def _split_third_party_sections(text: str) -> list[str]:
+        return re.split(r"(?m)^={40,}\n(?=\d+\. )", text)
+
+    @staticmethod
+    def _extract_license_entry(license_text: str, heading: str) -> str:
+        pattern = re.compile(rf"(?ms)^- {re.escape(heading)}\b.*?(?=\n\n(?:- |External Sources:)|\Z)")
+        match = pattern.search(license_text)
+        if match is None:
+            raise AssertionError(f"Could not find entry {heading!r} in LICENSE")
+        return match.group(0)
+
+    def test_font_licenses_are_ofl_across_notices_and_rendered_html(self) -> None:
+        third_party = (REPO_ROOT / "THIRD_PARTY_LICENSES.txt").read_text(encoding="utf-8")
+        license_text = (REPO_ROOT / "LICENSE").read_text(encoding="utf-8")
+
+        # THIRD_PARTY_LICENSES.txt checks
+        self.assertIn(
+            "Copyright 2020 The Space Grotesk Project Authors (https://github.com/floriankarsten/space-grotesk)",
+            third_party,
+        )
+        self.assertNotIn("Copyright 2018 The Space Grotesk Project Authors", third_party)
+
+        sections = self._split_third_party_sections(third_party)
+        roboto_section = next((s for s in sections if s.startswith("5. Roboto and Roboto Mono Fonts")), None)
+        self.assertIsNotNone(roboto_section, "Missing Section 5 for Roboto and Roboto Mono Fonts")
+        self.assertIn("SIL Open Font License, Version 1.1 (OFL-1.1)", roboto_section)
+        self.assertIn(
+            "Copyright 2011 The Roboto Project Authors (https://github.com/googlefonts/roboto-classic)",
+            roboto_section,
+        )
+        self.assertIn(
+            "Copyright 2015 The Roboto Mono Project Authors (https://github.com/googlefonts/robotomono)",
+            roboto_section,
+        )
+        self.assertIn("https://openfontlicense.org", roboto_section)
+        self.assertNotIn("Apache License, Version 2.0", roboto_section)
+        self.assertNotIn("Google LLC", roboto_section)
+
+        icons_section = next((s for s in sections if s.startswith("6. Google Material Icons")), None)
+        self.assertIsNotNone(icons_section, "Missing Section 6 for Google Material Icons")
+        self.assertIn("Copyright Google LLC.", icons_section)
+        self.assertIn("Apache License, Version 2.0", icons_section)
+
+        # LICENSE checks
+        roboto_license = self._extract_license_entry(license_text, "Roboto and Roboto Mono Fonts")
+        self.assertIn(
+            "Copyright 2011 The Roboto Project Authors (https://github.com/googlefonts/roboto-classic).",
+            roboto_license,
+        )
+        self.assertIn(
+            "Copyright 2015 The Roboto Mono Project Authors (https://github.com/googlefonts/robotomono).",
+            roboto_license,
+        )
+        self.assertIn("SIL Open Font License, Version 1.1 (OFL-1.1) (https://openfontlicense.org)", roboto_license)
+        self.assertIn(
+            'This Font Software is licensed under the SIL Open Font License, Version 1.1, and is provided "AS IS", without warranty of any kind.',
+            roboto_license,
+        )
+        self.assertNotIn("Apache License, Version 2.0", roboto_license)
+        self.assertNotIn("Google LLC", roboto_license)
+
+        space_grotesk_license = self._extract_license_entry(license_text, "Space Grotesk Font")
+        self.assertIn(
+            "Copyright 2020 The Space Grotesk Project Authors (https://github.com/floriankarsten/space-grotesk).",
+            space_grotesk_license,
+        )
+        self.assertIn("SIL Open Font License, Version 1.1 (OFL-1.1)", space_grotesk_license)
+
+        icons_license = self._extract_license_entry(license_text, "Google Material Icons and Material Symbols")
+        self.assertIn("Copyright Google LLC.", icons_license)
+        self.assertIn("Apache License, Version 2.0", icons_license)
+
+        # Rendered HTML Terms of Use Section 6 checks
+        for label, html in [
+            ("pwa=False", viewer_builder.render_standalone_viewer_html(None, pwa=False)),
+            ("pwa=True", viewer_builder.render_standalone_viewer_html(None, pwa=True)),
+        ]:
+            with self.subTest(mode=label):
+                self.assertIn(
+                    "SIL Open Font License, Version 1.1 (OFL-1.1) for Roboto, Roboto Mono, and Space Grotesk",
+                    html,
+                )
+                roboto_bullet = re.search(r"<strong>Roboto and Roboto Mono Fonts</strong>[^\n]+", html)
+                self.assertIsNotNone(roboto_bullet, f"{label}: missing Roboto bullet in Terms of Use")
+                self.assertIn("Copyright 2011 The Roboto Project Authors", roboto_bullet.group(0))
+                self.assertIn("Copyright 2015 The Roboto Mono Project Authors", roboto_bullet.group(0))
+                self.assertIn("SIL Open Font License, Version 1.1 (OFL-1.1)", roboto_bullet.group(0))
+                self.assertNotIn("Apache License, Version 2.0", roboto_bullet.group(0))
+                self.assertNotIn("Google LLC", roboto_bullet.group(0))
+
+                sg_bullet = re.search(r"<strong>Space Grotesk Font</strong>[^\n]+", html)
+                self.assertIsNotNone(sg_bullet, f"{label}: missing Space Grotesk bullet in Terms of Use")
+                self.assertIn("Copyright 2020 The Space Grotesk Project Authors", sg_bullet.group(0))
+                self.assertIn("SIL Open Font License, Version 1.1 (OFL-1.1)", sg_bullet.group(0))
+
+                icons_bullet = re.search(
+                    r"<strong>Google Material Icons and Material Symbols</strong>[^\n]+", html
+                )
+                self.assertIsNotNone(icons_bullet, f"{label}: missing Material Icons bullet in Terms of Use")
+                self.assertIn("Copyright Google LLC.", icons_bullet.group(0))
+                self.assertIn("Apache License, Version 2.0", icons_bullet.group(0))
+
+    @staticmethod
+    def _decompress_brotli(compressed: bytes) -> bytes:
+        for module_name in ("brotli", "brotlicffi"):
+            try:
+                mod = __import__(module_name)
+                return mod.decompress(compressed)
+            except ImportError:
+                continue
+        node_bin = shutil.which("node")
+        if node_bin is not None:
+            result = subprocess.run(
+                [
+                    node_bin,
+                    "-e",
+                    (
+                        "const zlib = require('zlib');"
+                        "const chunks = [];"
+                        "process.stdin.on('data', (c) => chunks.push(c));"
+                        "process.stdin.on('end', () => "
+                        "process.stdout.write(zlib.brotliDecompressSync(Buffer.concat(chunks))));"
+                    ),
+                ],
+                input=compressed,
+                capture_output=True,
+                check=True,
+            )
+            return result.stdout
+        raise unittest.SkipTest("No Brotli decoder available (install fontTools, brotli, or node)")
+
+    @classmethod
+    def _read_woff2_name_table(cls, font_path: Path) -> dict[int, set[str]]:
+        try:
+            from fontTools.ttLib import TTFont  # type: ignore[import-not-found]
+
+            records: dict[int, set[str]] = {}
+            with TTFont(str(font_path)) as font:
+                for rec in font["name"].names:
+                    records.setdefault(rec.nameID, set()).add(rec.toUnicode())
+            return records
+        except Exception:
+            pass
+
+        known_tags = (
+            b"cmap", b"head", b"hhea", b"hmtx", b"maxp", b"name", b"OS/2", b"post",
+            b"cvt ", b"fpgm", b"glyf", b"loca", b"prep", b"CFF ", b"VORG", b"EBDT",
+            b"EBLC", b"gasp", b"hdmx", b"kern", b"LTSH", b"PCLT", b"VDMX", b"vhea",
+            b"vmtx", b"BASE", b"GDEF", b"GPOS", b"GSUB", b"EBSC", b"JSTF", b"MATH",
+            b"CBDT", b"CBLC", b"COLR", b"CPAL", b"SVG ", b"sbix", b"acnt", b"avar",
+            b"bdat", b"bloc", b"bsln", b"cvar", b"fdsc", b"feat", b"fmtx", b"fvar",
+            b"gvar", b"hsty", b"just", b"lcar", b"mort", b"morx", b"opbd", b"prop",
+            b"trak", b"Zapf", b"Silf", b"Glat", b"Gloc", b"Feat", b"Sill",
+        )
+
+        def read_uint_base128(buf: bytes, offset: int) -> tuple[int, int]:
+            accum = 0
+            for idx in range(5):
+                byte = buf[offset]
+                offset += 1
+                if idx == 0 and byte == 0x80:
+                    raise ValueError(f"Invalid UIntBase128 leading zero in {font_path.name}")
+                accum = (accum << 7) | (byte & 0x7F)
+                if not (byte & 0x80):
+                    return accum, offset
+            raise ValueError(f"UIntBase128 exceeds 5 bytes in {font_path.name}")
+
+        data = font_path.read_bytes()
+        sig, _flavor, _length, num_tables, _reserved, _total_sfnt, total_comp = struct.unpack_from(
+            ">4s4sIHHII", data, 0
+        )
+        if sig != b"wOF2":
+            raise AssertionError(f"{font_path.name} is not a WOFF2 file (signature={sig!r})")
+
+        pos = 48
+        tables: list[tuple[bytes, int]] = []
+        for _ in range(num_tables):
+            flags = data[pos]
+            pos += 1
+            tag_idx = flags & 0x3F
+            xform_ver = (flags >> 6) & 0x03
+            if tag_idx == 63:
+                tag = data[pos : pos + 4]
+                pos += 4
+            else:
+                tag = known_tags[tag_idx]
+            orig_len, pos = read_uint_base128(data, pos)
+            transformed = (xform_ver != 3) if tag in (b"glyf", b"loca") else (xform_ver != 0)
+            if transformed:
+                stream_len, pos = read_uint_base128(data, pos)
+            else:
+                stream_len = orig_len
+            tables.append((tag, stream_len))
+
+        decompressed = cls._decompress_brotli(data[pos : pos + total_comp])
+        offset = 0
+        name_bytes: bytes | None = None
+        for tag, stream_len in tables:
+            if tag == b"name":
+                name_bytes = decompressed[offset : offset + stream_len]
+                break
+            offset += stream_len
+        if name_bytes is None:
+            raise AssertionError(f"Missing OpenType 'name' table in {font_path.name}")
+
+        _fmt, count, string_offset = struct.unpack_from(">HHH", name_bytes, 0)
+        records: dict[int, set[str]] = {}
+        for i in range(count):
+            platform_id, _encoding_id, _lang_id, name_id, rec_len, rec_off = struct.unpack_from(
+                ">6H", name_bytes, 6 + i * 12
+            )
+            raw = name_bytes[string_offset + rec_off : string_offset + rec_off + rec_len]
+            text = raw.decode("utf-16-be" if platform_id in (0, 3) else "mac_roman", errors="replace")
+            records.setdefault(name_id, set()).add(text)
+        return records
+
+    def test_vendored_woff2_name_table_metadata_matches_third_party_licenses(self) -> None:
+        fonts_dir = viewer_builder.VENDOR_DIR / "fonts"
+        woff2_files = sorted(fonts_dir.glob("*.woff2"))
+        self.assertEqual(
+            {f"./fonts/{p.name}" for p in woff2_files},
+            EXPECTED_FONTS,
+            "Vendored font set changed; update license notices and EXPECTED_FONTS",
+        )
+
+        third_party = (REPO_ROOT / "THIRD_PARTY_LICENSES.txt").read_text(encoding="utf-8")
+        sections = self._split_third_party_sections(third_party)
+        ofl_canonical_urls = {
+            "https://openfontlicense.org": "https://openfontlicense.org",
+            "https://scripts.sil.org/OFL": "https://openfontlicense.org",
+        }
+
+        for font_path in woff2_files:
+            with self.subTest(font=font_path.name):
+                names = self._read_woff2_name_table(font_path)
+                copyrights = {s.strip() for s in names.get(0, set()) if s.strip()}
+                license_urls = {s.strip() for s in names.get(14, set()) if s.strip()}
+                self.assertTrue(copyrights, f"{font_path.name}: missing OpenType nameID 0 (copyright)")
+                self.assertTrue(license_urls, f"{font_path.name}: missing OpenType nameID 14 (license URL)")
+
+                rel_marker = f"source/vendor/fonts/{font_path.name}"
+                matching_sections = [s for s in sections if rel_marker in s]
+                self.assertEqual(
+                    len(matching_sections),
+                    1,
+                    f"{font_path.name}: expected exactly one section referencing {rel_marker}",
+                )
+                section = matching_sections[0]
+
+                for copyright_str in sorted(copyrights):
+                    self.assertIn(
+                        copyright_str,
+                        section,
+                        f"{font_path.name}: embedded copyright {copyright_str!r} missing from THIRD_PARTY_LICENSES.txt",
+                    )
+
+                for license_url in sorted(license_urls):
+                    expected_url = ofl_canonical_urls.get(license_url, license_url)
+                    self.assertIn(
+                        expected_url,
+                        section,
+                        f"{font_path.name}: embedded license URL {license_url!r} does not match THIRD_PARTY_LICENSES.txt",
+                    )
+                    if license_url in ofl_canonical_urls:
+                        self.assertIn("SIL Open Font License, Version 1.1", section)
+                        self.assertNotIn("Apache License, Version 2.0", section)
 
 
 class PwaSplitCacheTests(unittest.TestCase):
