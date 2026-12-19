@@ -273,7 +273,7 @@ class ErasureAndDesktopProfileResetTests(unittest.TestCase):
                 'launchArgs = "--app=" & Chr(34) & indexUrl & Chr(34) & " --user-data-dir=" & Chr(34) & profileDir & Chr(34) & " --no-first-run --no-default-browser-check"',
                 helper_text,
             )
-            self.assertIn("MsgBox \"Could not fully reset the xprobe profile folder", helper_text)
+            self.assertIn("MsgBox \"Cannot reset the xprobe profile folder", helper_text)
             self.assertIn("WScript.Quit 1", helper_text)
 
     def _stage_macos_installer_app(self, root: Path) -> Path:

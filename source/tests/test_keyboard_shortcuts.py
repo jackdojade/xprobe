@@ -52,7 +52,7 @@ class KeyboardShortcutsModeTests(unittest.TestCase):
         self.assertIn("isMacPlatform ? '⌘' : 'Ctrl'", html_inline)
         self.assertIn("data-tip-suppressed", html_inline)
         self.assertIn("syncHints", html_inline)
-        self.assertIn('data-hk-text="Inactive layers{hk:H}:"', html_inline)
+        self.assertIn('data-hk-text="Not-active layers{hk:H}:"', html_inline)
         self.assertIn('data-hk-text="Flip board view{hk:V}"', html_inline)
         self.assertIn('data-hk-text="X-Ray view{hk:X}"', html_inline)
         self.assertIn('data-hk-text="Clear alignment{hk:R}"', html_inline)

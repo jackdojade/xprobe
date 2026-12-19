@@ -13,7 +13,7 @@
     { id: 'DICT_4X4_250', label: '4x4 (250 markers)', bits: 4, maxIds: 250 },
     { id: 'DICT_4X4_1000', label: '4x4 (1000 markers)', bits: 4, maxIds: 1000 },
     { id: 'DICT_5X5_50', label: '5x5 (50 markers)', bits: 5, maxIds: 50 },
-    { id: 'DICT_5X5_100', label: '5x5 (100 markers) — Recommended', bits: 5, maxIds: 100 },
+    { id: 'DICT_5X5_100', label: '5x5 (100 markers) (Recommended)', bits: 5, maxIds: 100 },
     { id: 'DICT_5X5_250', label: '5x5 (250 markers)', bits: 5, maxIds: 250 },
     { id: 'DICT_5X5_1000', label: '5x5 (1000 markers)', bits: 5, maxIds: 1000 },
     { id: 'DICT_6X6_50', label: '6x6 (50 markers)', bits: 6, maxIds: 50 },

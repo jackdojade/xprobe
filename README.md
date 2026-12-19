@@ -1,11 +1,11 @@
 <!--
-Engineered by Viktar Hryhoryeu (with Google Gemini) | v1.12.15
+Engineered by Viktar Hryhoryeu (with Google Gemini) | v1.13.0
 © 2026 Viktar Hryhoryeu · Licensed under Apache-2.0 · contact@jackdojade.top
 -->
 
 # xprobe
 
-**xprobe** is an offline Schematic, PCB, 3D model, and Live AR cross-probing application for hardware engineers. You can load **Siemens VisECAD** files (`*_SCH.ccz`, `*_PCB.ccz`), standard CAD outputs (Schematic `.pdf`, ODB++, IPC-2581, GenCAD, Gerber/Excellon, BOM `.xlsx`, and netlists), and optional 3D models (`.glb`, `.gltf`, `.step`, `.stpz`, `.u3d`, 3D `.pdf`, `.wrl`, `.ply`, `.stl`, `.brep`, `.xao`, `.emn/.emp`). All parsing, rendering, camera tracking, and cross-probing operate locally on your device. No remote server, cloud upload, or terminal window is necessary.
+**xprobe** is an offline Schematic, PCB, 3D model, and Live AR cross-probing app for hardware engineers. You can open **Siemens VisECAD** files (`*_SCH.ccz`, `*_PCB.ccz`), standard CAD outputs (Schematic `.pdf`, ODB++, IPC-2581, GenCAD, Gerber/Excellon, BOM `.xlsx`, and netlists), and optional 3D models (`.glb`, `.gltf`, `.step`, `.stpz`, `.u3d`, 3D `.pdf`, `.wrl`, `.ply`, `.stl`, `.brep`, `.xao`, `.emn/.emp`). The app does all parsing, rendering, camera tracking, and cross-probing locally on your device. No remote server, cloud upload, or terminal window is necessary.
 
 ## Repository Structure
 
@@ -28,52 +28,57 @@ xprobe/
 
 ## Option 1: Offline Install (Single-File Installers)
 
-For air-gapped environments or direct file distribution without a web server, download the installer for your operating system from **GitHub Releases** (or build locally into `release/1.12.15/` with `python3 source/build_all.py`). Each installer is self-contained. No internet connection, sibling file, or background server is necessary.
+For air-gapped environments or file supply without a web server, download the installer for your operating system from **GitHub Releases** (or build locally into `release/1.13.0/` with `python3 source/build_all.py`). Each installer is self-contained. No internet connection, other file, or background server is necessary.
 
-| Platform | Release File (`v1.12.15`) | Install Procedure |
+| Platform | Release File (`v1.13.0`) | Install Procedure |
 | :--- | :--- | :--- |
 | **macOS** | `Install_xprobe.dmg` | Open the `.dmg` disk image and double-click `Install xprobe.app`. The installer puts a native `WKWebView` app in `~/Applications/xprobe.app` with a Dock icon and a Desktop shortcut. |
 | **Windows** | `Install_xprobe.vbs` | Double-click the `.vbs` file. The installer extracts the files to `%LOCALAPPDATA%\xprobe\` and creates Desktop and Start Menu shortcuts with no console window. |
 | **Linux** | `Install_xprobe.sh` | Run `chmod +x Install_xprobe.sh && ./Install_xprobe.sh`. The installer puts the files in `~/.local/share/xprobe/` and creates Desktop and Application Menu entries. |
 | **Android** | `Install_xprobe.apk` | Copy the file to your phone or tablet and tap it to install. Enable **Install unknown apps** if the operating system asks. The installer adds a native offline WebView app with camera permission and a multi-file picker. |
 | **iPhone / iPad** | `Install_xprobe.mobileconfig` | Open the file on iOS (through AirDrop, Files, or Mail), tap **Allow**, then open **Settings → Profile Downloaded → Install**. This adds a full-screen offline **xprobe** icon to the Home Screen. |
-| **Web Server (PWA)** | `xprobe_Web_v1.12.15.zip` | Extract the archive onto an HTTPS static host (Nginx, Apache, Netlify, Cloudflare Pages, or Vercel). Refer to [DEPLOY.md](DEPLOY.md) for instructions. |
+| **Web Server (PWA)** | `xprobe_Web_v1.13.0.zip` | Unpack the archive onto an HTTPS static host (Nginx, Apache, Netlify, Cloudflare Pages, or Vercel). Refer to [DEPLOY.md](DEPLOY.md) for instructions. |
 
 ---
 
 ## Option 2: Install from a Self-Hosted Web App (HTTPS)
 
-You can host the static PWA on Cloudflare Pages, Netlify, Vercel, or an internal HTTPS server. Refer to [DEPLOY.md](DEPLOY.md) for deployment procedures and use `xprobe_Web_v1.12.15.zip` from **GitHub Releases** (or the local `viewer/` folder).
+You can host the static PWA on Cloudflare Pages, Netlify, Vercel, or an internal HTTPS server. Refer to [DEPLOY.md](DEPLOY.md) for deployment procedures and use `xprobe_Web_v1.13.0.zip` from **GitHub Releases** (or the local `viewer/` folder).
 
 1. Open the deployed HTTPS URL on your device.
-2. Install the app for offline use:
+2. Install xprobe for offline use:
    - **Desktop (Chrome or Edge):** Click **Install app** (or the install icon in the address bar).
    - **Desktop (Safari on macOS):** Click **File → Add to Dock**.
    - **Android (Chrome or Edge):** Tap **Install app** (or **Menu → Install app**).
    - **iPhone or iPad (Safari):** Tap **Share → Add to Home Screen**.
 
-The Service Worker caches all runtime files (`pdf.js`, `opencv.js`, `ar_engine.js`, `processor.js`, fonts, and icons) on the first load. After that, the app operates fully offline.
+The Service Worker caches all runtime files (`pdf.js`, `opencv.js`, `ar_engine.js`, `processor.js`, fonts, and icons) on the first load. After that, xprobe operates fully offline.
 
 ---
 
 ## Security and Privacy Architecture
 
-- **Local memory processing:** xprobe parses all selected design files (schematics, PCB outputs, BOM spreadsheets, netlists, and 3D models) in local device memory (RAM). The app does not upload files to a remote server. Live AR camera frames stay in local memory and are not recorded or transmitted. Use **Settings → Clear Local Data** at any time to erase session data and browser cache.
-- **Strict CSP and HTTP headers:** The `viewer/_headers` file enforces `script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval'`, `connect-src 'self' data: blob:`, `frame-ancestors 'none'`, `form-action 'none'`, `Permissions-Policy: camera=(self)`, HSTS, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, and `Referrer-Policy: no-referrer`.
-- **Parser and PDF.js safeguards:** Embedded PDF.js operates with `isEvalSupported: false` and `enableScripting: false`. The TAR, ZIP, GZIP, EDIF, and BOM parsers enforce decompression size, recursion depth, and range limits.
+- **Local memory processing:** xprobe parses all selected design files (schematics, PCB outputs, BOM spreadsheets, netlists, and 3D models) in local device memory (RAM). xprobe does not upload files to a remote server. Live AR camera frames stay in local memory. xprobe does not record or transmit camera frames. Use **Settings → Clear Local Data** to erase session data and browser cache.
+- **Strict CSP and HTTP headers:** The `viewer/_headers` file sets these security headers:
+  - `script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval'`
+  - `connect-src 'self' data: blob:`
+  - `frame-ancestors 'none'` and `form-action 'none'`
+  - `Permissions-Policy: camera=(self)`
+  - HSTS, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, and `Referrer-Policy: no-referrer`
+- **Parser and PDF.js safeguards:** Embedded PDF.js operates with `isEvalSupported: false` and `enableScripting: false`. The TAR, ZIP, GZIP, EDIF, and BOM parsers apply decompression limits, recursion-depth limits, and range limits.
 
 ---
 
 ## Rebuild from Source
 
-Python 3.9 or newer (standard library only) is necessary to rebuild the app. macOS `.dmg` packaging uses `hdiutil` on macOS. Optional Android APK generation uses a local Android SDK (`aapt2`, `d8`, `zipalign`, `apksigner`) and JDK (`javac`, `keytool`).
+Python 3.9 or newer (standard library only) is necessary to rebuild xprobe. macOS `.dmg` packaging uses `hdiutil` on macOS. Optional Android APK generation uses a local Android SDK (`aapt2`, `d8`, `zipalign`, `apksigner`) and JDK (`javac`, `keytool`).
 
 ```bash
-# Rebuild viewer/ PWA and all installers into local release/1.12.15/
+# Rebuild viewer/ PWA and all installers into local release/1.13.0/
 python3 source/build_all.py
 
 # Build a specified version into local release/<version>/
-python3 source/build_all.py --version 1.12.15
+python3 source/build_all.py --version 1.13.0
 
 # Rebuild only the local viewer/ PWA
 python3 source/build_all.py --pwa-only
@@ -84,7 +89,7 @@ python3 source/build_all.py --skip-apk
 
 ### Android Signing Keystore (Local Only)
 
-By default, `source/viewer_builder.py` looks for `source/vendor/android-release.jks` (excluded from Git). You can set a different keystore path, alias, and password with environment variables or a local `.env` file:
+By default, `source/viewer_builder.py` looks for `source/vendor/android-release.jks` (not included in Git). You can set a different keystore path, alias, and password with environment variables or a local `.env` file:
 
 ```bash
 ANDROID_KEYSTORE_PATH=/path/to/release.jks
@@ -102,6 +107,6 @@ python3 source/launch_viewer.py --open
 
 ## License and Third-Party Components
 
-Copyright 2026 Viktar Hryhoryeu. Licensed under the **Apache License, Version 2.0**. Refer to [LICENSE](LICENSE) for full license terms and third-party notices (Mozilla PDF.js, OpenCV.js, Roboto, Roboto Mono, Space Grotesk, Google Material Icons and Material Symbols, and buycoffee.to brand assets).
+Copyright 2026 Viktar Hryhoryeu. Licensed with the **Apache License, Version 2.0**. Refer to [LICENSE](LICENSE) for full license terms and third-party notices (Mozilla PDF.js, OpenCV.js, Roboto, Roboto Mono, Space Grotesk, Google Material Icons and Material Symbols, and buycoffee.to brand assets).
 
 External sources (no code or files included): `arucogrid.com` (Sebastian Bitsch, all rights reserved), `ARDW` (`ubicomplab/ar-debug-workbench`, GPL-3.0), and `KiCad` (`kicad.org`, GPL-3.0-or-later).
