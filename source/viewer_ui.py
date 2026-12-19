@@ -736,6 +736,10 @@ body.cp-fullwidth #panel-cross-probe {
   background: var(--primary);
   color: var(--primary-ink);
 }
+.cp-kc-tab:focus-visible {
+  outline: 2px solid var(--gem-ring, var(--primary));
+  outline-offset: 2px;
+}
 .cp-kc-scroll {
   flex: 1 1 auto;
   min-height: 0;
@@ -2077,15 +2081,15 @@ CROSSPROBE_PANEL_HTML = r"""
                   <span>Appearance</span>
                   <button type="button" class="cp-kc-close" id="cp-pcb-sb-close" title="Hide panel">×</button>
                 </div>
-                <div class="cp-kc-tabs" id="cp-pcb-app-tabs" role="tablist">
-                  <button type="button" class="cp-kc-tab active" data-app-tab="layers">Layers</button>
-                  <button type="button" class="cp-kc-tab" data-app-tab="objects">Objects</button>
-                  <button type="button" class="cp-kc-tab" data-app-tab="nets">Nets</button>
-                  <button type="button" class="cp-kc-tab" data-app-tab="props" title="Component and net properties">Props</button>
+                <div class="cp-kc-tabs" id="cp-pcb-app-tabs" role="tablist" aria-label="PCB appearance tabs">
+                  <button type="button" class="cp-kc-tab active" id="cp-pcb-tab-btn-layers" role="tab" aria-selected="true" aria-controls="cp-app-layers" tabindex="0" data-app-tab="layers">Layers</button>
+                  <button type="button" class="cp-kc-tab" id="cp-pcb-tab-btn-objects" role="tab" aria-selected="false" aria-controls="cp-app-objects" tabindex="-1" data-app-tab="objects">Objects</button>
+                  <button type="button" class="cp-kc-tab" id="cp-pcb-tab-btn-nets" role="tab" aria-selected="false" aria-controls="cp-app-nets" tabindex="-1" data-app-tab="nets">Nets</button>
+                  <button type="button" class="cp-kc-tab" id="cp-pcb-tab-btn-props" role="tab" aria-selected="false" aria-controls="cp-app-props" tabindex="-1" data-app-tab="props" title="Component and net properties">Props</button>
                 </div>
 
                 <!-- Appearance -> Layers -->
-                <div class="cp-kc-tabpane active" id="cp-app-layers">
+                <div class="cp-kc-tabpane active" id="cp-app-layers" role="tabpanel" aria-labelledby="cp-pcb-tab-btn-layers">
                   <div class="cp-kc-scroll" id="cp-kc-layers-list"></div>
 
                   <details class="cp-kc-sec" open>
@@ -2133,12 +2137,12 @@ CROSSPROBE_PANEL_HTML = r"""
                 </div>
 
                 <!-- Appearance -> Objects -->
-                <div class="cp-kc-tabpane" id="cp-app-objects">
+                <div class="cp-kc-tabpane" id="cp-app-objects" role="tabpanel" aria-labelledby="cp-pcb-tab-btn-objects">
                   <div class="cp-kc-scroll" id="cp-kc-objects-list"></div>
                 </div>
 
                 <!-- Appearance -> Nets -->
-                <div class="cp-kc-tabpane" id="cp-app-nets">
+                <div class="cp-kc-tabpane" id="cp-app-nets" role="tabpanel" aria-labelledby="cp-pcb-tab-btn-nets">
                   <div style="padding:4px 8px;">
                     <input type="search" id="cp-net-filter" class="cp-kc-sel-dark" style="margin-bottom:0;" placeholder="Filter nets..." />
                   </div>
@@ -2165,7 +2169,7 @@ CROSSPROBE_PANEL_HTML = r"""
                 </div>
 
                 <!-- Appearance -> Properties (for PCB-only / PCB Layout view) -->
-                <div class="cp-kc-tabpane" id="cp-app-props">
+                <div class="cp-kc-tabpane" id="cp-app-props" role="tabpanel" aria-labelledby="cp-pcb-tab-btn-props">
                   <div class="cp-sch-subhead" id="cp-pcb-props-type">Board Info</div>
                   <div class="cp-sch-props-wrap cp-kc-scroll" id="cp-pcb-props"></div>
                 </div>
@@ -2280,15 +2284,15 @@ CROSSPROBE_PANEL_HTML = r"""
                 <span>Appearance</span>
                 <button type="button" class="cp-kc-close" id="cp-3d-sb-close" title="Hide panel">×</button>
               </div>
-              <div class="cp-kc-tabs" id="cp-3d-app-tabs" role="tablist">
-                <button type="button" class="cp-kc-tab active" data-3d-tab="layers">Layers</button>
-                <button type="button" class="cp-kc-tab" data-3d-tab="parts">Parts</button>
-                <button type="button" class="cp-kc-tab" data-3d-tab="nets">Nets</button>
-                <button type="button" class="cp-kc-tab" data-3d-tab="props" title="3D &amp; Selection Properties">Props</button>
+              <div class="cp-kc-tabs" id="cp-3d-app-tabs" role="tablist" aria-label="3D appearance tabs">
+                <button type="button" class="cp-kc-tab active" id="cp-3d-tab-btn-layers" role="tab" aria-selected="true" aria-controls="cp-3d-tab-layers" tabindex="0" data-3d-tab="layers">Layers</button>
+                <button type="button" class="cp-kc-tab" id="cp-3d-tab-btn-parts" role="tab" aria-selected="false" aria-controls="cp-3d-tab-parts" tabindex="-1" data-3d-tab="parts">Parts</button>
+                <button type="button" class="cp-kc-tab" id="cp-3d-tab-btn-nets" role="tab" aria-selected="false" aria-controls="cp-3d-tab-nets" tabindex="-1" data-3d-tab="nets">Nets</button>
+                <button type="button" class="cp-kc-tab" id="cp-3d-tab-btn-props" role="tab" aria-selected="false" aria-controls="cp-3d-tab-props" tabindex="-1" data-3d-tab="props" title="3D &amp; Selection Properties">Props</button>
               </div>
 
               <!-- 3D Appearance -> Layers -->
-              <div class="cp-kc-tabpane active" id="cp-3d-tab-layers">
+              <div class="cp-kc-tabpane active" id="cp-3d-tab-layers" role="tabpanel" aria-labelledby="cp-3d-tab-btn-layers">
                 <div class="cp-kc-scroll" id="cp-3d-layers-list"></div>
                 <details class="cp-kc-sec" id="cp-3d-layers-opts" open>
                   <summary>Layer Display Options</summary>
@@ -2307,7 +2311,7 @@ CROSSPROBE_PANEL_HTML = r"""
               </div>
 
               <!-- 3D Appearance -> Parts -->
-              <div class="cp-kc-tabpane" id="cp-3d-tab-parts">
+              <div class="cp-kc-tabpane" id="cp-3d-tab-parts" role="tabpanel" aria-labelledby="cp-3d-tab-btn-parts">
                 <div style="padding:4px 8px;">
                   <input type="search" id="cp-3d-comp-filter" class="cp-kc-sel-dark" style="margin-bottom:0;" placeholder="Filter components..." />
                 </div>
@@ -2315,7 +2319,7 @@ CROSSPROBE_PANEL_HTML = r"""
               </div>
 
               <!-- 3D Appearance -> Nets -->
-              <div class="cp-kc-tabpane" id="cp-3d-tab-nets">
+              <div class="cp-kc-tabpane" id="cp-3d-tab-nets" role="tabpanel" aria-labelledby="cp-3d-tab-btn-nets">
                 <div style="padding:4px 8px;">
                   <input type="search" id="cp-3d-net-filter" class="cp-kc-sel-dark" style="margin-bottom:0;" placeholder="Filter nets..." />
                 </div>
@@ -2323,7 +2327,7 @@ CROSSPROBE_PANEL_HTML = r"""
               </div>
 
               <!-- 3D Appearance -> Props (3D Properties when nothing selected) -->
-              <div class="cp-kc-tabpane" id="cp-3d-tab-props">
+              <div class="cp-kc-tabpane" id="cp-3d-tab-props" role="tabpanel" aria-labelledby="cp-3d-tab-btn-props">
                 <div class="cp-sch-subhead" id="cp-3d-props-type">3D Model</div>
                 <div class="cp-sch-props-wrap cp-kc-scroll" id="cp-3d-props"></div>
               </div>
@@ -2437,15 +2441,15 @@ CROSSPROBE_PANEL_HTML = r"""
                 <span>Appearance</span>
                 <button type="button" class="cp-kc-close" id="cp-ar-sb-close" title="Hide panel">×</button>
               </div>
-              <div class="cp-kc-tabs" id="cp-ar-app-tabs" role="tablist">
-                <button type="button" class="cp-kc-tab active" data-ar-tab="ar">Live AR</button>
-                <button type="button" class="cp-kc-tab" data-ar-tab="parts">Parts</button>
-                <button type="button" class="cp-kc-tab" data-ar-tab="nets">Nets</button>
-                <button type="button" class="cp-kc-tab" data-ar-tab="props" title="Component &amp; Net Properties">Props</button>
+              <div class="cp-kc-tabs" id="cp-ar-app-tabs" role="tablist" aria-label="Live AR appearance tabs">
+                <button type="button" class="cp-kc-tab active" id="cp-ar-tab-btn-ar" role="tab" aria-selected="true" aria-controls="cp-ar-tab-ar" tabindex="0" data-ar-tab="ar">Live AR</button>
+                <button type="button" class="cp-kc-tab" id="cp-ar-tab-btn-parts" role="tab" aria-selected="false" aria-controls="cp-ar-tab-parts" tabindex="-1" data-ar-tab="parts">Parts</button>
+                <button type="button" class="cp-kc-tab" id="cp-ar-tab-btn-nets" role="tab" aria-selected="false" aria-controls="cp-ar-tab-nets" tabindex="-1" data-ar-tab="nets">Nets</button>
+                <button type="button" class="cp-kc-tab" id="cp-ar-tab-btn-props" role="tab" aria-selected="false" aria-controls="cp-ar-tab-props" tabindex="-1" data-ar-tab="props" title="Component &amp; Net Properties">Props</button>
               </div>
 
               <!-- Live AR -> Live AR -->
-              <div class="cp-kc-tabpane active" id="cp-ar-tab-ar">
+              <div class="cp-kc-tabpane active" id="cp-ar-tab-ar" role="tabpanel" aria-labelledby="cp-ar-tab-btn-ar">
                 <div class="cp-kc-scroll ar-sb-scroll">
                   <details class="cp-kc-sec ar-sb-section" open>
                     <summary>Overlay Display</summary>
@@ -2547,7 +2551,7 @@ CROSSPROBE_PANEL_HTML = r"""
               </div>
 
               <!-- Live AR -> Parts -->
-              <div class="cp-kc-tabpane" id="cp-ar-tab-parts">
+              <div class="cp-kc-tabpane" id="cp-ar-tab-parts" role="tabpanel" aria-labelledby="cp-ar-tab-btn-parts">
                 <div style="padding:4px 8px;">
                   <input type="search" id="cp-ar-comp-filter" class="cp-kc-sel-dark" style="margin-bottom:0;" placeholder="Filter components..." />
                 </div>
@@ -2555,7 +2559,7 @@ CROSSPROBE_PANEL_HTML = r"""
               </div>
 
               <!-- Live AR -> Nets -->
-              <div class="cp-kc-tabpane" id="cp-ar-tab-nets">
+              <div class="cp-kc-tabpane" id="cp-ar-tab-nets" role="tabpanel" aria-labelledby="cp-ar-tab-btn-nets">
                 <div style="padding:4px 8px;">
                   <input type="search" id="cp-ar-net-filter" class="cp-kc-sel-dark" style="margin-bottom:0;" placeholder="Filter nets..." />
                 </div>
@@ -2563,7 +2567,7 @@ CROSSPROBE_PANEL_HTML = r"""
               </div>
 
               <!-- Live AR -> Properties -->
-              <div class="cp-kc-tabpane" id="cp-ar-tab-props">
+              <div class="cp-kc-tabpane" id="cp-ar-tab-props" role="tabpanel" aria-labelledby="cp-ar-tab-btn-props">
                 <div class="cp-sch-subhead" id="cp-ar-props-type">Board Info</div>
                 <div class="cp-sch-props-wrap cp-kc-scroll" id="cp-ar-props"></div>
               </div>
@@ -2883,6 +2887,95 @@ CROSSPROBE_JS = r"""
     getFocusableElements,
   };
 })();
+
+function initAccessibleTablist(tablistEl, options) {
+  const opts = options || {};
+  if (!tablistEl) {
+    return { activate: () => false, activateByIndex: () => false, getTabs: () => [] };
+  }
+  const getTabs = () => Array.from(tablistEl.querySelectorAll('[role="tab"]'));
+  const getKey = typeof opts.getKey === 'function'
+    ? opts.getKey
+    : (tab) => tab.getAttribute('aria-controls') || tab.id || '';
+  const getPanel = typeof opts.getPanel === 'function'
+    ? opts.getPanel
+    : (tab) => {
+        const ctrlId = tab.getAttribute('aria-controls');
+        return ctrlId ? document.getElementById(ctrlId) : null;
+      };
+  const onActivate = typeof opts.onActivate === 'function' ? opts.onActivate : null;
+
+  function activateTabEl(targetTab, moveFocus) {
+    const tabs = getTabs();
+    if (!tabs.length || !targetTab || !tabs.includes(targetTab)) return false;
+    const targetIdx = tabs.indexOf(targetTab);
+    tabs.forEach((tab) => {
+      const isActive = tab === targetTab;
+      tab.classList.toggle('active', isActive);
+      tab.setAttribute('aria-selected', String(isActive));
+      tab.setAttribute('tabindex', isActive ? '0' : '-1');
+      const panelEl = getPanel(tab);
+      if (panelEl) panelEl.classList.toggle('active', isActive);
+    });
+    if (moveFocus && typeof targetTab.focus === 'function') {
+      targetTab.focus();
+    }
+    if (onActivate) {
+      onActivate(getKey(targetTab), targetIdx, targetTab);
+    }
+    return true;
+  }
+
+  function activate(key, moveFocus) {
+    const tabs = getTabs();
+    const targetStr = String(key);
+    const targetTab = tabs.find((tab) => String(getKey(tab)) === targetStr);
+    return activateTabEl(targetTab, Boolean(moveFocus));
+  }
+
+  function activateByIndex(idx, moveFocus) {
+    const tabs = getTabs();
+    if (!tabs.length) return false;
+    const count = tabs.length;
+    const normIdx = ((idx % count) + count) % count;
+    return activateTabEl(tabs[normIdx], Boolean(moveFocus));
+  }
+
+  tablistEl.addEventListener('click', (e) => {
+    const tab = e.target && e.target.closest ? e.target.closest('[role="tab"]') : null;
+    if (!tab || !tablistEl.contains(tab)) return;
+    activateTabEl(tab, false);
+  });
+
+  tablistEl.addEventListener('keydown', (e) => {
+    const tab = e.target && e.target.closest ? e.target.closest('[role="tab"]') : null;
+    if (!tab || !tablistEl.contains(tab)) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const tabs = getTabs().filter((t) => !t.disabled && !t.hidden);
+    const currentIdx = tabs.indexOf(tab);
+    if (currentIdx < 0) return;
+
+    let nextIdx = -1;
+    if (e.key === 'ArrowRight') {
+      nextIdx = (currentIdx + 1) % tabs.length;
+    } else if (e.key === 'ArrowLeft') {
+      nextIdx = (currentIdx - 1 + tabs.length) % tabs.length;
+    } else if (e.key === 'Home') {
+      nextIdx = 0;
+    } else if (e.key === 'End') {
+      nextIdx = tabs.length - 1;
+    } else {
+      return;
+    }
+
+    e.preventDefault();
+    e.stopPropagation();
+    activateTabEl(tabs[nextIdx], true);
+  });
+
+  return { activate, activateByIndex, getTabs };
+}
+window.initAccessibleTablist = initAccessibleTablist;
 
 (function initCrossProbe() {
   const panel = document.getElementById('panel-cross-probe');
@@ -4177,16 +4270,24 @@ CROSSPROBE_JS = r"""
     return { hasSch, hasPcb, has3d, has3dModel };
   }
 
+  const pcbAppTablist = initAccessibleTablist(document.getElementById('cp-pcb-app-tabs'), {
+    getKey: (b) => b.dataset.appTab,
+  });
+
   function setPcbAppTab(target) {
-    document.querySelectorAll('#cp-pcb-app-tabs .cp-kc-tab').forEach(b => b.classList.toggle('active', b.dataset.appTab === target));
-    document.querySelectorAll('#cp-pcb-sidebar .cp-kc-tabpane').forEach(p => p.classList.toggle('active', p.id === 'cp-app-' + target));
+    pcbAppTablist.activate(target, false);
   }
 
+  const arAppTablist = initAccessibleTablist(document.getElementById('cp-ar-app-tabs'), {
+    getKey: (b) => b.dataset.arTab,
+    onActivate: (target) => {
+      if (target === 'parts') renderArComponentList();
+      if (target === 'nets') buildKcNetsPanel();
+    },
+  });
+
   function setArAppTab(target) {
-    document.querySelectorAll('#cp-ar-app-tabs .cp-kc-tab').forEach(b => b.classList.toggle('active', b.dataset.arTab === target));
-    document.querySelectorAll('#cp-ar-sidebar .cp-kc-tabpane').forEach(p => p.classList.toggle('active', p.id === 'cp-ar-tab-' + target));
-    if (target === 'parts') renderArComponentList();
-    if (target === 'nets') buildKcNetsPanel();
+    arAppTablist.activate(target, false);
   }
 
   function setupFromData() {
@@ -8643,13 +8744,6 @@ CROSSPROBE_JS = r"""
   );
 
   // ── UI CONTROLS & EVENTS ────────────────────────────────────────────
-  document.getElementById('cp-pcb-app-tabs').querySelectorAll('[data-app-tab]').forEach(btn => {
-    btn.addEventListener('click', () => setPcbAppTab(btn.dataset.appTab));
-  });
-  document.getElementById('cp-ar-app-tabs')?.querySelectorAll('[data-ar-tab]').forEach(btn => {
-    btn.addEventListener('click', () => setArAppTab(btn.dataset.arTab));
-  });
-
   function setDimMode(mode) {
     state.dimMode = mode;
     document.querySelectorAll('#cp-dim-radios input[name="cp-dim"]').forEach(r => { r.checked = (r.value === mode); });
@@ -9166,13 +9260,12 @@ CROSSPROBE_JS = r"""
   const view3dNetFilter = document.getElementById('cp-3d-net-filter');
   const view3dNetsList = document.getElementById('cp-3d-nets-list');
 
-  function set3dAppTab(target) {
-    document.querySelectorAll('#cp-3d-app-tabs .cp-kc-tab').forEach(b => b.classList.toggle('active', b.dataset['3dTab'] === target));
-    document.querySelectorAll('#cp-3d-sidebar .cp-kc-tabpane').forEach(p => p.classList.toggle('active', p.id === 'cp-3d-tab-' + target));
-  }
-  document.querySelectorAll('#cp-3d-app-tabs .cp-kc-tab').forEach(btn => {
-    btn.addEventListener('click', () => set3dAppTab(btn.dataset['3dTab']));
+  const view3dAppTablist = initAccessibleTablist(document.getElementById('cp-3d-app-tabs'), {
+    getKey: (b) => b.dataset['3dTab'],
   });
+  function set3dAppTab(target) {
+    view3dAppTablist.activate(target, false);
+  }
   if (view3dResetColorsBtn) {
     view3dResetColorsBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -18274,6 +18367,10 @@ __PWA_HEAD_TAGS__
       background: var(--primary);
       color: var(--primary-ink);
     }
+    .howto-tabs .gem-seg-btn:focus-visible {
+      outline: 2px solid var(--gem-ring, var(--primary));
+      outline-offset: 2px;
+    }
     @media (max-width: 440px) {
       .gem-controls-row {
         flex-direction: column;
@@ -19722,14 +19819,14 @@ __CROSSPROBE_PANEL_HTML__
     </div>
     <div class="howto-body">
       <div class="gem-seg howto-tabs" role="tablist" aria-label="How to use sections">
-        <button type="button" class="gem-seg-btn active" role="tab" aria-selected="true" data-howto-tab="0">Modes</button>
-        <button type="button" class="gem-seg-btn" role="tab" aria-selected="false" data-howto-tab="1">File combinations</button>
-        <button type="button" class="gem-seg-btn" role="tab" aria-selected="false" data-howto-tab="2">Hotkeys</button>
+        <button type="button" class="gem-seg-btn active" id="howto-tab-0" role="tab" aria-selected="true" aria-controls="howto-panel-0" tabindex="0" data-howto-tab="0">Modes</button>
+        <button type="button" class="gem-seg-btn" id="howto-tab-1" role="tab" aria-selected="false" aria-controls="howto-panel-1" tabindex="-1" data-howto-tab="1">File combinations</button>
+        <button type="button" class="gem-seg-btn" id="howto-tab-2" role="tab" aria-selected="false" aria-controls="howto-panel-2" tabindex="-1" data-howto-tab="2">Hotkeys</button>
       </div>
 
       <div class="howto-panels">
         <!-- Tab 0: Modes -->
-        <div class="howto-panel active" data-howto-panel="0" role="tabpanel">
+        <div class="howto-panel active" id="howto-panel-0" data-howto-panel="0" role="tabpanel" aria-labelledby="howto-tab-0">
           <p class="howto-intro"><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> operates fully offline in local device memory. Select a mode from the sidebar or top bar to inspect your design.</p>
           <div class="howto-mode-list" id="howto-mode-track" role="region" aria-label="Modes gallery" tabindex="0">
             <div class="howto-mode-card">
@@ -19796,7 +19893,7 @@ __CROSSPROBE_PANEL_HTML__
         </div>
 
         <!-- Tab 1: File combinations -->
-        <div class="howto-panel" data-howto-panel="1" role="tabpanel">
+        <div class="howto-panel" id="howto-panel-1" data-howto-panel="1" role="tabpanel" aria-labelledby="howto-tab-1">
           <p class="howto-intro">Open <strong>Add files</strong> (<code>A</code>) and add files together or one after the other. <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> automatically detects the file set.</p>
           <table class="howto-table">
             <colgroup>
@@ -19879,7 +19976,7 @@ __CROSSPROBE_PANEL_HTML__
         </div>
 
         <!-- Tab 2: Hotkeys -->
-        <div class="howto-panel" data-howto-panel="2" role="tabpanel">
+        <div class="howto-panel" id="howto-panel-2" data-howto-panel="2" role="tabpanel" aria-labelledby="howto-tab-2">
           <p class="howto-intro">Single-key shortcuts for overlapping keys (<code>H</code>, <code>F</code>, <code>T</code>, <code>Home</code>, <code>+</code>/<code>-</code>, <code>PageUp</code>/<code>PageDown</code>) act on the hovered or active pane.</p>
           <table class="howto-table">
             <colgroup>
@@ -21243,13 +21340,33 @@ GEMINI_SHELL_JS = r"""
     });
   }
 
+  const howtoTablistEl = howtoModal ? howtoModal.querySelector('.howto-tabs') : null;
+  const howtoTablist = typeof window.initAccessibleTablist === 'function'
+    ? window.initAccessibleTablist(howtoTablistEl, {
+        getKey: (tab) => tab.dataset.howtoTab,
+        onActivate: (_key, normIdx) => {
+          howtoStep = normIdx;
+          const body = howtoModal?.querySelector('.howto-body');
+          if (body) body.scrollTop = 0;
+          if (howtoStep === 0 && howtoModeTrack) {
+            howtoModeTrack.scrollLeft = 0;
+          }
+        },
+      })
+    : null;
+
   function goToHowtoStep(idx) {
+    if (howtoTablist) {
+      howtoTablist.activateByIndex(idx, false);
+      return;
+    }
     const count = howtoTabs.length || 3;
     howtoStep = ((idx % count) + count) % count;
     howtoTabs.forEach((tab, i) => {
       const isAct = i === howtoStep;
       tab.classList.toggle('active', isAct);
       tab.setAttribute('aria-selected', String(isAct));
+      tab.setAttribute('tabindex', isAct ? '0' : '-1');
     });
     howtoPanels.forEach((p, i) => p.classList.toggle('active', i === howtoStep));
     const body = howtoModal?.querySelector('.howto-body');
@@ -21258,8 +21375,6 @@ GEMINI_SHELL_JS = r"""
       howtoModeTrack.scrollLeft = 0;
     }
   }
-
-  howtoTabs.forEach((tab, i) => tab.addEventListener('click', () => goToHowtoStep(i)));
 
   function openHowto(opts = {}) {
     if (!howtoModal) return;
@@ -21291,7 +21406,7 @@ GEMINI_SHELL_JS = r"""
   }
   window.addEventListener('keydown', e => {
     const howtoIsTop = modalManager ? modalManager.isTopmost(howtoModal) : Boolean(howtoModal && howtoModal.classList.contains('open'));
-    if (howtoIsTop) {
+    if (howtoIsTop && !(e.target && e.target.closest && e.target.closest('.howto-tabs'))) {
       if (e.key === 'ArrowRight') {
         e.preventDefault();
         goToHowtoStep(howtoStep + 1);
