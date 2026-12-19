@@ -10,6 +10,18 @@ from __future__ import annotations
 
 CROSSPROBE_CSS = r"""
 /* ── SCHEMATIC <-> PCB CROSS-PROBE VIEWER ────────────────────────────── */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
 .cp-workspace,
 .cp-workspace * {
   box-sizing: border-box;
@@ -3224,6 +3236,90 @@ function initAccessibleTablist(tablistEl, options) {
 }
 window.initAccessibleTablist = initAccessibleTablist;
 
+(function initXprobeLiveAnnouncer() {
+  if (typeof window.announceStatus === 'function') return;
+
+  const channelState = {
+    polite: { id: 'xprobe-live-polite', commitTimer: null },
+    assertive: { id: 'xprobe-live-assertive', commitTimer: null },
+  };
+  const keyState = new Map();
+
+  function commitAnnouncement(politeness, text) {
+    const ch = channelState[politeness] || channelState.polite;
+    const el = document.getElementById(ch.id);
+    if (!el) return false;
+    if (ch.commitTimer) {
+      clearTimeout(ch.commitTimer);
+      ch.commitTimer = null;
+    }
+    if (el.textContent === text) {
+      el.textContent = '';
+      ch.commitTimer = setTimeout(() => {
+        ch.commitTimer = null;
+        const target = document.getElementById(ch.id);
+        if (target) target.textContent = text;
+      }, 30);
+    } else {
+      el.textContent = text;
+    }
+    return true;
+  }
+
+  function announceStatus(message, options) {
+    const opts = options || {};
+    const text = String(message ?? '').replace(/\s+/g, ' ').trim();
+    if (!text) return false;
+
+    const politeness = opts.politeness === 'assertive' ? 'assertive' : 'polite';
+    const dedupeKey = opts.dedupeKey ? `${politeness}:${opts.dedupeKey}` : '';
+    const minIntervalMs = Number(opts.minIntervalMs) > 0 ? Number(opts.minIntervalMs) : 0;
+    const debounce = Boolean(opts.debounce);
+    const skipIfSame = Boolean(opts.skipIfSame);
+
+    if (!dedupeKey) {
+      return commitAnnouncement(politeness, text);
+    }
+
+    let entry = keyState.get(dedupeKey);
+    if (!entry) {
+      entry = { lastAt: 0, lastText: '', timer: null };
+      keyState.set(dedupeKey, entry);
+    }
+
+    if (skipIfSame && entry.lastText === text) {
+      return false;
+    }
+
+    const now = Date.now();
+    if (entry.timer) {
+      clearTimeout(entry.timer);
+      entry.timer = null;
+    }
+
+    if (minIntervalMs > 0) {
+      const elapsed = now - entry.lastAt;
+      if (debounce || elapsed < minIntervalMs) {
+        const delay = debounce ? minIntervalMs : Math.max(16, minIntervalMs - elapsed);
+        entry.timer = setTimeout(() => {
+          entry.timer = null;
+          if (skipIfSame && entry.lastText === text) return;
+          entry.lastAt = Date.now();
+          entry.lastText = text;
+          commitAnnouncement(politeness, text);
+        }, delay);
+        return true;
+      }
+    }
+
+    entry.lastAt = now;
+    entry.lastText = text;
+    return commitAnnouncement(politeness, text);
+  }
+
+  window.announceStatus = announceStatus;
+})();
+
 (function initCrossProbe() {
   const panel = document.getElementById('panel-cross-probe');
   if (!panel) return;
@@ -5307,10 +5403,13 @@ window.initAccessibleTablist = initAccessibleTablist;
     });
   }
 
+  let lastPcbHintMsg = '';
+
   function updatePcbHint() {
     if (!CP_DATA || !state.selection.length) {
       pcbHint.hidden = true;
       pcbHint.innerHTML = '';
+      lastPcbHintMsg = '';
       return;
     }
     const latest = state.selection[state.selection.length - 1];
@@ -5338,32 +5437,45 @@ window.initAccessibleTablist = initAccessibleTablist;
         });
         pcbHint.appendChild(btn);
         pcbHint.hidden = false;
+        const hintMsg = `${c.refdes} is on ${c.side.toUpperCase()} side (hidden on ${state.activeLayer}). Use Show ${targetLyr} to display it.`;
+        if (hintMsg !== lastPcbHintMsg) {
+          lastPcbHintMsg = hintMsg;
+          announceStatus(hintMsg, { politeness: 'polite', dedupeKey: 'cp-pcb-hint' });
+        }
         return;
       }
       pcbHint.hidden = true;
       pcbHint.innerHTML = '';
+      lastPcbHintMsg = '';
       return;
     }
 
     if (state.dimMode !== 'hide') {
       pcbHint.hidden = true;
       pcbHint.innerHTML = '';
+      lastPcbHintMsg = '';
       return;
     }
     const net = latest.id;
     const nidx = netNameToIdx[net];
-    if (nidx === undefined) { pcbHint.hidden = true; return; }
+    if (nidx === undefined) { pcbHint.hidden = true; lastPcbHintMsg = ''; return; }
     const hasOnActive = (lyr) => layerHasNet(lyr, nidx);
     const activeObj = layerByName[state.activeLayer];
     if (hasOnActive(activeObj)) {
       pcbHint.hidden = true;
       pcbHint.innerHTML = '';
+      lastPcbHintMsg = '';
       return;
     }
     const matchingLayers = (CP_DATA.pcb.layers || []).filter(hasOnActive);
     if (!matchingLayers.length) {
       pcbHint.innerHTML = `<span>Net <strong>${escHtml(net)}</strong> has no geometry in PCB fabrication layers.</span>`;
       pcbHint.hidden = false;
+      const hintMsg = `Net ${net} has no geometry in PCB fabrication layers.`;
+      if (hintMsg !== lastPcbHintMsg) {
+        lastPcbHintMsg = hintMsg;
+        announceStatus(hintMsg, { politeness: 'polite', dedupeKey: 'cp-pcb-hint' });
+      }
       return;
     }
     pcbHint.innerHTML = `<span>Hide mode: <strong>${escHtml(net)}</strong> not on <code>${escHtml(state.activeLayer)}</code> — jump to:</span>`;
@@ -5387,6 +5499,12 @@ window.initAccessibleTablist = initAccessibleTablist;
       pcbHint.appendChild(btn);
     });
     pcbHint.hidden = false;
+    const layerNames = matchingLayers.map(l => String(l.name ?? '')).filter(Boolean).join(', ');
+    const hintMsg = `Hide mode: ${net} not on ${state.activeLayer}. Available layers: ${layerNames}.`;
+    if (hintMsg !== lastPcbHintMsg) {
+      lastPcbHintMsg = hintMsg;
+      announceStatus(hintMsg, { politeness: 'polite', dedupeKey: 'cp-pcb-hint' });
+    }
   }
 
   function updateFooters() {
@@ -11266,6 +11384,9 @@ window.initAccessibleTablist = initAccessibleTablist;
       if (view3dEmpty) {
         view3dEmpty.hidden = false;
         view3dEmpty.innerHTML = 'No PCB or 3D model loaded · Open <strong>Add new files</strong> to load PCB fabrication files or a 3D model (<code>.glb</code>, <code>.step</code>, <code>.stpz</code>, <code>.u3d</code>, <code>3D .pdf</code>, <code>.wrl</code>, <code>.ply</code>, <code>.stl</code>, <code>.brep</code>, <code>.xao</code>, <code>.emn</code>)';
+        if (is3dViewMounted()) {
+          announceStatus(view3dEmpty.textContent, { politeness: 'polite', dedupeKey: 'cp-3d-empty', skipIfSame: true });
+        }
       }
       render3dPcbLayersPanel();
       render3dProperties();
@@ -11294,6 +11415,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       if (view3dEmpty) {
         view3dEmpty.hidden = false;
         view3dEmpty.textContent = 'WebGL is unavailable in this browser context.';
+        announceStatus(view3dEmpty.textContent, { politeness: 'polite', dedupeKey: 'cp-3d-empty', skipIfSame: true });
       }
       return;
     }
@@ -11404,6 +11526,9 @@ window.initAccessibleTablist = initAccessibleTablist;
       v3d.pendingInit = false;
       upload3dModel(CP_DATA?.model3d || null);
       return;
+    }
+    if (is3dViewMounted() && view3dEmpty && !view3dEmpty.hidden && view3dEmpty.textContent) {
+      announceStatus(view3dEmpty.textContent, { politeness: 'polite', dedupeKey: 'cp-3d-empty', skipIfSame: true });
     }
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const nw = Math.round(rect.width * dpr);
@@ -13979,6 +14104,9 @@ window.initAccessibleTablist = initAccessibleTablist;
     engineLoaded: false,
     enginePromise: null,
     cv: null,
+    lastDiscreteStatus: '',
+    lastCharucoState: '',
+    lastGenHadWarn: false,
   };
 
   function arTtlSet(key, value, ttlMs) {
@@ -14178,7 +14306,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       if (!calib) localStorage.removeItem(key);
       else arTtlSet(key, calib, AR_CALIB_TTL_MS);
     } catch (_) {}
-    arUpdateCalibLabels();
+    arUpdateCalibLabels({ announce: true });
   }
 
   function arDescribeCalibFallback(cal) {
@@ -14204,7 +14332,7 @@ window.initAccessibleTablist = initAccessibleTablist;
     return arDescribeCalibFallback(cal);
   }
 
-  function arUpdateCalibLabels() {
+  function arUpdateCalibLabels(opts = {}) {
     const cal = arGetCalib(arState.selectedDeviceId);
     const sum = arGetCalibSummary(cal);
     const txt = sum ? `${sum.grade} · ${sum.rms} px (${sum.sampleCount}f)` : 'Uncalibrated';
@@ -14230,6 +14358,24 @@ window.initAccessibleTablist = initAccessibleTablist;
           `<div>${escHtml(sum.short)}</div>` +
           `<div class="ar-calib-tech">${escHtml(sum.technical)}</div>` +
           `<div class="ar-calib-scale">&le;0.5 px Excellent &middot; &le;1.0 px Good &middot; &le;2.0 px Fair &middot; &gt;2.0 px Recalibrate</div>`;
+      }
+    }
+    if (opts.announce) {
+      const msg = sum
+        ? `Calibration quality ${sum.grade}: ${sum.rms} px across ${sum.sampleCount} frames. ${sum.short}`
+        : 'Camera calibration cleared. Status: Uncalibrated.';
+      announceStatus(msg, { politeness: 'polite', dedupeKey: 'ar-calib-quality' });
+    }
+  }
+
+  function arSetDiscreteStatus(statusKey, badgeText, announceText, politeness = 'polite') {
+    if (arStatusBadge && badgeText !== undefined) {
+      arStatusBadge.textContent = badgeText;
+    }
+    if (arState.lastDiscreteStatus !== statusKey) {
+      arState.lastDiscreteStatus = statusKey;
+      if (announceText) {
+        announceStatus(announceText, { politeness, dedupeKey: 'ar-status' });
       }
     }
   }
@@ -14993,7 +15139,7 @@ window.initAccessibleTablist = initAccessibleTablist;
     try {
       permStatus.onchange = () => {
         if (permStatus.state === 'granted' && arPermCard && !arPermCard.hidden) {
-          if (arStatusBadge) arStatusBadge.textContent = 'Ready';
+          arSetDiscreteStatus('ready', 'Ready', 'Live AR: Camera permission granted. Ready.', 'polite');
           if (arFooterStatus) arFooterStatus.textContent = 'Status: Camera permission granted — tap Try Again to start Live AR';
           arShowPermCard({
             title: 'Camera Permission Granted',
@@ -15045,6 +15191,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       if (arState.stream || arState.running) stopLiveAr();
       if (hidden && arFooterStatus) {
         arFooterStatus.textContent = AR_PAUSED_HIDDEN_STATUS;
+        announceStatus(AR_PAUSED_HIDDEN_STATUS, { politeness: 'polite', dedupeKey: 'ar-footer-paused' });
       }
       return true;
     }
@@ -15052,9 +15199,11 @@ window.initAccessibleTablist = initAccessibleTablist;
   }
 
   function stopLiveAr() {
+    const wasActive = arState.running || Boolean(arState.stream) || arState.lastDiscreteStatus === 'requesting' || arState.lastDiscreteStatus === 'loading-cv';
     arState.running = false;
     arState.torchOn = false;
     arState.alignWizard = null;
+    arState.lastCharucoState = '';
     arResetTracker();
     arHideTooltip();
     arSyncAlignModeButtons();
@@ -15084,6 +15233,11 @@ window.initAccessibleTablist = initAccessibleTablist;
     if (arSetupPreviewHint) {
       arSetupPreviewHint.textContent = 'Start Live AR and show your printed 100%-scale ChArUco board to capture calibration frames.';
     }
+    if (wasActive) {
+      arSetDiscreteStatus('idle', 'Idle', 'Live AR stopped. Status: Idle.', 'polite');
+    } else {
+      arState.lastDiscreteStatus = 'idle';
+    }
     arUpdateToolbarVisuals();
   }
 
@@ -15092,7 +15246,7 @@ window.initAccessibleTablist = initAccessibleTablist;
     if (arState.running) return;
     arHidePermCard();
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      if (arStatusBadge) arStatusBadge.textContent = 'No Camera API';
+      arSetDiscreteStatus('no-camera-api', 'No Camera API', 'Live AR: No Camera API. Camera API unavailable (requires HTTPS or localhost).', 'assertive');
       if (arFooterStatus) arFooterStatus.textContent = 'Status: Camera API unavailable (requires HTTPS or localhost)';
       arShowPermCard({
         title: 'Camera API Unavailable',
@@ -15107,7 +15261,7 @@ window.initAccessibleTablist = initAccessibleTablist;
 
     // Request camera permission immediately within the synchronous user gesture
     // (mobile PWAs / iOS Safari drop transient activation if we await WASM init first).
-    if (arStatusBadge) arStatusBadge.textContent = 'Requesting…';
+    arSetDiscreteStatus('requesting', 'Requesting…', 'Live AR: Requesting camera permission.', 'polite');
     if (arFooterStatus) arFooterStatus.textContent = 'Status: Requesting camera permission…';
 
     const constraints = {
@@ -15156,7 +15310,7 @@ window.initAccessibleTablist = initAccessibleTablist;
         navigator.standalone
       );
 
-      if (arStatusBadge) arStatusBadge.textContent = 'Blocked';
+      arSetDiscreteStatus('blocked', 'Blocked', 'Live AR: Camera access blocked.', 'assertive');
 
       if (!policyAllowed || errLower.includes('permissions policy') || errLower.includes('feature policy')) {
         if (arFooterStatus) arFooterStatus.textContent = 'Status: Camera blocked by Permissions-Policy header or stale cache';
@@ -15243,7 +15397,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       }
     } catch (_) {}
 
-    if (arStatusBadge) arStatusBadge.textContent = 'Loading CV…';
+    arSetDiscreteStatus('loading-cv', 'Loading CV…', 'Live AR: Loading computer vision engine.', 'polite');
     try {
       await arEnsureCv((msg) => {
         if (arFooterStatus && arState.stream && document.visibilityState !== 'hidden') {
@@ -15253,7 +15407,7 @@ window.initAccessibleTablist = initAccessibleTablist;
     } catch (err) {
       if (arAbortIfHiddenOrUnmounted()) return;
       stopLiveAr();
-      if (arStatusBadge) arStatusBadge.textContent = 'Engine Error';
+      arSetDiscreteStatus('engine-error', 'Engine Error', `Live AR: Engine Error. ${err.message || 'OpenCV failed to load'}`, 'assertive');
       if (arFooterStatus) arFooterStatus.textContent = `Status: ${err.message || 'OpenCV failed to load'}`;
       return;
     }
@@ -15275,6 +15429,7 @@ window.initAccessibleTablist = initAccessibleTablist;
     arState.fpsLastTs = performance.now();
     arState.fpsVal = 0;
     arState.frameCounter = 0;
+    arSetDiscreteStatus('live', undefined, 'Live AR active.', 'polite');
     arUpdateToolbarVisuals();
 
     const loop = () => {
@@ -15655,12 +15810,24 @@ window.initAccessibleTablist = initAccessibleTablist;
       }
       if (arCalibCaptureBtn) arCalibCaptureBtn.disabled = cCount < 6;
       if (arSetupPreviewHint && chDet) {
+        let chState = 'waiting';
         if (cCount >= 6) {
+          chState = 'ready';
           arSetupPreviewHint.textContent = `ChArUco ready (${chDet.cols}×${chDet.rows} ${chDet.dictionary}): ${cCount} corners, ${cmCount} markers — click Capture Frame.`;
         } else if (cmCount > 0) {
+          chState = 'markers';
           arSetupPreviewHint.textContent = `Detected ${cmCount} ArUco marker(s), ${cCount} ChArUco corners (need ≥6). Show a ChArUco checkerboard (${chDet.cols}×${chDet.rows} ${chDet.dictionary}).`;
         } else {
           arSetupPreviewHint.textContent = `Live AR active — expecting ChArUco ${chDet.cols}×${chDet.rows} (${chDet.dictionary}). Need ≥6 corners to enable Capture Frame.`;
+        }
+        if (arSetupModal?.classList.contains('open') && chState !== arState.lastCharucoState) {
+          arState.lastCharucoState = chState;
+          const chMsg = chState === 'ready'
+            ? 'ChArUco board ready. Click Capture Frame.'
+            : chState === 'markers'
+              ? 'ArUco markers detected, but at least 6 ChArUco corners are needed.'
+              : 'Waiting for ChArUco calibration board.';
+          announceStatus(chMsg, { politeness: 'polite', dedupeKey: 'ar-calib-preview', minIntervalMs: 1500, skipIfSame: true });
         }
       }
     } else {
@@ -15979,9 +16146,13 @@ window.initAccessibleTablist = initAccessibleTablist;
   }
 
   function cancelArAlignWizard() {
+    const hadWizard = Boolean(arState.alignWizard);
     arState.alignWizard = null;
     if (arAlignBanner) arAlignBanner.hidden = true;
     arSyncAlignModeButtons();
+    if (hadWizard) {
+      announceStatus('PCB alignment cancelled.', { politeness: 'polite', dedupeKey: 'ar-align-prompt' });
+    }
   }
 
   function commitArPcbToMat(H_pcbToMat, statusMsg) {
@@ -15993,7 +16164,10 @@ window.initAccessibleTablist = initAccessibleTablist;
     arState.alignWizard = null;
     if (arAlignBanner) arAlignBanner.hidden = true;
     arSyncAlignModeButtons();
-    if (statusMsg && arFooterStatus) arFooterStatus.textContent = statusMsg;
+    if (statusMsg) {
+      if (arFooterStatus) arFooterStatus.textContent = statusMsg;
+      announceStatus(statusMsg, { politeness: 'polite', dedupeKey: 'ar-align-prompt' });
+    }
   }
 
   function startArAlignWizard(mode) {
@@ -16002,11 +16176,15 @@ window.initAccessibleTablist = initAccessibleTablist;
       return;
     }
     if (!CP_DATA?.pcb?.bbox) {
-      if (arFooterStatus) arFooterStatus.textContent = 'Status: Load a PCB design before aligning';
+      const msg = 'Status: Load a PCB design before aligning';
+      if (arFooterStatus) arFooterStatus.textContent = msg;
+      announceStatus(msg, { politeness: 'polite', dedupeKey: 'ar-align-prompt' });
       return;
     }
     if (!arState.running || !arState.lastHImgToMat) {
-      if (arFooterStatus) arFooterStatus.textContent = 'Status: Start Live AR and keep ArUco markers visible to align';
+      const msg = 'Status: Start Live AR and keep ArUco markers visible to align';
+      if (arFooterStatus) arFooterStatus.textContent = msg;
+      announceStatus(msg, { politeness: 'polite', dedupeKey: 'ar-align-prompt' });
       return;
     }
     arHideTooltip();
@@ -16032,15 +16210,19 @@ window.initAccessibleTablist = initAccessibleTablist;
         dragBaseCenter: null,
         pinchPrev: null,
       };
-      if (arAlignPrompt) arAlignPrompt.textContent = 'Drag the contour onto the PCB. Scroll or pinch to scale (0.5%). Hold Shift and scroll, or twist with two fingers, to turn (0.5°).';
+      const promptText = 'Drag the contour onto the PCB. Scroll or pinch to scale (0.5%). Hold Shift and scroll, or twist with two fingers, to turn (0.5°).';
+      if (arAlignPrompt) arAlignPrompt.textContent = promptText;
       if (arAlignBanner) arAlignBanner.hidden = false;
+      announceStatus(promptText, { politeness: 'polite', dedupeKey: 'ar-align-prompt' });
       arSyncAlignModeButtons();
       return;
     }
 
     arState.alignWizard = { mode, pointsMat: [], pointsImg: [] };
-    if (arAlignPrompt) arAlignPrompt.textContent = mode === 2 ? ALIGN_LABELS_2[0] : ALIGN_LABELS_4[0];
+    const promptText = mode === 2 ? ALIGN_LABELS_2[0] : ALIGN_LABELS_4[0];
+    if (arAlignPrompt) arAlignPrompt.textContent = promptText;
     if (arAlignBanner) arAlignBanner.hidden = false;
+    announceStatus(promptText, { politeness: 'polite', dedupeKey: 'ar-align-prompt' });
     arSyncAlignModeButtons();
   }
 
@@ -16117,9 +16299,11 @@ window.initAccessibleTablist = initAccessibleTablist;
         wiz.pointsMat.push(matPt);
 
         if (wiz.pointsMat.length < wiz.mode) {
+          const nextPrompt = wiz.mode === 2 ? ALIGN_LABELS_2[wiz.pointsMat.length] : ALIGN_LABELS_4[wiz.pointsMat.length];
           if (arAlignPrompt) {
-            arAlignPrompt.textContent = wiz.mode === 2 ? ALIGN_LABELS_2[wiz.pointsMat.length] : ALIGN_LABELS_4[wiz.pointsMat.length];
+            arAlignPrompt.textContent = nextPrompt;
           }
+          announceStatus(nextPrompt, { politeness: 'polite', dedupeKey: 'ar-align-prompt' });
           return;
         }
 
@@ -16565,15 +16749,29 @@ window.initAccessibleTablist = initAccessibleTablist;
       }
       if (arGenStatus) {
         if (layout.idOverflow) {
-          arGenStatus.innerHTML = `<span class="ar-gen-warn">Start ID + markers exceeds ${layout.dictMeta.maxIds} IDs in ${layout.cfg.dictionary}!</span>`;
+          const warnMsg = `Start ID + markers exceeds ${layout.dictMeta.maxIds} IDs in ${layout.cfg.dictionary}!`;
+          arGenStatus.innerHTML = `<span class="ar-gen-warn">${escHtml(warnMsg)}</span>`;
+          arState.lastGenHadWarn = true;
+          announceStatus(warnMsg, { politeness: 'assertive', dedupeKey: 'ar-gen-status', minIntervalMs: 500, debounce: true });
         } else if (!layout.fitsPage) {
-          arGenStatus.innerHTML = `<span class="ar-gen-warn">Board exceeds printable area (${layout.page.wMm}×${layout.page.hMm} mm with ${layout.cfg.marginMm} mm margin).</span>`;
+          const warnMsg = `Board exceeds printable area (${layout.page.wMm}×${layout.page.hMm} mm with ${layout.cfg.marginMm} mm margin).`;
+          arGenStatus.innerHTML = `<span class="ar-gen-warn">${escHtml(warnMsg)}</span>`;
+          arState.lastGenHadWarn = true;
+          announceStatus(warnMsg, { politeness: 'assertive', dedupeKey: 'ar-gen-status', minIntervalMs: 500, debounce: true });
         } else {
-          arGenStatus.textContent = 'Print at 100% scale (Actual Size / No Scaling) on white matte paper.';
+          const okMsg = 'Print at 100% scale (Actual Size / No Scaling) on white matte paper.';
+          arGenStatus.textContent = okMsg;
+          if (arState.lastGenHadWarn) {
+            arState.lastGenHadWarn = false;
+            announceStatus(`Board fits printable area. ${okMsg}`, { politeness: 'polite', dedupeKey: 'ar-gen-status', minIntervalMs: 500, debounce: true });
+          }
         }
       }
     } catch (err) {
-      if (arGenStatus) arGenStatus.textContent = `Generator error: ${err.message || err}`;
+      const errMsg = `Generator error: ${err.message || err}`;
+      if (arGenStatus) arGenStatus.textContent = errMsg;
+      arState.lastGenHadWarn = true;
+      announceStatus(errMsg, { politeness: 'assertive', dedupeKey: 'ar-gen-status', minIntervalMs: 500, debounce: true });
     }
   }
 
@@ -16631,13 +16829,16 @@ window.initAccessibleTablist = initAccessibleTablist;
         charucoIds: arState.lastCharucoDet.charucoIds.slice(),
       });
       updateCalibSampleUI();
-      if (arSetupPreviewHint) arSetupPreviewHint.textContent = `Captured frame #${arState.calibSamples.length} (${arState.lastCharucoDet.charucoCorners.length} ChArUco corners). Tilt board for next sample.`;
+      const captureMsg = `Captured frame #${arState.calibSamples.length} (${arState.lastCharucoDet.charucoCorners.length} ChArUco corners). Tilt board for next sample.`;
+      if (arSetupPreviewHint) arSetupPreviewHint.textContent = captureMsg;
+      announceStatus(`Captured frame ${arState.calibSamples.length} of 10 (${arState.lastCharucoDet.charucoCorners.length} ChArUco corners). Tilt board for next sample.`, { politeness: 'polite', dedupeKey: 'ar-calib-capture' });
     });
   }
   if (arCalibClearBtn) {
     arCalibClearBtn.addEventListener('click', () => {
       arState.calibSamples = [];
       updateCalibSampleUI();
+      announceStatus('Cleared captured calibration frames. 0 of 10.', { politeness: 'polite', dedupeKey: 'ar-calib-capture' });
     });
   }
   if (arCalibResetSavedBtn) {
@@ -16662,7 +16863,9 @@ window.initAccessibleTablist = initAccessibleTablist;
             : `Calibration saved! RMS reprojection error: ${res.rms} px across ${res.sampleCount} frames.`;
         }
       } catch (err) {
-        if (arSetupPreviewHint) arSetupPreviewHint.textContent = `Calibration failed: ${err.message || err}`;
+        const errMsg = `Calibration failed: ${err.message || err}`;
+        if (arSetupPreviewHint) arSetupPreviewHint.textContent = errMsg;
+        announceStatus(errMsg, { politeness: 'assertive', dedupeKey: 'ar-calib-error' });
       }
     });
   }
@@ -16719,7 +16922,9 @@ window.initAccessibleTablist = initAccessibleTablist;
         a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 4000);
       } catch (err) {
-        if (arGenStatus) arGenStatus.textContent = `PDF export error: ${err.message || err}`;
+        const errMsg = `PDF export error: ${err.message || err}`;
+        if (arGenStatus) arGenStatus.textContent = errMsg;
+        announceStatus(errMsg, { politeness: 'assertive', dedupeKey: 'ar-gen-pdf-error', minIntervalMs: 500 });
       }
     });
   }
@@ -19116,15 +19321,22 @@ __PWA_HEAD_TAGS__
       transition: border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
     }
     .gem-folder-status.is-actionable {
-      cursor: pointer;
       border-color: var(--gem-ring);
       background: color-mix(in srgb, var(--gem-ring) 8%, var(--gem-surface));
     }
-    .gem-folder-status.is-actionable:hover,
-    .gem-folder-status.is-actionable:focus-visible {
-      border-color: var(--gem-ring);
-      background: color-mix(in srgb, var(--gem-ring) 14%, var(--gem-surface));
-      box-shadow: 0 0 0 2px color-mix(in srgb, var(--gem-ring) 24%, transparent);
+    .gem-folder-status-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .gem-folder-status-msg {
+      flex: 1 1 200px;
+      min-width: 0;
+    }
+    .gem-load-staged-btn {
+      flex-shrink: 0;
     }
     .gem-folder-status code {
       font-family: var(--font-mono);
@@ -20752,6 +20964,10 @@ __CROSSPROBE_PANEL_HTML__
   </div>
 </div>
 
+<!-- Persistent Screen Reader Live Regions -->
+<div id="xprobe-live-polite" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+<div id="xprobe-live-assertive" class="sr-only" role="alert" aria-live="assertive" aria-atomic="true"></div>
+
 __VIEWER_SCRIPTS__
 </body>
 </html>
@@ -22362,7 +22578,13 @@ GEMINI_SHELL_JS = r"""
     );
   }
 
-  function renderStagedStatus(extraAlertHtml = '') {
+  function buildCceWarningText(cceFiles) {
+    if (!cceFiles || !cceFiles.length) return '';
+    const names = cceFiles.map((f) => f.name).join(', ');
+    return `Encrypted VisECAD file detected (${names}): .cce files are encrypted and cannot be read directly. Load unencrypted *_SCH.ccz or *_PCB.ccz files instead.`;
+  }
+
+  function renderStagedStatus(extraAlertHtml = '', opts = {}) {
     const summary = getStagedSummary(stagedFiles);
     let readyTitle = '';
     if (summary.fullReady) {
@@ -22387,10 +22609,10 @@ GEMINI_SHELL_JS = r"""
 
     if (summary.mode === 'empty') {
       folderStatus.classList.remove('is-actionable');
-      folderStatus.removeAttribute('role');
-      folderStatus.removeAttribute('tabindex');
-      folderStatus.removeAttribute('title');
       folderStatus.innerHTML = DEFAULT_DROP_HINT + extraAlertHtml;
+      if (!opts.skipAnnounce && opts.announceEmpty) {
+        window.announceStatus?.(opts.announceEmpty, { politeness: 'polite', dedupeKey: 'add-files-stage' });
+      }
       return;
     }
 
@@ -22399,40 +22621,52 @@ GEMINI_SHELL_JS = r"""
     const canProcess = Boolean(summary.fullReady || summary.singleReady);
 
     let headerHtml = '';
+    let stageAnnouncement = '';
     if (summary.fullReady) {
-      headerHtml = `<strong style="color:var(--gem-ink);">Ready to load</strong> &mdash; click this panel to start processing:`;
+      headerHtml = `<strong style="color:var(--gem-ink);">Ready to load</strong> &mdash; select Load files to start processing:`;
+      stageAnnouncement = `Ready to load: ${readyTitle}. Use the Load files button to start processing.`;
     } else if (summary.singleReady === 'visecad-sch') {
-      headerHtml = `<strong style="color:var(--gem-ink);">Schematic-only ready</strong> &mdash; click here to load, or drop <code>*_PCB.ccz</code> above for Cross-Probe:`;
+      headerHtml = `<strong style="color:var(--gem-ink);">Schematic-only ready</strong> &mdash; select Load files, or drop <code>*_PCB.ccz</code> above for Cross-Probe:`;
+      stageAnnouncement = `Schematic-only ready: ${readyTitle}. Use the Load files button to load, or add a PCB CCZ file for Cross-Probe.`;
     } else if (summary.singleReady === 'visecad-pcb') {
-      headerHtml = `<strong style="color:var(--gem-ink);">PCB-only ready</strong> &mdash; click here to load, or drop <code>*_SCH.ccz</code> above for Cross-Probe:`;
+      headerHtml = `<strong style="color:var(--gem-ink);">PCB-only ready</strong> &mdash; select Load files, or drop <code>*_SCH.ccz</code> above for Cross-Probe:`;
+      stageAnnouncement = `PCB-only ready: ${readyTitle}. Use the Load files button to load, or add a schematic CCZ file for Cross-Probe.`;
     } else if (summary.singleReady === 'original-sch' || summary.singleReady === 'original-sch-visual') {
-      headerHtml = `<strong style="color:var(--gem-ink);">Schematic-only ready</strong> &mdash; click here to load, or drop optional files above:`;
+      headerHtml = `<strong style="color:var(--gem-ink);">Schematic-only ready</strong> &mdash; select Load files, or drop optional files above:`;
+      stageAnnouncement = `Schematic-only ready: ${readyTitle}. Use the Load files button to load, or add optional files.`;
     } else if (summary.singleReady === 'original-pcb') {
-      headerHtml = `<strong style="color:var(--gem-ink);">PCB-only ready</strong> &mdash; click here to load, or drop <code>SCH .pdf</code> above for Cross-Probe:`;
+      headerHtml = `<strong style="color:var(--gem-ink);">PCB-only ready</strong> &mdash; select Load files, or drop <code>SCH .pdf</code> above for Cross-Probe:`;
+      stageAnnouncement = `PCB-only ready: ${readyTitle}. Use the Load files button to load, or add a schematic PDF for Cross-Probe.`;
     } else if (summary.singleReady === 'original-partial-cross') {
-      headerHtml = `<strong style="color:var(--gem-ink);">Cross-Probe ready</strong> &mdash; click here to load, or add optional files above:`;
+      headerHtml = `<strong style="color:var(--gem-ink);">Cross-Probe ready</strong> &mdash; select Load files, or add optional files above:`;
+      stageAnnouncement = `Cross-Probe ready: ${readyTitle}. Use the Load files button to load, or add optional files.`;
     } else if (summary.singleReady === 'model-3d') {
-      headerHtml = `<strong style="color:var(--gem-ink);">3D Model ready</strong> &mdash; click here to load, or drop <code>SCH</code> / <code>PCB</code> above for Cross-Probe:`;
+      headerHtml = `<strong style="color:var(--gem-ink);">3D Model ready</strong> &mdash; select Load files, or drop <code>SCH</code> / <code>PCB</code> above for Cross-Probe:`;
+      stageAnnouncement = `3D Model ready: ${readyTitle}. Use the Load files button to load, or add schematic or PCB files.`;
     } else {
       headerHtml = `<strong>${summary.count} of ${summary.total} ${summary.mode === 'visecad' ? 'VisECAD' : 'design'} files staged</strong>` +
         (remaining > 0 ? ` &mdash; add ${remaining} more to enable loading:` : ':');
+      stageAnnouncement = `${summary.count} of ${summary.total} ${summary.mode === 'visecad' ? 'VisECAD' : 'design'} files staged.` +
+        (remaining > 0 ? ` Add ${remaining} more to enable loading.` : '');
     }
 
     folderStatus.classList.toggle('is-actionable', canProcess);
-    if (canProcess) {
-      folderStatus.setAttribute('role', 'button');
-      folderStatus.setAttribute('tabindex', '0');
-      folderStatus.setAttribute('title', 'Click to process and load staged design files');
-    } else {
-      folderStatus.removeAttribute('role');
-      folderStatus.removeAttribute('tabindex');
-      folderStatus.removeAttribute('title');
-    }
+
+    const loadBtnHtml = canProcess
+      ? `<button type="button" class="gem-btn gem-btn-primary gem-btn-sm gem-load-staged-btn" id="gem-load-staged-btn">Load files</button>`
+      : '';
+    const headBlockHtml = canProcess
+      ? `<div class="gem-folder-status-head"><div class="gem-folder-status-msg">${headerHtml}</div>${loadBtnHtml}</div>`
+      : headerHtml;
 
     folderStatus.innerHTML =
-      headerHtml +
+      headBlockHtml +
       checklistHtml +
       extraAlertHtml;
+
+    if (!opts.skipAnnounce && stageAnnouncement) {
+      window.announceStatus?.(stageAnnouncement, { politeness: 'polite', dedupeKey: 'add-files-stage' });
+    }
   }
 
   if (folderStatus) {
@@ -22450,18 +22684,12 @@ GEMINI_SHELL_JS = r"""
         const slot = rmBtn.getAttribute('data-slot');
         if (slot && Object.prototype.hasOwnProperty.call(stagedFiles, slot)) {
           stagedFiles[slot] = null;
-          renderStagedStatus();
+          renderStagedStatus('', { announceEmpty: 'Staged file removed. No design files staged.' });
         }
         return;
       }
-      if (folderStatus.classList.contains('is-actionable')) {
-        triggerProcessIfReady();
-      }
-    });
-    folderStatus.addEventListener('keydown', (e) => {
-      if (!folderStatus.classList.contains('is-actionable')) return;
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
+      const loadBtn = e.target.closest('.gem-load-staged-btn');
+      if (loadBtn) {
         triggerProcessIfReady();
       }
     });
@@ -22592,7 +22820,9 @@ GEMINI_SHELL_JS = r"""
   async function processStagedFiles(summary) {
     if (isProcessingFolder) return;
     const proc = await loadOfflineProcessor().catch((err) => {
-      folderStatus.innerHTML = `<div class="gem-alert-err">Offline processor module could not be loaded: ${esc(err?.message || err)}</div>`;
+      const errMsg = `Offline processor module could not be loaded: ${err?.message || err}`;
+      folderStatus.innerHTML = `<div class="gem-alert-err">${esc(errMsg)}</div>`;
+      window.announceStatus?.(errMsg, { politeness: 'assertive', dedupeKey: 'add-files-error' });
       return null;
     });
     if (!proc) return;
@@ -22604,9 +22834,6 @@ GEMINI_SHELL_JS = r"""
     isProcessingFolder = true;
     if (folderStatus) {
       folderStatus.classList.remove('is-actionable');
-      folderStatus.removeAttribute('role');
-      folderStatus.removeAttribute('tabindex');
-      folderStatus.removeAttribute('title');
     }
     if (dropzone) {
       dropzone.classList.add('is-disabled');
@@ -22618,6 +22845,7 @@ GEMINI_SHELL_JS = r"""
         `Processing ${modeTitle}:` +
         checklistHtml +
         `<div class="gem-progress-wrap"><span class="gem-spinner"></span><span>${esc(msg)}</span></div>`;
+      window.announceStatus?.(`Processing ${modeTitle}: ${msg}`, { politeness: 'polite', dedupeKey: 'add-files-progress', minIntervalMs: 300 });
     };
     setProgress('Starting offline design processor...');
 
@@ -22651,12 +22879,18 @@ GEMINI_SHELL_JS = r"""
         `<strong style="color:var(--gem-ink);">Processed &amp; loaded <code>${esc(dataset.design_id)}</code> (${scopeLbl})</strong> ` +
         `(${compCnt} components, ${netCnt} nets, ${pgCnt} schematic sheet(s)${modelNote})${derivedNote}.` +
         renderChecklistHtml(filesToProcess, false);
+      window.announceStatus?.(
+        `Processed and loaded ${dataset.design_id} (${scopeLbl}): ${compCnt} components, ${netCnt} nets, ${pgCnt} schematic sheets.`,
+        { politeness: 'polite', dedupeKey: 'add-files-success' }
+      );
       setTimeout(() => closeAddFiles(), 350);
     } catch (err) {
+      const errMsg = `Processing error: ${err?.message || err}`;
       folderStatus.innerHTML =
         `Failed while processing files:` +
         renderChecklistHtml(stagedFiles, true) +
         `<div class="gem-alert-err"><strong>Processing error:</strong> ${esc(err?.message || err)}</div>`;
+      window.announceStatus?.(errMsg, { politeness: 'assertive', dedupeKey: 'add-files-error' });
     } finally {
       isProcessingFolder = false;
       if (dropzone) {
@@ -22672,7 +22906,9 @@ GEMINI_SHELL_JS = r"""
     if (!allFiles.length) return;
 
     const proc = await loadOfflineProcessor().catch((err) => {
-      folderStatus.innerHTML = `<div class="gem-alert-err">Offline processor module could not be loaded: ${esc(err?.message || err)}</div>`;
+      const errMsg = `Offline processor module could not be loaded: ${err?.message || err}`;
+      folderStatus.innerHTML = `<div class="gem-alert-err">${esc(errMsg)}</div>`;
+      window.announceStatus?.(errMsg, { politeness: 'assertive', dedupeKey: 'add-files-error' });
       return null;
     });
     if (!proc) return;
@@ -22748,13 +22984,20 @@ GEMINI_SHELL_JS = r"""
     }
 
     const cceWarnHtml = buildCceWarningHtml(found.cceFiles);
+    const cceWarnText = buildCceWarningText(found.cceFiles);
 
     if (addedCount === 0) {
       if (cceWarnHtml) {
-        renderStagedStatus(cceWarnHtml);
+        renderStagedStatus(cceWarnHtml, { skipAnnounce: true });
+        window.announceStatus?.(cceWarnText, { politeness: 'assertive', dedupeKey: 'add-files-cce-warn' });
       } else {
         renderStagedStatus(
-          `<div class="gem-alert-err">No recognized design file (VisECAD <code>.ccz</code>, SCH PDF, Fabrication output file, BOM <code>.xlsx</code>, or Netlist) found in the selected/dropped file(s).</div>`
+          `<div class="gem-alert-err">No recognized design file (VisECAD <code>.ccz</code>, SCH PDF, Fabrication output file, BOM <code>.xlsx</code>, or Netlist) found in the selected/dropped file(s).</div>`,
+          { skipAnnounce: true }
+        );
+        window.announceStatus?.(
+          'No recognized design file (VisECAD .ccz, SCH PDF, Fabrication output file, BOM .xlsx, or Netlist) found in the selected or dropped files.',
+          { politeness: 'assertive', dedupeKey: 'add-files-error' }
         );
       }
       return;
@@ -22763,9 +23006,15 @@ GEMINI_SHELL_JS = r"""
     const summary = getStagedSummary(stagedFiles);
     if (!summary.fullReady) {
       renderStagedStatus(cceWarnHtml);
+      if (cceWarnText) {
+        window.announceStatus?.(cceWarnText, { politeness: 'assertive', dedupeKey: 'add-files-cce-warn' });
+      }
       return;
     }
 
+    if (cceWarnText) {
+      window.announceStatus?.(cceWarnText, { politeness: 'assertive', dedupeKey: 'add-files-cce-warn' });
+    }
     await processStagedFiles(summary);
   }
 
@@ -22871,9 +23120,6 @@ GEMINI_SHELL_JS = r"""
       renderSearchResults();
       if (folderStatus) {
         folderStatus.classList.remove('is-actionable');
-        folderStatus.removeAttribute('role');
-        folderStatus.removeAttribute('tabindex');
-        folderStatus.removeAttribute('title');
       }
       const clearedSummaryHtml =
         'Cleared staged files, session design data, AR reference rasters, active Live AR camera streams, <code>localStorage</code>, <code>sessionStorage</code>, OPFS (<code>derived/</code>), Cache Storage, and registered Service Workers. On Windows and Linux desktop builds, reset the local Chromium profile outside the web sandbox via <strong>xprobe (Reset Profile)</strong> (<code>%LOCALAPPDATA%\\xprobe\\profile</code>) or <code>~/.local/share/xprobe/launch.sh --reset-profile</code> (<code>~/.local/share/xprobe/profile</code>).';
