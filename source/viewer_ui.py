@@ -72,6 +72,7 @@ body.cp-fullwidth #panel-cross-probe {
   color: #E6EDF3;
 }
 .cp-view {
+  position: relative;
   display: flex;
   flex-direction: column;
   width: 100%;
@@ -79,6 +80,18 @@ body.cp-fullwidth #panel-cross-probe {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+}
+.cp-view:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+.cp-view:focus-visible::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--primary);
+  pointer-events: none;
+  z-index: 50;
 }
 .cp-view-sch {
   background: var(--surface);
@@ -100,11 +113,87 @@ body.cp-fullwidth #panel-cross-probe {
   border-right: 1px solid var(--line);
   cursor: col-resize;
   position: relative;
+  z-index: 6;
+  touch-action: none;
   transition: background 0.15s;
 }
 .cp-splitter:hover,
-.cp-splitter.dragging {
+.cp-splitter.dragging,
+.cp-splitter:focus-within {
   background: var(--primary);
+  z-index: 30;
+}
+.cp-splitter:focus-visible {
+  background: var(--primary);
+  outline: 2px solid var(--gem-ring, var(--primary));
+  outline-offset: 1px;
+  z-index: 30;
+}
+.cp-splitter-controls {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 6px;
+  background: var(--surface-elevated, #282A2C);
+  border: 1px solid var(--line-strong, #5F6368);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 35;
+  transition: opacity 0.14s ease;
+}
+.cp-splitter:hover > .cp-splitter-controls,
+.cp-splitter:focus-visible > .cp-splitter-controls,
+.cp-splitter:focus-within > .cp-splitter-controls,
+.cp-sb-resizer:hover > .cp-splitter-controls,
+.cp-sb-resizer:focus-visible > .cp-splitter-controls,
+.cp-sb-resizer:focus-within > .cp-splitter-controls {
+  opacity: 1;
+  pointer-events: auto;
+}
+.cp-splitter.dragging > .cp-splitter-controls,
+.cp-sb-resizer.dragging > .cp-splitter-controls {
+  opacity: 0;
+  pointer-events: none;
+}
+.cp-splitter-step-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+  margin: 0;
+  border: 1px solid var(--line, #3C4043);
+  border-radius: 4px;
+  background: var(--surface, #1E1F20);
+  color: var(--ink, #E3E3E3);
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+.cp-splitter-step-btn:hover {
+  background: var(--primary);
+  color: var(--primary-ink, #062E6F);
+  border-color: var(--primary);
+}
+.cp-splitter-step-btn:focus-visible {
+  outline: 2px solid var(--gem-ring, var(--primary));
+  outline-offset: 1px;
+  background: var(--primary);
+  color: var(--primary-ink, #062E6F);
+  border-color: var(--primary);
 }
 .cp-pane-head {
   position: relative;
@@ -628,11 +717,20 @@ body.cp-fullwidth #panel-cross-probe {
   cursor: col-resize;
   position: relative;
   z-index: 5;
+  touch-action: none;
   transition: background 0.14s;
 }
 .cp-sb-resizer:hover,
-.cp-sb-resizer.dragging {
+.cp-sb-resizer.dragging,
+.cp-sb-resizer:focus-within {
   background: var(--primary);
+  z-index: 30;
+}
+.cp-sb-resizer:focus-visible {
+  background: var(--primary);
+  outline: 2px solid var(--gem-ring, var(--primary));
+  outline-offset: 1px;
+  z-index: 30;
 }
 .cp-sb-resizer[hidden] {
   display: none !important;
@@ -1446,6 +1544,9 @@ body.cp-fullwidth #panel-cross-probe {
   cursor: default;
   pointer-events: none;
 }
+.cp-split[data-split-dir="horizontal"] .cp-splitter > .cp-splitter-controls {
+  display: none !important;
+}
 .cp-split:not([data-view-mode="split"]) .cp-pane-right,
 .cp-split:not([data-view-mode="split"]) .cp-splitter {
   display: none !important;
@@ -2057,7 +2158,7 @@ CROSSPROBE_PANEL_HTML = r"""
         <!-- MAIN SLOT (LEFT in vertical split, TOP in horizontal split) -->
         <div class="cp-pane cp-pane-left" id="cp-pane-left">
           <!-- SCHEMATIC VIEW -->
-          <div class="cp-view cp-view-sch" id="cp-view-sch" data-cp-view="sch">
+          <div class="cp-view cp-view-sch" id="cp-view-sch" data-cp-view="sch" tabindex="0" role="region" aria-label="Schematic viewport">
             <div class="cp-pane-head">
               <div class="cp-controls">
                 <div class="cp-pane-mode-wrap" data-view-owner="sch">
@@ -2124,7 +2225,7 @@ CROSSPROBE_PANEL_HTML = r"""
                   </div>
                 </details>
               </aside>
-              <div class="cp-sb-resizer" id="cp-sch-sb-resizer" title="Drag to change the width of the Properties panel"></div>
+              <div class="cp-sb-resizer" id="cp-sch-sb-resizer" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize Schematic Properties panel" aria-controls="cp-sch-sidebar" aria-valuemin="256" aria-valuemax="600" aria-valuenow="256" aria-valuetext="256 pixels" title="Drag, click to cycle, or use Arrow keys to resize the Schematic Properties panel"></div>
 
               <!-- SCH Render Area -->
               <div class="cp-viewport" id="cp-sch-viewport">
@@ -2140,12 +2241,12 @@ CROSSPROBE_PANEL_HTML = r"""
           </div>
         </div>
 
-        <div class="cp-splitter" id="cp-splitter" title="Drag to change pane width"></div>
+        <div class="cp-splitter" id="cp-splitter" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize split workspace panes" aria-controls="cp-pane-left cp-pane-right" aria-valuemin="20" aria-valuemax="80" aria-valuenow="50" aria-valuetext="50 percent" title="Drag, click to cycle, or use Arrow keys to resize workspace panes"></div>
 
         <!-- SECONDARY SLOT (RIGHT in vertical split, BOTTOM in horizontal split) -->
         <div class="cp-pane cp-pane-right" id="cp-pane-right">
           <!-- PCB LAYOUT VIEW -->
-          <div class="cp-view cp-view-pcb" id="cp-view-pcb" data-cp-view="pcb">
+          <div class="cp-view cp-view-pcb" id="cp-view-pcb" data-cp-view="pcb" tabindex="0" role="region" aria-label="PCB layout viewport">
             <div class="cp-pane-head">
               <div class="cp-controls">
                 <div class="cp-pane-mode-wrap" data-view-owner="pcb">
@@ -2204,7 +2305,7 @@ CROSSPROBE_PANEL_HTML = r"""
                 <div class="cp-tooltip" id="cp-pcb-tooltip"></div>
               </div>
 
-              <div class="cp-sb-resizer" id="cp-pcb-sb-resizer" title="Drag to change the width of the Appearance panel"></div>
+              <div class="cp-sb-resizer" id="cp-pcb-sb-resizer" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize PCB Appearance panel" aria-controls="cp-pcb-sidebar" aria-valuemin="256" aria-valuemax="600" aria-valuenow="256" aria-valuetext="256 pixels" title="Drag, click to cycle, or use Arrow keys to resize the PCB Appearance panel"></div>
               <!-- Right-hand KiCad Pcbnew Appearance Panel -->
               <aside class="cp-kc-sidebar pcb-right" id="cp-pcb-sidebar" aria-label="KiCad PCB Appearance">
                 <div class="cp-kc-head">
@@ -2317,7 +2418,7 @@ CROSSPROBE_PANEL_HTML = r"""
       <!-- HIDDEN POOL FOR UNMOUNTED VIEWS (3D MODEL & LIVE AR VIEW) -->
       <div class="cp-view-pool" id="cp-view-pool" aria-hidden="true">
         <!-- 3D MODEL VIEW (Dummy Blank Working Area) -->
-        <div class="cp-view cp-view-3d" id="cp-view-3d" data-cp-view="3d">
+        <div class="cp-view cp-view-3d" id="cp-view-3d" data-cp-view="3d" tabindex="0" role="region" aria-label="3D model viewport">
           <div class="cp-pane-head">
             <div class="cp-controls">
               <div class="cp-pane-mode-wrap" data-view-owner="3d">
@@ -2408,7 +2509,7 @@ CROSSPROBE_PANEL_HTML = r"""
               <div class="cp-tooltip" id="cp-3d-tooltip"></div>
               <div class="cp-pcb-hint" id="cp-3d-empty" hidden></div>
             </div>
-            <div class="cp-sb-resizer" id="cp-3d-sb-resizer" title="Drag to resize 3D Model panel"></div>
+            <div class="cp-sb-resizer" id="cp-3d-sb-resizer" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize 3D Model Appearance panel" aria-controls="cp-3d-sidebar" aria-valuemin="256" aria-valuemax="600" aria-valuenow="256" aria-valuetext="256 pixels" title="Drag, click to cycle, or use Arrow keys to resize the 3D Model Appearance panel"></div>
             <aside class="cp-kc-sidebar pcb-right" id="cp-3d-sidebar" aria-label="3D Appearance &amp; Properties">
               <div class="cp-kc-head">
                 <span>Appearance</span>
@@ -2471,7 +2572,7 @@ CROSSPROBE_PANEL_HTML = r"""
         </div>
 
         <!-- LIVE AR VIEW (Dummy Blank Working Area) -->
-        <div class="cp-view cp-view-ar" id="cp-view-ar" data-cp-view="ar">
+        <div class="cp-view cp-view-ar" id="cp-view-ar" data-cp-view="ar" tabindex="0" role="region" aria-label="Live AR viewport">
           <div class="cp-pane-head">
             <div class="cp-controls">
               <div class="cp-pane-mode-wrap" data-view-owner="ar">
@@ -2565,7 +2666,7 @@ CROSSPROBE_PANEL_HTML = r"""
                 <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span>
               </div>
             </div>
-            <div class="cp-sb-resizer" id="cp-ar-sb-resizer" title="Drag to resize Live AR panel"></div>
+            <div class="cp-sb-resizer" id="cp-ar-sb-resizer" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize Live AR Appearance panel" aria-controls="cp-ar-sidebar" aria-valuemin="256" aria-valuemax="600" aria-valuenow="256" aria-valuetext="256 pixels" title="Drag, click to cycle, or use Arrow keys to resize the Live AR Appearance panel"></div>
             <aside class="cp-kc-sidebar" id="cp-ar-sidebar" aria-label="Live AR Appearance">
               <div class="cp-kc-head">
                 <span>Appearance</span>
@@ -2715,6 +2816,71 @@ CROSSPROBE_PANEL_HTML = r"""
 """
 
 CROSSPROBE_JS = r"""
+(function initXprobeShortcuts() {
+  if (window.__XPROBE_SHORTCUTS__) return;
+  const STORAGE_KEY = 'sch_odb_viewer_shortcut_mode_v1';
+  const VALID_MODES = new Set(['standard', 'alt-shift', 'off']);
+  let currentMode = 'standard';
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY);
+    if (VALID_MODES.has(saved)) currentMode = saved;
+  } catch (_) {}
+
+  const SHIFT_DIGIT_FALLBACK = { '!': '1', '@': '2', '#': '3', '$': '4', '%': '5' };
+
+  function normalizeCodeKey(e) {
+    const code = typeof e.code === 'string' ? e.code : '';
+    if (code) {
+      const letterMatch = /^Key([A-Z])$/.exec(code);
+      if (letterMatch) return letterMatch[1].toLowerCase();
+      const digitMatch = /^(?:Digit|Numpad)([1-5])$/.exec(code);
+      if (digitMatch) return digitMatch[1];
+      if (code === 'Equal' || code === 'NumpadAdd') return '+';
+      if (code === 'Minus' || code === 'NumpadSubtract') return '-';
+      if (code === 'Slash') return '?';
+      if (code === 'Space') return ' ';
+    }
+    const key = typeof e.key === 'string' ? e.key : '';
+    if (!key) return '';
+    if (key === ' ' || key === '\u00a0') return ' ';
+    if (key === '+' || key === '=') return '+';
+    if (key === '-' || key === '_') return '-';
+    if (key === '?' || key === '/' || key === '\u00bf') return '?';
+    if (/^[1-5]$/.test(key)) return key;
+    if (SHIFT_DIGIT_FALLBACK[key]) return SHIFT_DIGIT_FALLBACK[key];
+    if (/^[a-zA-Z]$/.test(key)) return key.toLowerCase();
+    return '';
+  }
+
+  function resolveSingleKey(e) {
+    if (!e || currentMode === 'off') return '';
+    if (currentMode === 'alt-shift') {
+      if (!(e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey)) return '';
+      return normalizeCodeKey(e);
+    }
+    if (e.ctrlKey || e.metaKey || e.altKey) return '';
+    const key = typeof e.key === 'string' ? e.key : '';
+    if (!key) return '';
+    if (key === ' ') return ' ';
+    if (key === '+' || key === '=') return '+';
+    if (key === '-') return '-';
+    if (key === '?') return '?';
+    if (/^[1-5]$/.test(key)) return key;
+    if (/^[a-zA-Z]$/.test(key)) return key.toLowerCase();
+    return '';
+  }
+
+  window.__XPROBE_SHORTCUTS__ = {
+    STORAGE_KEY,
+    getMode: () => currentMode,
+    setMode: (mode) => {
+      currentMode = VALID_MODES.has(mode) ? mode : 'standard';
+      return currentMode;
+    },
+    resolveSingleKey,
+  };
+})();
+
 (function initXprobeModalManager() {
   if (window.__XPROBE_MODAL_MANAGER__) return;
 
@@ -9122,7 +9288,16 @@ window.initAccessibleTablist = initAccessibleTablist;
   const trackPaneActivity = (paneId, el) => {
     if (!el) return;
     el.addEventListener('pointerenter', () => { lastActivePane = paneId; });
-    el.addEventListener('pointerdown', () => { lastActivePane = paneId; });
+    el.addEventListener('pointerdown', (ev) => {
+      lastActivePane = paneId;
+      const interactive = ev.target && ev.target.closest && ev.target.closest(
+        'button, a[href], input, select, textarea, summary, [tabindex]:not(.cp-view)'
+      );
+      if (!interactive && typeof el.focus === 'function') {
+        el.focus({ preventScroll: true });
+      }
+    });
+    el.addEventListener('focusin', () => { lastActivePane = paneId; });
   };
   trackPaneActivity('sch', document.getElementById('cp-view-sch'));
   trackPaneActivity('pcb', document.getElementById('cp-view-pcb'));
@@ -9149,10 +9324,11 @@ window.initAccessibleTablist = initAccessibleTablist;
       clearSelection();
       return;
     }
-    if (['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName || '')) return;
+    const ae = document.activeElement;
+    if (ae && (['INPUT', 'SELECT', 'TEXTAREA'].includes(ae.tagName || '') || ae.isContentEditable)) return;
     const inSidebarList = Boolean(
-      document.activeElement &&
-      document.activeElement.closest('#cp-sch-hierarchy, #cp-kc-layers-list, #cp-kc-nets-list, #cp-3d-layers-list, #cp-3d-comp-list, #cp-3d-nets-list, #cp-ar-comp-list, #cp-ar-nets-list')
+      ae &&
+      ae.closest('#cp-sch-hierarchy, #cp-kc-layers-list, #cp-kc-nets-list, #cp-3d-layers-list, #cp-3d-comp-list, #cp-3d-nets-list, #cp-ar-comp-list, #cp-ar-nets-list')
     );
     if (inSidebarList && [' ', 'Enter', 'Home', 'End', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
       return;
@@ -9173,7 +9349,22 @@ window.initAccessibleTablist = initAccessibleTablist;
     const isMac = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
     const primaryMod = isMac ? (e.metaKey && !e.ctrlKey) : (e.ctrlKey && !e.metaKey);
 
+    const resolveFocusedPane = () => {
+      if (!ae) return '';
+      const schEl = document.getElementById('cp-view-sch');
+      const pcbEl = document.getElementById('cp-view-pcb');
+      const v3dEl = document.getElementById('cp-view-3d');
+      const arEl = document.getElementById('cp-view-ar');
+      if (isSchMounted && schEl && schEl.contains(ae)) return 'sch';
+      if (isPcbMounted && pcbEl && pcbEl.contains(ae)) return 'pcb';
+      if (is3dMounted && v3dEl && v3dEl.contains(ae)) return '3d';
+      if (isArMounted && arEl && arEl.contains(ae)) return 'ar';
+      return '';
+    };
+
     const resolveActivePane = () => {
+      const focused = resolveFocusedPane();
+      if (focused) return focused;
       if (lastActivePane === 'sch' && isSchMounted) return 'sch';
       if (lastActivePane === 'pcb' && isPcbMounted) return 'pcb';
       if (lastActivePane === '3d' && is3dMounted) return '3d';
@@ -9223,38 +9414,87 @@ window.initAccessibleTablist = initAccessibleTablist;
       }
     }
 
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.ctrlKey || e.metaKey) return;
 
+    const focusedPane = resolveFocusedPane();
     const activePane = resolveActivePane();
-    const k = e.key.toLowerCase();
 
-    // Active-pane Fit (Home) and Zoom (+ / -)
-    if (e.key === 'Home') {
-      const fitMap = { sch: 'cp-sch-fit', pcb: 'cp-pcb-fit', '3d': 'cp-3d-fit', ar: 'cp-ar-fit' };
-      const btn = document.getElementById(fitMap[activePane]);
-      if (btn) { e.preventDefault(); btn.click(); return; }
+    // Non-character navigation keys stay active in all shortcut modes
+    if (!e.altKey) {
+      if (e.key === 'Home') {
+        const fitMap = { sch: 'cp-sch-fit', pcb: 'cp-pcb-fit', '3d': 'cp-3d-fit', ar: 'cp-ar-fit' };
+        const btn = document.getElementById(fitMap[activePane]);
+        if (btn) { e.preventDefault(); btn.click(); return; }
+      }
+
+      // PageUp / PageDown (both SCH sheet and PCB layer supported depending on active pane)
+      if (e.key === 'PageUp' || e.key === 'PageDown') {
+        const dsLb = document.getElementById('ds-lightbox');
+        const navPanel = document.getElementById('nav-menu-panel');
+        if (dsLb && dsLb.classList.contains('open')) return;
+        if (navPanel && !navPanel.hidden) return;
+        const delta = e.key === 'PageDown' ? 1 : -1;
+        if (isPcbMounted && (activePane === 'pcb' || !isSchMounted)) {
+          const ordered = getOrderedLayers();
+          if (ordered.length) { e.preventDefault(); stepPcbLayer(delta); return; }
+        }
+        if (isSchMounted) {
+          const pages = CP_DATA?.schematic?.pages || [];
+          if (pages.length) { e.preventDefault(); stepSchematicPage(delta); return; }
+        }
+      }
+
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        const dsLb = document.getElementById('ds-lightbox');
+        const navPanel = document.getElementById('nav-menu-panel');
+        if (dsLb && dsLb.classList.contains('open')) return;
+        if (navPanel && !navPanel.hidden) return;
+        const pages = CP_DATA?.schematic?.pages || [];
+        if (!pages.length) return;
+        e.preventDefault();
+        stepSchematicPage(e.key === 'ArrowRight' ? 1 : -1);
+        return;
+      }
+      if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+        const ordered = getOrderedLayers();
+        if (!ordered.length) return;
+        e.preventDefault();
+        stepPcbLayer(e.key === 'ArrowDown' ? 1 : -1);
+        return;
+      }
     }
-    if (e.key === '+' || e.key === '=' || e.key === '-') {
-      const isIn = e.key !== '-';
+
+    const shortcutsApi = window.__XPROBE_SHORTCUTS__;
+    const shortcutMode = shortcutsApi ? shortcutsApi.getMode() : 'standard';
+    const sk = shortcutsApi ? shortcutsApi.resolveSingleKey(e) : '';
+    if (!sk) return;
+
+    // In Standard mode, pane-local single-key shortcuts are strictly scoped to the focused pane.
+    const isStandardMode = shortcutMode === 'standard';
+    const paneTarget = isStandardMode ? focusedPane : activePane;
+
+    // Zoom (+ / = / -)
+    if (sk === '+' || sk === '-') {
+      const isIn = sk !== '-';
       const zoomMap = {
         sch: isIn ? 'cp-sch-zoom-in' : 'cp-sch-zoom-out',
         pcb: isIn ? 'cp-pcb-zoom-in' : 'cp-pcb-zoom-out',
         '3d': isIn ? 'cp-3d-zoom-in' : 'cp-3d-zoom-out',
         ar: isIn ? 'cp-ar-zoom-in' : 'cp-ar-zoom-out',
       };
-      const btn = document.getElementById(zoomMap[activePane]);
+      const btn = document.getElementById(zoomMap[paneTarget]);
       if (btn) { e.preventDefault(); btn.click(); return; }
     }
 
     // Pane-scoped conflict resolution for H (3D Pan vs PCB Inactive Layers)
-    if (k === 'h') {
-      if (is3dMounted && (activePane === '3d' || !isPcbMounted)) {
+    if (sk === 'h') {
+      if (is3dMounted && (paneTarget === '3d' || (!isStandardMode && !isPcbMounted))) {
         e.preventDefault();
         v3d.spatialTool = 'pan';
         update3dModeButtons();
         return;
       }
-      if (isPcbMounted) {
+      if (isPcbMounted && (paneTarget === 'pcb' || !isStandardMode)) {
         e.preventDefault();
         const order = ['normal', 'dim', 'hide'];
         setDimMode(order[(order.indexOf(state.dimMode) + 1) % order.length]);
@@ -9263,13 +9503,13 @@ window.initAccessibleTablist = initAccessibleTablist;
     }
 
     // Pane-scoped conflict resolution for F (Live AR Start/Stop vs 3D Fit)
-    if (k === 'f') {
-      if (isArMounted && (activePane === 'ar' || !is3dMounted) && arFreezeBtn) {
+    if (sk === 'f') {
+      if (isArMounted && (paneTarget === 'ar' || (!isStandardMode && !is3dMounted)) && arFreezeBtn) {
         e.preventDefault();
         arFreezeBtn.click();
         return;
       }
-      if (is3dMounted) {
+      if (is3dMounted && (paneTarget === '3d' || !isStandardMode)) {
         e.preventDefault();
         document.getElementById('cp-3d-fit')?.click();
         return;
@@ -9277,13 +9517,13 @@ window.initAccessibleTablist = initAccessibleTablist;
     }
 
     // Pane-scoped conflict resolution for T (Live AR Light vs 3D Top View)
-    if (k === 't') {
-      if (isArMounted && (activePane === 'ar' || !is3dMounted) && arTorchBtn) {
+    if (sk === 't') {
+      if (isArMounted && (paneTarget === 'ar' || (!isStandardMode && !is3dMounted)) && arTorchBtn) {
         e.preventDefault();
         arTorchBtn.click();
         return;
       }
-      if (is3dMounted) {
+      if (is3dMounted && (paneTarget === '3d' || !isStandardMode)) {
         e.preventDefault();
         set3dViewPreset('top');
         return;
@@ -9291,11 +9531,11 @@ window.initAccessibleTablist = initAccessibleTablist;
     }
 
     // 3D-specific hotkeys
-    if (is3dMounted) {
-      if (k === 'i' || k === 'p') { e.preventDefault(); set3dViewPreset('iso'); return; }
-      if (k === 'b') { e.preventDefault(); set3dViewPreset('bottom'); return; }
-      if (k === 'o') { e.preventDefault(); v3d.spatialTool = 'orbit'; update3dModeButtons(); return; }
-      if (k === 'x') {
+    if (is3dMounted && (!isStandardMode || focusedPane === '3d')) {
+      if (sk === 'i' || sk === 'p') { e.preventDefault(); set3dViewPreset('iso'); return; }
+      if (sk === 'b') { e.preventDefault(); set3dViewPreset('bottom'); return; }
+      if (sk === 'o') { e.preventDefault(); v3d.spatialTool = 'orbit'; update3dModeButtons(); return; }
+      if (sk === 'x') {
         e.preventDefault();
         v3d.xrayActive = !v3d.xrayActive;
         v3d.tgt.xray = v3d.xrayActive ? 1 : 0;
@@ -9303,68 +9543,38 @@ window.initAccessibleTablist = initAccessibleTablist;
         request3dRender();
         return;
       }
-      if (e.key === ' ' && (activePane === '3d' || (!isSchMounted && !isPcbMounted && !isArMounted))) {
-        e.preventDefault();
-        set3dViewPreset('top', true);
-        return;
+      if (sk === ' ') {
+        if (isStandardMode && ae && ae !== document.getElementById('cp-view-3d') && ae.matches && ae.matches('button, a[href], summary, [role="button"], [role="tab"], [role="menuitem"], [role="menuitemradio"], [role="checkbox"], [role="switch"]')) {
+          return;
+        }
+        if (paneTarget === '3d' || (!isStandardMode && !isSchMounted && !isPcbMounted && !isArMounted)) {
+          e.preventDefault();
+          set3dViewPreset('top', true);
+          return;
+        }
       }
     }
 
     // Live AR-specific hotkeys
-    if (isArMounted) {
-      if (k === 'c') {
+    if (isArMounted && (!isStandardMode || focusedPane === 'ar')) {
+      if (sk === 'c') {
         const capBtn = document.getElementById('ar-calib-capture');
         if (capBtn && !capBtn.disabled) { e.preventDefault(); capBtn.click(); return; }
       }
-      if (k === 'r') {
+      if (sk === 'r') {
         const rstBtn = document.getElementById('ar-btn-align-reset');
         if (rstBtn) { e.preventDefault(); rstBtn.click(); return; }
       }
     }
 
     // PCB-specific hotkeys
-    if (isPcbMounted && k === 'v') {
+    if (isPcbMounted && (!isStandardMode || focusedPane === 'pcb') && sk === 'v') {
       e.preventDefault();
       if (flipBoardChk) {
         flipBoardChk.checked = !flipBoardChk.checked;
         flipBoardChk.dispatchEvent(new Event('change'));
       }
       return;
-    }
-
-    // PageUp / PageDown (both SCH sheet and PCB layer supported depending on active pane)
-    if (e.key === 'PageUp' || e.key === 'PageDown') {
-      const dsLb = document.getElementById('ds-lightbox');
-      const navPanel = document.getElementById('nav-menu-panel');
-      if (dsLb && dsLb.classList.contains('open')) return;
-      if (navPanel && !navPanel.hidden) return;
-      const delta = e.key === 'PageDown' ? 1 : -1;
-      if (isPcbMounted && (activePane === 'pcb' || !isSchMounted)) {
-        const ordered = getOrderedLayers();
-        if (ordered.length) { e.preventDefault(); stepPcbLayer(delta); return; }
-      }
-      if (isSchMounted) {
-        const pages = CP_DATA?.schematic?.pages || [];
-        if (pages.length) { e.preventDefault(); stepSchematicPage(delta); return; }
-      }
-    }
-
-    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-      const dsLb = document.getElementById('ds-lightbox');
-      const navPanel = document.getElementById('nav-menu-panel');
-      if (dsLb && dsLb.classList.contains('open')) return;
-      if (navPanel && !navPanel.hidden) return;
-      const pages = CP_DATA?.schematic?.pages || [];
-      if (!pages.length) return;
-      e.preventDefault();
-      stepSchematicPage(e.key === 'ArrowRight' ? 1 : -1);
-      return;
-    }
-    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-      const ordered = getOrderedLayers();
-      if (!ordered.length) return;
-      e.preventDefault();
-      stepPcbLayer(e.key === 'ArrowDown' ? 1 : -1);
     }
   });
 
@@ -9550,46 +9760,284 @@ window.initAccessibleTablist = initAccessibleTablist;
     });
   });
 
-  function wireSidebarResizer(handle, sidebarEl) {
-    if (!handle || !sidebarEl) return;
-    let dragging = false;
-    handle.addEventListener('pointerdown', e => {
-      dragging = true;
-      handle.classList.add('dragging');
-      sidebarEl.classList.add('resizing');
-      handle.setPointerCapture(e.pointerId);
-      e.preventDefault();
-    });
-    handle.addEventListener('pointermove', e => {
-      if (!dragging) return;
-      const bodyRect = sidebarEl.parentElement.getBoundingClientRect();
-      const side = sidebarEl.closest('#cp-pane-right') ? 'right' : 'left';
-      const minW = window.innerWidth <= 760 ? 210 : 256;
-      const maxW = Math.max(minW, bodyRect.width - 140);
-      const rawW = side === 'left' ? (e.clientX - bodyRect.left) : (bodyRect.right - e.clientX);
-      const nextW = Math.max(minW, Math.min(maxW, Math.round(rawW)));
-      sidebarEl.style.width = `${nextW}px`;
-      sidebarEl.style.flex = `0 0 ${nextW}px`;
+  function initAccessibleSplitter(cfg) {
+    const handle = cfg?.handle;
+    if (!handle) return null;
+    const isDisabled = typeof cfg.isDisabled === 'function' ? cfg.isDisabled : () => false;
+    const getDirectionSign = typeof cfg.getDirectionSign === 'function' ? cfg.getDirectionSign : () => 1;
+    const formatValueText = typeof cfg.formatValueText === 'function' ? cfg.formatValueText : (v => String(Math.round(v)));
+    const step = cfg.step || 1;
+    const largeStep = cfg.largeStep || step * 2;
+    const tolerance = cfg.presetTolerance ?? 1;
+
+    handle.setAttribute('role', 'separator');
+    handle.setAttribute('aria-orientation', 'vertical');
+    if (cfg.ariaLabel) handle.setAttribute('aria-label', cfg.ariaLabel);
+    if (cfg.ariaControls) handle.setAttribute('aria-controls', cfg.ariaControls);
+
+    // Inline single-pointer step controls revealed on focus or hover (WCAG 2.2 SC 2.5.7)
+    let controlsEl = handle.querySelector('.cp-splitter-controls');
+    let decBtn = null;
+    let incBtn = null;
+    if (!controlsEl) {
+      controlsEl = document.createElement('div');
+      controlsEl.className = 'cp-splitter-controls';
+
+      decBtn = document.createElement('button');
+      decBtn.type = 'button';
+      decBtn.className = 'cp-splitter-step-btn';
+      decBtn.textContent = '−';
+      decBtn.setAttribute('aria-label', cfg.decreaseLabel || 'Decrease panel size');
+      decBtn.title = cfg.decreaseLabel || 'Decrease panel size';
+
+      incBtn = document.createElement('button');
+      incBtn.type = 'button';
+      incBtn.className = 'cp-splitter-step-btn';
+      incBtn.textContent = '+';
+      incBtn.setAttribute('aria-label', cfg.increaseLabel || 'Increase panel size');
+      incBtn.title = cfg.increaseLabel || 'Increase panel size';
+
+      controlsEl.appendChild(decBtn);
+      controlsEl.appendChild(incBtn);
+      handle.appendChild(controlsEl);
+    } else {
+      const btns = controlsEl.querySelectorAll('.cp-splitter-step-btn');
+      decBtn = btns[0] || null;
+      incBtn = btns[1] || null;
+    }
+
+    function syncAria(valOverride) {
+      const bounds = cfg.getBounds();
+      const rawVal = typeof valOverride === 'number' && Number.isFinite(valOverride)
+        ? valOverride
+        : cfg.getValue(bounds);
+      const clamped = Math.max(bounds.min, Math.min(bounds.max, rawVal));
+      const rounded = Math.round(clamped);
+      handle.setAttribute('aria-valuemin', String(Math.round(bounds.min)));
+      handle.setAttribute('aria-valuemax', String(Math.round(bounds.max)));
+      handle.setAttribute('aria-valuenow', String(rounded));
+      handle.setAttribute('aria-valuetext', formatValueText(rounded));
+      return clamped;
+    }
+
+    function syncDisabledState(disabledOverride) {
+      const disabled = typeof disabledOverride === 'boolean' ? disabledOverride : isDisabled();
+      if (disabled) {
+        if (document.activeElement && handle.contains(document.activeElement)) {
+          document.activeElement.blur();
+        }
+        handle.removeAttribute('tabindex');
+        handle.setAttribute('aria-disabled', 'true');
+        if (decBtn) { decBtn.disabled = true; decBtn.tabIndex = -1; }
+        if (incBtn) { incBtn.disabled = true; incBtn.tabIndex = -1; }
+      } else {
+        handle.setAttribute('tabindex', '0');
+        handle.removeAttribute('aria-disabled');
+        if (decBtn) { decBtn.disabled = false; decBtn.removeAttribute('tabindex'); }
+        if (incBtn) { incBtn.disabled = false; incBtn.removeAttribute('tabindex'); }
+      }
+    }
+
+    function applyResize(targetVal, fromDrag) {
+      if (isDisabled()) return;
+      const bounds = cfg.getBounds();
+      const clamped = Math.max(bounds.min, Math.min(bounds.max, targetVal));
+      const applied = cfg.setValue(clamped, { fromDrag: Boolean(fromDrag), bounds });
+      syncAria(typeof applied === 'number' ? applied : clamped);
       markPcbInteracting();
       resizeCanvases();
       scheduleRenderAll();
+    }
+
+    function cyclePresets() {
+      if (isDisabled()) return;
+      const bounds = cfg.getBounds();
+      const presets = (cfg.getPresets ? cfg.getPresets(bounds) : [bounds.min, bounds.defaultValue, bounds.max])
+        .map(v => Math.max(bounds.min, Math.min(bounds.max, Math.round(v))))
+        .filter((v, idx, arr) => idx === 0 || Math.abs(v - arr[idx - 1]) > tolerance);
+      if (!presets.length) return;
+      const cur = cfg.getValue(bounds);
+      let next = presets.find(p => p > cur + tolerance);
+      if (next === undefined) next = presets[0];
+      applyResize(next, false);
+    }
+
+    [decBtn, incBtn].forEach((btn, idx) => {
+      if (!btn) return;
+      const dir = idx === 0 ? -1 : 1;
+      btn.addEventListener('pointerdown', e => {
+        e.stopPropagation();
+      });
+      btn.addEventListener('click', e => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (isDisabled()) return;
+        const bounds = cfg.getBounds();
+        const delta = (e.shiftKey ? largeStep : step) * dir;
+        applyResize(cfg.getValue(bounds) + delta, false);
+      });
     });
-    const endDrag = e => {
+
+    let dragging = false;
+    let moved = false;
+    let startX = 0;
+    let startY = 0;
+    let handledPointerUp = false;
+
+    handle.addEventListener('pointerdown', e => {
+      if (isDisabled()) return;
+      if (e.button !== 0) return;
+      if (controlsEl && controlsEl.contains(e.target)) return;
+      dragging = true;
+      moved = false;
+      startX = e.clientX;
+      startY = e.clientY;
+      handle.classList.add('dragging');
+      if (cfg.onDragStart) cfg.onDragStart();
+      try { handle.setPointerCapture(e.pointerId); } catch (_) {}
+      e.preventDefault();
+    });
+
+    handle.addEventListener('pointermove', e => {
+      if (!dragging || isDisabled()) return;
+      if (!moved && Math.hypot(e.clientX - startX, e.clientY - startY) > 4) {
+        moved = true;
+      }
+      if (!moved) return;
+      const bounds = cfg.getBounds();
+      const rawVal = cfg.valueFromPointer(e, bounds);
+      applyResize(rawVal, true);
+    });
+
+    const finishPointer = (e, allowClickCycle) => {
       if (!dragging) return;
+      const wasMoved = moved;
       dragging = false;
+      moved = false;
       handle.classList.remove('dragging');
-      sidebarEl.classList.remove('resizing');
+      if (cfg.onDragEnd) cfg.onDragEnd();
       try { handle.releasePointerCapture(e.pointerId); } catch (_) {}
+      if (allowClickCycle && !wasMoved && !isDisabled()) {
+        handledPointerUp = true;
+        cyclePresets();
+        setTimeout(() => { handledPointerUp = false; }, 0);
+      }
     };
-    handle.addEventListener('pointerup', endDrag);
-    handle.addEventListener('pointercancel', endDrag);
+
+    handle.addEventListener('pointerup', e => finishPointer(e, true));
+    handle.addEventListener('pointercancel', e => finishPointer(e, false));
+
+    handle.addEventListener('click', e => {
+      if (e.target !== handle || isDisabled()) return;
+      if (handledPointerUp) {
+        handledPointerUp = false;
+        return;
+      }
+      cyclePresets();
+    });
+
+    handle.addEventListener('keydown', e => {
+      if (e.target !== handle || isDisabled()) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const bounds = cfg.getBounds();
+      const cur = cfg.getValue(bounds);
+      const delta = e.shiftKey ? largeStep : step;
+      const sign = getDirectionSign();
+      let next = null;
+      if (e.key === 'ArrowLeft') {
+        next = cur - delta * sign;
+      } else if (e.key === 'ArrowRight') {
+        next = cur + delta * sign;
+      } else if (e.key === 'Home') {
+        next = bounds.min;
+      } else if (e.key === 'End') {
+        next = bounds.max;
+      } else if (e.key === 'Enter') {
+        next = bounds.defaultValue;
+      }
+      if (next === null) return;
+      e.preventDefault();
+      e.stopPropagation();
+      applyResize(next, false);
+    });
+
+    syncDisabledState();
+    syncAria();
+
+    return {
+      syncAria,
+      syncDisabledState,
+      applyResize,
+    };
+  }
+
+  function wireSidebarResizer(handle, sidebarEl, panelName) {
+    if (!handle || !sidebarEl) return null;
+    const labelName = panelName || 'sidebar panel';
+    let isDraggingSidebar = false;
+    return initAccessibleSplitter({
+      handle,
+      ariaLabel: `Resize ${labelName}`,
+      ariaControls: sidebarEl.id,
+      decreaseLabel: `Narrow ${labelName}`,
+      increaseLabel: `Widen ${labelName}`,
+      step: 24,
+      largeStep: 64,
+      presetTolerance: 2,
+      getBounds: () => {
+        const bodyRect = sidebarEl.parentElement ? sidebarEl.parentElement.getBoundingClientRect() : { width: 0 };
+        const minW = window.innerWidth <= 760 ? 210 : 256;
+        const maxW = bodyRect.width > 0 ? Math.max(minW, Math.round(bodyRect.width - 140)) : Math.max(minW, 600);
+        return { min: minW, max: maxW, defaultValue: minW };
+      },
+      getValue: (bounds) => {
+        const inlineW = parseFloat(sidebarEl.style.width);
+        if (Number.isFinite(inlineW) && inlineW > 0) return inlineW;
+        const rectW = sidebarEl.getBoundingClientRect().width;
+        if (rectW > 0) return Math.round(rectW);
+        return bounds.defaultValue;
+      },
+      setValue: (nextW, { fromDrag }) => {
+        const rounded = Math.round(nextW);
+        if (!fromDrag) sidebarEl.classList.add('resizing');
+        sidebarEl.style.width = `${rounded}px`;
+        sidebarEl.style.flex = `0 0 ${rounded}px`;
+        if (!fromDrag) {
+          requestAnimationFrame(() => {
+            if (!isDraggingSidebar) sidebarEl.classList.remove('resizing');
+          });
+        }
+        return rounded;
+      },
+      valueFromPointer: (e) => {
+        const bodyRect = sidebarEl.parentElement.getBoundingClientRect();
+        const side = sidebarEl.closest('#cp-pane-right') ? 'right' : 'left';
+        return side === 'left' ? (e.clientX - bodyRect.left) : (bodyRect.right - e.clientX);
+      },
+      getDirectionSign: () => (sidebarEl.closest('#cp-pane-right') ? -1 : 1),
+      getPresets: (bounds) => {
+        const narrow = bounds.min;
+        const mid = Math.min(bounds.max, Math.max(bounds.min, Math.min(340, Math.round((bounds.min + bounds.max) / 2))));
+        const wide = Math.min(bounds.max, Math.max(bounds.min, Math.min(460, bounds.max)));
+        return [narrow, mid, wide];
+      },
+      formatValueText: (val) => `${val} pixels`,
+      onDragStart: () => {
+        isDraggingSidebar = true;
+        sidebarEl.classList.add('resizing');
+      },
+      onDragEnd: () => {
+        isDraggingSidebar = false;
+        sidebarEl.classList.remove('resizing');
+      },
+    });
   }
   const view3dSbResizer = document.getElementById('cp-3d-sb-resizer');
   const arSbResizer = document.getElementById('cp-ar-sb-resizer');
-  wireSidebarResizer(schSbResizer, schSidebar);
-  wireSidebarResizer(pcbSbResizer, pcbSidebar);
-  wireSidebarResizer(view3dSbResizer, document.getElementById('cp-3d-sidebar'));
-  wireSidebarResizer(arSbResizer, document.getElementById('cp-ar-sidebar'));
+  wireSidebarResizer(schSbResizer, schSidebar, 'Schematic Properties panel');
+  wireSidebarResizer(pcbSbResizer, pcbSidebar, 'PCB Appearance panel');
+  wireSidebarResizer(view3dSbResizer, document.getElementById('cp-3d-sidebar'), '3D Model Appearance panel');
+  wireSidebarResizer(arSbResizer, document.getElementById('cp-ar-sidebar'), 'Live AR Appearance panel');
   schPanelToggle.addEventListener('click', () => toggleSchSidebar());
   document.getElementById('cp-sch-sb-close').addEventListener('click', () => toggleSchSidebar(false));
   pcbPanelToggle.addEventListener('click', () => togglePcbSidebar());
@@ -16731,35 +17179,42 @@ window.initAccessibleTablist = initAccessibleTablist;
   });
   document.getElementById('cp-pcb-fit').addEventListener('click', () => { fitPcb(); renderPcb(); });
 
-  // Draggable splitter (supports both vertical and horizontal split orientation)
+  // Accessible split-pane divider (vertical split supports drag, keyboard, click-to-cycle, and step buttons)
   const splitter = document.getElementById('cp-splitter');
   const splitEl = document.getElementById('cp-split');
   const leftPane = document.getElementById('cp-pane-left');
-  let splitDrag = false;
-  splitter.addEventListener('pointerdown', e => {
-    if (splitEl.getAttribute('data-split-dir') === 'horizontal') return;
-    splitDrag = true;
-    splitter.classList.add('dragging');
-    splitter.setPointerCapture(e.pointerId);
-  });
-  splitter.addEventListener('pointermove', e => {
-    if (!splitDrag || splitEl.getAttribute('data-split-dir') === 'horizontal') return;
-    const rect = splitEl.getBoundingClientRect();
-    const isHoriz = splitEl.getAttribute('data-split-dir') === 'horizontal';
-    const rawPct = isHoriz
-      ? ((e.clientY - rect.top) / Math.max(rect.height, 1)) * 100
-      : ((e.clientX - rect.left) / Math.max(rect.width, 1)) * 100;
-    const pct = Math.max(20, Math.min(80, rawPct));
-    leftPane.style.flex = `0 0 ${pct.toFixed(1)}%`;
-    markPcbInteracting();
-    resizeCanvases();
-    scheduleRenderAll();
-  });
-  splitter.addEventListener('pointerup', e => {
-    if (!splitDrag) return;
-    splitDrag = false;
-    splitter.classList.remove('dragging');
-    try { splitter.releasePointerCapture(e.pointerId); } catch (_) {}
+  const mainSplitterCtrl = initAccessibleSplitter({
+    handle: splitter,
+    ariaLabel: 'Resize split workspace panes',
+    ariaControls: 'cp-pane-left cp-pane-right',
+    decreaseLabel: 'Decrease left pane width',
+    increaseLabel: 'Increase left pane width',
+    step: 5,
+    largeStep: 10,
+    presetTolerance: 1,
+    isDisabled: () => splitEl?.getAttribute('data-split-dir') === 'horizontal',
+    getBounds: () => ({ min: 20, max: 80, defaultValue: 50 }),
+    getValue: () => {
+      const m = (leftPane?.style?.flex || '').match(/(\d+(?:\.\d+)?)%/);
+      if (m) return parseFloat(m[1]);
+      const splitRect = splitEl?.getBoundingClientRect();
+      const leftRect = leftPane?.getBoundingClientRect();
+      if (splitRect && splitRect.width > 0 && leftRect && leftRect.width > 0) {
+        return (leftRect.width / splitRect.width) * 100;
+      }
+      return 50;
+    },
+    setValue: (pct, { fromDrag }) => {
+      const val = fromDrag ? Number(pct.toFixed(1)) : Math.round(pct);
+      if (leftPane) leftPane.style.flex = `0 0 ${fromDrag ? val.toFixed(1) : val}%`;
+      return val;
+    },
+    valueFromPointer: (e) => {
+      const rect = splitEl.getBoundingClientRect();
+      return ((e.clientX - rect.left) / Math.max(rect.width, 1)) * 100;
+    },
+    getPresets: () => [30, 50, 70],
+    formatValueText: (val) => `${val} percent`,
   });
 
   function syncTabState() {
@@ -16838,6 +17293,11 @@ window.initAccessibleTablist = initAccessibleTablist;
     },
     syncPanelIcons: () => {
       syncAllPanelToggleIcons();
+    },
+    syncMainSplitter: (dir, valueOverride) => {
+      if (!mainSplitterCtrl) return;
+      mainSplitterCtrl.syncDisabledState(dir === 'horizontal');
+      mainSplitterCtrl.syncAria(typeof valueOverride === 'number' ? valueOverride : undefined);
     },
     onArMountedChange: (mounted) => {
       onArMountedChange(mounted);
@@ -17940,6 +18400,10 @@ __PWA_HEAD_TAGS__
       color: var(--gem-ink);
       white-space: nowrap;
     }
+    .howto-kbd.is-disabled {
+      opacity: 0.45;
+      text-decoration: line-through;
+    }
     .howto-col-comb { width: 24%; }
     .howto-col-modes { width: 18%; }
     .howto-col-pros { width: 29%; }
@@ -18796,9 +19260,14 @@ __PWA_HEAD_TAGS__
       background: var(--primary);
       color: var(--primary-ink);
     }
+    .gem-seg-btn:focus-visible,
     .howto-tabs .gem-seg-btn:focus-visible {
       outline: 2px solid var(--gem-ring, var(--primary));
       outline-offset: 2px;
+    }
+    .gem-shortcuts-group {
+      width: 100%;
+      min-width: 0;
     }
     @media (max-width: 440px) {
       .gem-controls-row {
@@ -20097,6 +20566,15 @@ __CROSSPROBE_PANEL_HTML__
         </button>
       </div>
 
+      <div class="gem-shortcuts-group">
+        <span class="gem-field-lbl" id="gem-shortcuts-lbl">Single-key shortcuts</span>
+        <div class="gem-seg" role="group" aria-labelledby="gem-shortcuts-lbl">
+          <button type="button" class="gem-seg-btn active" id="gem-shortcuts-standard" data-gem-shortcuts="standard" aria-pressed="true">Standard</button>
+          <button type="button" class="gem-seg-btn" id="gem-shortcuts-altshift" data-gem-shortcuts="alt-shift" aria-pressed="false">Alt+Shift</button>
+          <button type="button" class="gem-seg-btn" id="gem-shortcuts-off" data-gem-shortcuts="off" aria-pressed="false">Off</button>
+        </div>
+      </div>
+
       <div class="gem-controls-row">
         <div class="gem-theme-group">
           <span class="gem-field-lbl">Theme</span>
@@ -20466,7 +20944,7 @@ __CROSSPROBE_PANEL_HTML__
 
         <!-- Tab 2: Hotkeys -->
         <div class="howto-panel" id="howto-panel-2" data-howto-panel="2" role="tabpanel" aria-labelledby="howto-tab-2">
-          <p class="howto-intro">Single-key shortcuts for overlapping keys (<code>H</code>, <code>F</code>, <code>T</code>, <code>Home</code>, <code>+</code>/<code>-</code>, <code>PageUp</code>/<code>PageDown</code>) act on the hovered or active pane.</p>
+          <p class="howto-intro" id="howto-hotkeys-intro">Pane-local single-key shortcuts act on the focused pane. Change shortcut mode in Settings.</p>
           <table class="howto-table">
             <colgroup>
               <col class="howto-col-key" />
@@ -20487,17 +20965,17 @@ __CROSSPROBE_PANEL_HTML__
                 <td>Open Search overlay (RefDes, MPN, value, net).</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">A</span></td>
+                <td><span class="howto-kbd howto-single-key" data-single-key="A">A</span></td>
                 <td>Global</td>
                 <td>Open Add files window.</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">?</span> / <span class="howto-kbd">F1</span></td>
+                <td><span class="howto-kbd howto-single-key" data-single-key="?">?</span> / <span class="howto-kbd">F1</span></td>
                 <td>Global</td>
                 <td>Open How to use window.</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">1</span> &ndash; <span class="howto-kbd">5</span></td>
+                <td><span class="howto-kbd howto-single-key" data-single-key="1">1</span> &ndash; <span class="howto-kbd howto-single-key" data-single-key="5">5</span></td>
                 <td>Global</td>
                 <td>Switch view mode: <code>1</code> Cross-probe, <code>2</code> SCH, <code>3</code> PCB, <code>4</code> 3D, <code>5</code> Live AR.</td>
               </tr>
@@ -20522,9 +21000,9 @@ __CROSSPROBE_PANEL_HTML__
                 <td>Fit active view (page, board, 3D model, or AR).</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">+</span> / <span class="howto-kbd">-</span></td>
-                <td>Active pane</td>
-                <td>Zoom in or zoom out the active pane.</td>
+                <td><span class="howto-kbd howto-single-key" data-single-key="+">+</span> / <span class="howto-kbd howto-single-key" data-single-key="-">-</span></td>
+                <td>Focused pane</td>
+                <td>Zoom in or zoom out the focused pane.</td>
               </tr>
               <tr>
                 <td><span class="howto-kbd">&larr;</span> / <span class="howto-kbd">&rarr;</span> or <span class="howto-kbd">PgUp</span> / <span class="howto-kbd">PgDn</span></td>
@@ -20537,12 +21015,12 @@ __CROSSPROBE_PANEL_HTML__
                 <td>Previous or next PCB layer (or Search result).</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">H</span></td>
+                <td><span class="howto-kbd howto-single-key" data-single-key="H">H</span></td>
                 <td>PCB</td>
                 <td>Cycle inactive layer display: Normal, Dim, Hide.</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">V</span></td>
+                <td><span class="howto-kbd howto-single-key" data-single-key="V">V</span></td>
                 <td>PCB</td>
                 <td>Flip board view (top or bottom mirror).</td>
               </tr>
@@ -20552,37 +21030,37 @@ __CROSSPROBE_PANEL_HTML__
                 <td>Standard 3D views: <code>1</code> Front, <code>2</code> Back, <code>3</code> Left, <code>4</code> Right, <code>5</code> Top, <code>6</code> Bottom, <code>7</code> Isometric.</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">T</span> / <span class="howto-kbd">B</span></td>
+                <td><span class="howto-kbd howto-single-key" data-single-key="T">T</span> / <span class="howto-kbd howto-single-key" data-single-key="B">B</span></td>
                 <td>3D</td>
                 <td>Set 3D camera to Top or Bottom view.</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">I</span> / <span class="howto-kbd">P</span></td>
+                <td><span class="howto-kbd howto-single-key" data-single-key="I">I</span> / <span class="howto-kbd howto-single-key" data-single-key="P">P</span></td>
                 <td>3D</td>
                 <td>Change between Isometric (Orthographic) and Perspective projection.</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">O</span> / <span class="howto-kbd">H</span></td>
+                <td><span class="howto-kbd howto-single-key" data-single-key="O">O</span> / <span class="howto-kbd howto-single-key" data-single-key="H">H</span></td>
                 <td>3D</td>
                 <td>Activate 3D Orbit or Pan tool.</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">F</span> / <span class="howto-kbd">Space</span></td>
+                <td><span class="howto-kbd howto-single-key" data-single-key="F">F</span> / <span class="howto-kbd howto-single-key" data-single-key="Space">Space</span></td>
                 <td>3D</td>
                 <td><code>F</code> fits the 3D model. <code>Space</code> sets default Top view and fits.</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">X</span></td>
+                <td><span class="howto-kbd howto-single-key" data-single-key="X">X</span></td>
                 <td>3D</td>
                 <td>Set 3D X-Ray mode ON or OFF.</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">F</span> / <span class="howto-kbd">T</span></td>
+                <td><span class="howto-kbd howto-single-key" data-single-key="F">F</span> / <span class="howto-kbd howto-single-key" data-single-key="T">T</span></td>
                 <td>Live AR</td>
                 <td><code>F</code> starts or stops Live AR. <code>T</code> sets camera light ON or OFF.</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">C</span> / <span class="howto-kbd">R</span> / <span class="howto-kbd">Enter</span></td>
+                <td><span class="howto-kbd howto-single-key" data-single-key="C">C</span> / <span class="howto-kbd howto-single-key" data-single-key="R">R</span> / <span class="howto-kbd">Enter</span></td>
                 <td>Live AR</td>
                 <td><code>C</code> captures calibration frame. <code>R</code> clears alignment. <code>Enter</code> confirms PCB contour.</td>
               </tr>
@@ -20658,6 +21136,9 @@ GEMINI_SHELL_JS = r"""
   const themeAutoBtn = document.getElementById('gem-theme-auto');
   const themeLightBtn = document.getElementById('gem-theme-light');
   const themeDarkBtn = document.getElementById('gem-theme-dark');
+  const shortcutsStandardBtn = document.getElementById('gem-shortcuts-standard');
+  const shortcutsAltShiftBtn = document.getElementById('gem-shortcuts-altshift');
+  const shortcutsOffBtn = document.getElementById('gem-shortcuts-off');
   const dropzone = document.getElementById('gem-dropzone');
   const dropzoneIconUpload = document.getElementById('gem-dropzone-icon-upload');
   const dropzoneIconReady = document.getElementById('gem-dropzone-icon-ready');
@@ -21094,6 +21575,7 @@ GEMINI_SHELL_JS = r"""
   if (modalInstallBtn) modalInstallBtn.addEventListener('click', triggerOneClickInstall);
 
   const THEME_KEY = 'sch_odb_viewer_theme_v1';
+  const SHORTCUT_MODE_KEY = window.__XPROBE_SHORTCUTS__?.STORAGE_KEY || 'sch_odb_viewer_shortcut_mode_v1';
 
   const esc = (s) => String(s ?? '')
     .replace(/&/g, '&amp;')
@@ -21361,6 +21843,7 @@ GEMINI_SHELL_JS = r"""
       if (cpLeftPane && currentViewMode === 'split') {
         cpLeftPane.style.flex = '0 0 50%';
       }
+      window.__CP_API__?.syncMainSplitter?.(dir, 50);
       if (forceResize) triggerResize();
     }
   }
@@ -21470,7 +21953,10 @@ GEMINI_SHELL_JS = r"""
     closePaneModePopups();
     if (cpSplitEl) {
       cpSplitEl.setAttribute('data-view-mode', m);
-      if (m === 'split' && cpLeftPane) cpLeftPane.style.flex = '0 0 50%';
+      if (m === 'split' && cpLeftPane) {
+        cpLeftPane.style.flex = '0 0 50%';
+        window.__CP_API__?.syncMainSplitter?.(cpSplitEl.getAttribute('data-split-dir') || lastSplitDir, 50);
+      }
     }
     mountViewsForState();
     [
@@ -21818,12 +22304,96 @@ GEMINI_SHELL_JS = r"""
   const howtoModeCards = howtoModeTrack ? Array.from(howtoModeTrack.querySelectorAll('.howto-mode-card')) : [];
   const isMacPlatform = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
   const modLabel = isMacPlatform ? 'Cmd' : 'Ctrl';
+  const altShiftLabel = isMacPlatform ? 'Option+Shift' : 'Alt+Shift';
+  const howtoHotkeysIntro = document.getElementById('howto-hotkeys-intro');
   if (howtoModal) {
     howtoModal.querySelectorAll('.howto-mod-key').forEach((el) => {
       const suffix = el.getAttribute('data-mod-key') || '';
       el.textContent = `${modLabel}+${suffix}`;
     });
   }
+
+  function syncShortcutUi(mode) {
+    const m = (mode === 'alt-shift' || mode === 'off' || mode === 'standard') ? mode : 'standard';
+    if (shortcutsStandardBtn) {
+      shortcutsStandardBtn.classList.toggle('active', m === 'standard');
+      shortcutsStandardBtn.setAttribute('aria-pressed', String(m === 'standard'));
+    }
+    if (shortcutsAltShiftBtn) {
+      shortcutsAltShiftBtn.classList.toggle('active', m === 'alt-shift');
+      shortcutsAltShiftBtn.setAttribute('aria-pressed', String(m === 'alt-shift'));
+    }
+    if (shortcutsOffBtn) {
+      shortcutsOffBtn.classList.toggle('active', m === 'off');
+      shortcutsOffBtn.setAttribute('aria-pressed', String(m === 'off'));
+    }
+    if (howtoModal) {
+      howtoModal.querySelectorAll('.howto-single-key').forEach((el) => {
+        const baseKey = el.getAttribute('data-single-key') || '';
+        if (m === 'alt-shift') {
+          el.textContent = `${altShiftLabel}+${baseKey}`;
+          el.classList.remove('is-disabled');
+          el.removeAttribute('aria-disabled');
+          el.removeAttribute('title');
+        } else if (m === 'off') {
+          el.textContent = baseKey;
+          el.classList.add('is-disabled');
+          el.setAttribute('aria-disabled', 'true');
+          el.setAttribute('title', 'Single-key shortcuts are Off in Settings');
+        } else {
+          el.textContent = baseKey;
+          el.classList.remove('is-disabled');
+          el.removeAttribute('aria-disabled');
+          el.removeAttribute('title');
+        }
+      });
+    }
+    if (howtoHotkeysIntro) {
+      if (m === 'alt-shift') {
+        howtoHotkeysIntro.textContent = `Single-key shortcuts require ${altShiftLabel}. Change shortcut mode in Settings.`;
+      } else if (m === 'off') {
+        howtoHotkeysIntro.textContent = `Single-key shortcuts are Off in Settings. Non-character keys (Esc, F1, Home, PageUp/PageDown, arrows) and ${modLabel} shortcuts remain active.`;
+      } else {
+        howtoHotkeysIntro.textContent = 'Pane-local single-key shortcuts act on the focused pane. Change shortcut mode in Settings.';
+      }
+    }
+    const isTouch = isTouchMobilePlatform();
+    const nextAddTip = isTouch || m === 'off'
+      ? 'Add files'
+      : (m === 'alt-shift' ? `Add files (${altShiftLabel}+A)` : 'Add files (A)');
+    if (addFilesTip) addFilesTip.textContent = nextAddTip;
+    if (addFilesBtn) {
+      addFilesBtn.setAttribute('aria-label', nextAddTip);
+      if (m === 'off') addFilesBtn.removeAttribute('aria-keyshortcuts');
+      else if (m === 'alt-shift') addFilesBtn.setAttribute('aria-keyshortcuts', 'Alt+Shift+a');
+      else addFilesBtn.setAttribute('aria-keyshortcuts', 'a');
+    }
+    if (topbarAddBtn) topbarAddBtn.setAttribute('title', nextAddTip);
+  }
+
+  function applyShortcutMode(mode, opts = {}) {
+    const m = (mode === 'alt-shift' || mode === 'off' || mode === 'standard') ? mode : 'standard';
+    if (window.__XPROBE_SHORTCUTS__) {
+      window.__XPROBE_SHORTCUTS__.setMode(m);
+    }
+    syncShortcutUi(m);
+    if (!opts.skipPersist) {
+      try { localStorage.setItem(SHORTCUT_MODE_KEY, m); } catch (_) {}
+    }
+  }
+
+  let initialShortcutMode = window.__XPROBE_SHORTCUTS__ ? window.__XPROBE_SHORTCUTS__.getMode() : 'standard';
+  try {
+    const savedShortcutMode = localStorage.getItem(SHORTCUT_MODE_KEY);
+    if (savedShortcutMode === 'standard' || savedShortcutMode === 'alt-shift' || savedShortcutMode === 'off') {
+      initialShortcutMode = savedShortcutMode;
+    }
+  } catch (_) {}
+  applyShortcutMode(initialShortcutMode, { skipPersist: true });
+
+  if (shortcutsStandardBtn) shortcutsStandardBtn.addEventListener('click', () => applyShortcutMode('standard'));
+  if (shortcutsAltShiftBtn) shortcutsAltShiftBtn.addEventListener('click', () => applyShortcutMode('alt-shift'));
+  if (shortcutsOffBtn) shortcutsOffBtn.addEventListener('click', () => applyShortcutMode('off'));
 
   let howtoStep = 0;
 
@@ -21942,7 +22512,7 @@ GEMINI_SHELL_JS = r"""
       openSearch();
       return;
     }
-    if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key) {
+    if (e.key) {
       const ae = document.activeElement;
       if (ae && (['INPUT', 'SELECT', 'TEXTAREA'].includes(ae.tagName) || ae.isContentEditable)) return;
       const anyModalOpen = Boolean(
@@ -21956,8 +22526,19 @@ GEMINI_SHELL_JS = r"""
         document.getElementById('ds-lightbox')?.classList.contains('open')
       );
       if (anyModalOpen) return;
-      const k = e.key.toLowerCase();
-      if (k === 'a') {
+      // F1 is a non-character function key and stays active in all shortcut modes
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'F1') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeTopbarPopups();
+        collapseIfCompact();
+        openHowto();
+        return;
+      }
+      const shortcutsApi = window.__XPROBE_SHORTCUTS__;
+      const sk = shortcutsApi ? shortcutsApi.resolveSingleKey(e) : '';
+      if (!sk) return;
+      if (sk === 'a') {
         e.preventDefault();
         e.stopPropagation();
         closeTopbarPopups();
@@ -21965,7 +22546,7 @@ GEMINI_SHELL_JS = r"""
         openAddFiles();
         return;
       }
-      if (e.key === '?' || e.key === 'F1') {
+      if (sk === '?') {
         e.preventDefault();
         e.stopPropagation();
         closeTopbarPopups();
@@ -21974,11 +22555,11 @@ GEMINI_SHELL_JS = r"""
         return;
       }
       const modeMap = { '1': 'split', '2': 'sch', '3': 'pcb', '4': '3d', '5': 'ar' };
-      if (modeMap[e.key]) {
+      if (modeMap[sk]) {
         e.preventDefault();
         e.stopPropagation();
         closeTopbarPopups();
-        setViewMode(modeMap[e.key]);
+        setViewMode(modeMap[sk]);
       }
     }
   }, true);
@@ -22575,6 +23156,7 @@ GEMINI_SHELL_JS = r"""
     try {
       localStorage.removeItem(LEGACY_FOLDER_KEY);
       localStorage.removeItem(THEME_KEY);
+      localStorage.removeItem(SHORTCUT_MODE_KEY);
       AR_SETTINGS_LS_KEYS.forEach((k) => localStorage.removeItem(k));
     } catch (_) {}
     clearStorageByPrefixes(localStorage, ENGINEERING_LS_PREFIXES.concat(AR_SETTINGS_LS_PREFIXES));
@@ -22608,6 +23190,7 @@ GEMINI_SHELL_JS = r"""
         }
       } catch (_) {}
       applyTheme('auto', { skipPersist: true });
+      applyShortcutMode('standard', { skipPersist: true });
       try { window.__CP_API__?.clearArSettingsState?.(); } catch (_) {}
       stagedFiles = { sch: null, odb: null, bom: null, netlist: null, schCcz: null, pcbCcz: null, model3d: null, model3dLib: null };
       setDropzoneReady(false);
