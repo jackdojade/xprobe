@@ -9170,6 +9170,46 @@ function emptySchematicStub() {
   };
 }
 
+async function parseNetlistWithWorker(netlistFile) {
+  if (!netlistFile) return null;
+  const worker = createProcessorWorkerClient();
+  if (worker) {
+    try {
+      const buf = await netlistFile.arrayBuffer();
+      return await worker.call('parseNetlist', { buffer: buf, name: netlistFile.name }, [buf]);
+    } catch (_) {
+      // Fallback to main thread
+    } finally {
+      worker.terminate();
+    }
+  }
+  return await parseNetlistFile(netlistFile);
+}
+
+async function parse3dWithWorker(model3dFile, model3dLibFile) {
+  if (!model3dFile) return null;
+  const worker = createProcessorWorkerClient();
+  if (worker) {
+    try {
+      const buf = await model3dFile.arrayBuffer();
+      const transfer = [buf];
+      const payload = { buffer: buf, name: model3dFile.name };
+      if (model3dLibFile) {
+        const libBuf = await model3dLibFile.arrayBuffer();
+        payload.libBuffer = libBuf;
+        payload.libName = model3dLibFile.name;
+        transfer.push(libBuf);
+      }
+      return await worker.call('parse3d', payload, transfer);
+    } catch (_) {
+      // Fallback to main thread
+    } finally {
+      worker.terminate();
+    }
+  }
+  return await parse3dModelFile(model3dFile, model3dLibFile || null);
+}
+
 async function processDesignFilesOffline(files, onProgress) {
   const report = (msg) => {
     if (typeof onProgress === 'function') onProgress(msg);
@@ -9184,23 +9224,40 @@ async function processDesignFilesOffline(files, onProgress) {
     const bom = {};
     let edifParts = {};
     let edifNetPins = {};
+    const hasModel3d = Boolean(files && files.model3d);
 
-    if (hasPcbCcz) {
-      const parsedPcb = await parsePcbCczFile(files.pcbCcz, report);
+    const stageLabels = [];
+    if (hasPcbCcz) stageLabels.push('VisECAD PCB');
+    if (files.netlist) stageLabels.push('Netlist');
+    if (files.bom) stageLabels.push('BOM');
+    if (hasModel3d) stageLabels.push('3D model');
+    if (stageLabels.length) {
+      report(
+        stageLabels.length > 1
+          ? `Parsing ${stageLabels.join(' + ')} in parallel...`
+          : `Parsing ${stageLabels[0]}...`
+      );
+    }
+
+    // Dispatch worker-backed stages first so postMessage starts before main-thread DOMParser work.
+    const [parsedEdif, parsedModel3d, parsedPcb, xlsxBom] = await Promise.all([
+      parseNetlistWithWorker(files.netlist),
+      parse3dWithWorker(files.model3d, files.model3dLib || null),
+      hasPcbCcz ? parsePcbCczFile(files.pcbCcz, stageLabels.length > 1 ? null : report) : Promise.resolve(null),
+      files.bom ? parseBomXlsxFile(files.bom) : Promise.resolve(null),
+    ]);
+
+    if (parsedPcb) {
       pcb = parsedPcb.pcb;
       Object.assign(bom, parsedPcb.cczBom);
     }
 
-    if (files.netlist) {
-      report('Parsing optional netlist...');
-      const parsedEdif = await parseNetlistFile(files.netlist);
+    if (parsedEdif) {
       edifParts = parsedEdif.edifParts || {};
       edifNetPins = parsedEdif.edifNetPins || {};
     }
 
-    if (files.bom) {
-      report('Merging optional BOM Excel spreadsheet...');
-      const xlsxBom = await parseBomXlsxFile(files.bom);
+    if (xlsxBom) {
       for (const [ref, entry] of Object.entries(xlsxBom)) {
         if (isUnsafeKey(ref)) continue;
         if (Object.prototype.hasOwnProperty.call(bom, ref)) {
@@ -9262,11 +9319,9 @@ async function processDesignFilesOffline(files, onProgress) {
       files.bom ? files.bom.name : '',
       hasPcbCcz ? files.pcbCcz.name : ''
     );
-    let model3d = null;
-    if (files.model3d) {
-      report(`Parsing 3D model (${files.model3d.name})...`);
-      model3d = await parse3dModelFile(files.model3d, files.model3dLib || null);
-      if (model3d && pcb) align3dModelWithPcb(model3d, pcb);
+    const model3d = parsedModel3d || null;
+    if (model3d && pcb) {
+      align3dModelWithPcb(model3d, pcb);
     }
     const dataset = {
       design_id: designId,
@@ -9276,7 +9331,7 @@ async function processDesignFilesOffline(files, onProgress) {
         pcb_ccz: hasPcbCcz ? files.pcbCcz.name : '',
         bom_xlsx: files.bom ? files.bom.name : '',
         edif: files.netlist ? files.netlist.name : '',
-        model3d: files.model3d ? files.model3d.name : '',
+        model3d: hasModel3d ? files.model3d.name : '',
       },
       pcb,
       schematic,
@@ -9336,51 +9391,14 @@ async function processDesignFilesOffline(files, onProgress) {
     return await parseFabricationFile(files.odb);
   };
 
-  const runEdif = async () => {
-    if (!files.netlist) return null;
-    const worker = createProcessorWorkerClient();
-    if (worker) {
-      try {
-        const buf = await files.netlist.arrayBuffer();
-        const res = await worker.call('parseNetlist', { buffer: buf, name: files.netlist.name }, [buf]);
-        return res;
-      } catch (_) {
-        // Fallback to main thread
-      } finally {
-        worker.terminate();
-      }
-    }
-    return await parseNetlistFile(files.netlist);
-  };
+  const runEdif = () => parseNetlistWithWorker(files.netlist);
 
   const runBom = async () => {
     if (!files.bom) return null;
     return await parseBomXlsxFile(files.bom);
   };
 
-  const runModel3d = async () => {
-    if (!hasModel3d) return null;
-    const worker = createProcessorWorkerClient();
-    if (worker) {
-      try {
-        const buf = await files.model3d.arrayBuffer();
-        const transfer = [buf];
-        const payload = { buffer: buf, name: files.model3d.name };
-        if (files.model3dLib) {
-          const libBuf = await files.model3dLib.arrayBuffer();
-          payload.libBuffer = libBuf;
-          payload.libName = files.model3dLib.name;
-          transfer.push(libBuf);
-        }
-        return await worker.call('parse3d', payload, transfer);
-      } catch (_) {
-        // Fallback to main thread
-      } finally {
-        worker.terminate();
-      }
-    }
-    return await parse3dModelFile(files.model3d, files.model3dLib || null);
-  };
+  const runModel3d = () => parse3dWithWorker(files.model3d, files.model3dLib || null);
 
   parseTasks.push(runOdb(), runEdif(), runBom(), runModel3d());
   const [parsedOdb, parsedEdif, xlsxBom, parsedModel3d] = await Promise.all(parseTasks);
