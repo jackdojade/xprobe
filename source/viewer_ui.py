@@ -10,6 +10,18 @@ from __future__ import annotations
 
 CROSSPROBE_CSS = r"""
 /* ── SCHEMATIC <-> PCB CROSS-PROBE VIEWER ────────────────────────────── */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
 .cp-workspace,
 .cp-workspace * {
   box-sizing: border-box;
@@ -65,6 +77,12 @@ body.cp-fullwidth #panel-cross-probe {
 .cp-pane-left {
   flex: 0 0 50%;
   background: var(--surface);
+  transition: flex-basis 0.28s cubic-bezier(0.2, 0, 0, 1);
+}
+.cp-pane-left.resizing,
+.cp-split[data-split-dir="horizontal"] .cp-pane-left,
+.cp-split:not([data-view-mode="split"]) .cp-pane-left {
+  transition: none !important;
 }
 .cp-pane-right {
   flex: 1 1 50%;
@@ -72,6 +90,7 @@ body.cp-fullwidth #panel-cross-probe {
   color: #E6EDF3;
 }
 .cp-view {
+  position: relative;
   display: flex;
   flex-direction: column;
   width: 100%;
@@ -79,6 +98,18 @@ body.cp-fullwidth #panel-cross-probe {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+}
+.cp-view:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+.cp-view:focus-visible::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--primary);
+  pointer-events: none;
+  z-index: 50;
 }
 .cp-view-sch {
   background: var(--surface);
@@ -100,11 +131,91 @@ body.cp-fullwidth #panel-cross-probe {
   border-right: 1px solid var(--line);
   cursor: col-resize;
   position: relative;
+  z-index: 6;
+  touch-action: none;
   transition: background 0.15s;
 }
 .cp-splitter:hover,
-.cp-splitter.dragging {
+.cp-splitter.dragging,
+.cp-splitter:focus-within {
   background: var(--primary);
+  z-index: 30;
+}
+.cp-splitter:focus-visible {
+  background: var(--primary);
+  outline: 2px solid var(--gem-ring, var(--primary));
+  outline-offset: 1px;
+  z-index: 30;
+}
+.cp-splitter-controls {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 6px;
+  background: var(--surface-elevated, #282A2C);
+  border: 1px solid var(--line-strong, #5F6368);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 35;
+  transition: opacity 0.14s ease;
+}
+.cp-splitter:hover > .cp-splitter-controls,
+.cp-splitter:focus-visible > .cp-splitter-controls,
+.cp-splitter:focus-within > .cp-splitter-controls,
+.cp-sb-resizer:hover > .cp-splitter-controls,
+.cp-sb-resizer:focus-visible > .cp-splitter-controls,
+.cp-sb-resizer:focus-within > .cp-splitter-controls {
+  opacity: 1;
+  pointer-events: auto;
+}
+.cp-splitter.dragging > .cp-splitter-controls,
+.cp-sb-resizer.dragging > .cp-splitter-controls {
+  opacity: 0;
+  pointer-events: none;
+}
+.cp-splitter-step-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+  margin: 0;
+  border: 1px solid var(--line, #3C4043);
+  border-radius: 4px;
+  background: var(--surface, #1E1F20);
+  color: var(--ink, #E3E3E3);
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+.cp-splitter-step-btn:hover:not(:disabled) {
+  background: var(--primary);
+  color: var(--primary-ink, #062E6F);
+  border-color: var(--primary);
+}
+.cp-splitter-step-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+.cp-splitter-step-btn:focus-visible {
+  outline: 2px solid var(--gem-ring, var(--primary));
+  outline-offset: 1px;
+  background: var(--primary);
+  color: var(--primary-ink, #062E6F);
+  border-color: var(--primary);
 }
 .cp-pane-head {
   position: relative;
@@ -628,11 +739,20 @@ body.cp-fullwidth #panel-cross-probe {
   cursor: col-resize;
   position: relative;
   z-index: 5;
+  touch-action: none;
   transition: background 0.14s;
 }
 .cp-sb-resizer:hover,
-.cp-sb-resizer.dragging {
+.cp-sb-resizer.dragging,
+.cp-sb-resizer:focus-within {
   background: var(--primary);
+  z-index: 30;
+}
+.cp-sb-resizer:focus-visible {
+  background: var(--primary);
+  outline: 2px solid var(--gem-ring, var(--primary));
+  outline-offset: 1px;
+  z-index: 30;
 }
 .cp-sb-resizer[hidden] {
   display: none !important;
@@ -783,6 +903,37 @@ body.cp-fullwidth #panel-cross-probe {
   border-left-color: #60A5FA;
   color: #FFFFFF;
 }
+.cp-kc-layer-row.cp-sb-row {
+  padding: 0 8px;
+  gap: 6px;
+  cursor: default;
+}
+.cp-kc-layer-row.cp-sb-row > .cp-sb-row-btn {
+  padding: 3px 0;
+}
+.cp-sb-row-btn {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 3px 8px;
+  background: transparent;
+  border: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+  border-radius: 3px;
+}
+.cp-sb-row-btn:focus-visible,
+.cp-tree-root:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+  border-radius: 3px;
+}
 .cp-kc-arrow {
   width: 10px;
   font-size: 10px;
@@ -812,6 +963,11 @@ body.cp-fullwidth #panel-cross-probe {
 .cp-kc-swatch-pick:hover {
   transform: scale(1.18);
   box-shadow: 0 0 0 1.5px rgba(96, 165, 250, 0.9);
+}
+.cp-kc-swatch-pick:has(input:focus-visible) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  transform: scale(1.18);
 }
 .cp-kc-swatch-pick input[type="color"] {
   position: absolute;
@@ -877,6 +1033,12 @@ body.cp-fullwidth #panel-cross-probe {
 }
 .cp-kc-eye.off {
   opacity: 0.32;
+}
+.cp-kc-eye:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+  border-radius: 3px;
+  opacity: 1;
 }
 .cp-kc-eye svg {
   width: 14px;
@@ -1281,6 +1443,13 @@ body.cp-fullwidth #panel-cross-probe {
   cursor: pointer;
   user-select: none;
 }
+.cp-tree-node.cp-sb-row {
+  padding: 0;
+  cursor: default;
+}
+.cp-tree-node.cp-sb-row > .cp-sb-row-btn {
+  padding: 3px 10px 3px 20px;
+}
 .cp-tree-node:hover {
   background: #36383B;
 }
@@ -1396,6 +1565,9 @@ body.cp-fullwidth #panel-cross-probe {
   border-bottom: 1px solid var(--line);
   cursor: default;
   pointer-events: none;
+}
+.cp-split[data-split-dir="horizontal"] .cp-splitter > .cp-splitter-controls {
+  display: none !important;
 }
 .cp-split:not([data-view-mode="split"]) .cp-pane-right,
 .cp-split:not([data-view-mode="split"]) .cp-splitter {
@@ -2008,7 +2180,7 @@ CROSSPROBE_PANEL_HTML = r"""
         <!-- MAIN SLOT (LEFT in vertical split, TOP in horizontal split) -->
         <div class="cp-pane cp-pane-left" id="cp-pane-left">
           <!-- SCHEMATIC VIEW -->
-          <div class="cp-view cp-view-sch" id="cp-view-sch" data-cp-view="sch">
+          <div class="cp-view cp-view-sch" id="cp-view-sch" data-cp-view="sch" tabindex="0" role="region" aria-label="Schematic viewport">
             <div class="cp-pane-head">
               <div class="cp-controls">
                 <div class="cp-pane-mode-wrap" data-view-owner="sch">
@@ -2028,11 +2200,11 @@ CROSSPROBE_PANEL_HTML = r"""
                 <span class="cp-page-badge" id="cp-sch-page-lbl">Page —</span>
               </div>
               <div class="cp-controls">
-                <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-sch-prev-page" title="Previous Schematic Page (←)" aria-label="Previous Schematic Page" disabled>
+                <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-sch-prev-page" title="Previous Schematic Page (⇧←)" aria-label="Previous Schematic Page" disabled>
                   <!-- Google Material Icons: arrow_back -->
                   <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z" /></svg>
                 </button>
-                <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-sch-next-page" title="Next Schematic Page (→)" aria-label="Next Schematic Page" disabled>
+                <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-sch-next-page" title="Next Schematic Page (⇧→)" aria-label="Next Schematic Page" disabled>
                   <!-- Google Material Icons: arrow_forward -->
                   <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 4l-1.41 1.41L16.17 11H4v2h12.17l-5.58 5.59L12 20l8-8z" /></svg>
                 </button>
@@ -2064,7 +2236,7 @@ CROSSPROBE_PANEL_HTML = r"""
 
                 <div class="cp-kc-sec cp-sch-hier-sec open" id="cp-sch-hier-sec">
                   <button type="button" class="cp-kc-sec-summary" id="cp-sch-hier-toggle" aria-expanded="true">Schematic Hierarchy</button>
-                  <div class="cp-sch-hier-wrap cp-kc-scroll" id="cp-sch-hierarchy"></div>
+                  <div class="cp-sch-hier-wrap cp-kc-scroll" id="cp-sch-hierarchy" role="list" aria-labelledby="cp-sch-hier-toggle"></div>
                 </div>
 
                 <details class="cp-kc-sec" open>
@@ -2075,7 +2247,7 @@ CROSSPROBE_PANEL_HTML = r"""
                   </div>
                 </details>
               </aside>
-              <div class="cp-sb-resizer" id="cp-sch-sb-resizer" title="Drag to change the width of the Properties panel"></div>
+              <div class="cp-sb-resizer" id="cp-sch-sb-resizer" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize Schematic Properties panel" aria-controls="cp-sch-sidebar" aria-valuemin="256" aria-valuemax="600" aria-valuenow="256" aria-valuetext="256 pixels" title="Drag, click to cycle, or use Arrow keys to resize the Schematic Properties panel"></div>
 
               <!-- SCH Render Area -->
               <div class="cp-viewport" id="cp-sch-viewport">
@@ -2091,12 +2263,12 @@ CROSSPROBE_PANEL_HTML = r"""
           </div>
         </div>
 
-        <div class="cp-splitter" id="cp-splitter" title="Drag to change pane width"></div>
+        <div class="cp-splitter" id="cp-splitter" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize split workspace panes" aria-controls="cp-pane-left cp-pane-right" aria-valuemin="20" aria-valuemax="80" aria-valuenow="50" aria-valuetext="50 percent" title="Drag, click to cycle, or use Arrow keys to resize workspace panes"></div>
 
         <!-- SECONDARY SLOT (RIGHT in vertical split, BOTTOM in horizontal split) -->
         <div class="cp-pane cp-pane-right" id="cp-pane-right">
           <!-- PCB LAYOUT VIEW -->
-          <div class="cp-view cp-view-pcb" id="cp-view-pcb" data-cp-view="pcb">
+          <div class="cp-view cp-view-pcb" id="cp-view-pcb" data-cp-view="pcb" tabindex="0" role="region" aria-label="PCB layout viewport">
             <div class="cp-pane-head">
               <div class="cp-controls">
                 <div class="cp-pane-mode-wrap" data-view-owner="pcb">
@@ -2119,15 +2291,15 @@ CROSSPROBE_PANEL_HTML = r"""
                 </span>
               </div>
               <div class="cp-controls">
-                <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-pcb-ruler" title="Measure distance (Ctrl+Shift+M)" aria-label="Measure distance" aria-pressed="false">
+                <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-pcb-ruler" title="Measure distance (Ctrl+⇧+M)" aria-label="Measure distance" aria-pressed="false">
                   <!-- Google Material Icons: straighten -->
                   <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M21 6H3c-1.1 0-2 .9-2 2v8c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm0 10H3V8h2v4h2V8h2v4h2V8h2v4h2V8h2v4h2V8h2v8z"/></svg>
                 </button>
-                <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-pcb-prev-layer" title="Previous PCB Layer (↑)" aria-label="Previous PCB Layer" disabled>
+                <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-pcb-prev-layer" title="Previous PCB Layer (⇧↑)" aria-label="Previous PCB Layer" disabled>
                   <!-- Google Material Icons: arrow_upward -->
                   <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4 12l1.41 1.41L11 7.83V20h2V7.83l5.58 5.59L20 12l-8-8-8 8z" /></svg>
                 </button>
-                <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-pcb-next-layer" title="Next PCB Layer (↓)" aria-label="Next PCB Layer" disabled>
+                <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-pcb-next-layer" title="Next PCB Layer (⇧↓)" aria-label="Next PCB Layer" disabled>
                   <!-- Google Material Icons: arrow_downward -->
                   <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20 12l-1.41-1.41L13 16.17V4h-2v12.17l-5.58-5.59L4 12l8 8 8-8z" /></svg>
                 </button>
@@ -2155,7 +2327,7 @@ CROSSPROBE_PANEL_HTML = r"""
                 <div class="cp-tooltip" id="cp-pcb-tooltip"></div>
               </div>
 
-              <div class="cp-sb-resizer" id="cp-pcb-sb-resizer" title="Drag to change the width of the Appearance panel"></div>
+              <div class="cp-sb-resizer" id="cp-pcb-sb-resizer" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize PCB Appearance panel" aria-controls="cp-pcb-sidebar" aria-valuemin="256" aria-valuemax="600" aria-valuenow="256" aria-valuetext="256 pixels" title="Drag, click to cycle, or use Arrow keys to resize the PCB Appearance panel"></div>
               <!-- Right-hand KiCad Pcbnew Appearance Panel -->
               <aside class="cp-kc-sidebar pcb-right" id="cp-pcb-sidebar" aria-label="KiCad PCB Appearance">
                 <div class="cp-kc-head">
@@ -2171,18 +2343,18 @@ CROSSPROBE_PANEL_HTML = r"""
 
                 <!-- Appearance -> Layers -->
                 <div class="cp-kc-tabpane active" id="cp-app-layers" role="tabpanel" aria-labelledby="cp-pcb-tab-btn-layers">
-                  <div class="cp-kc-scroll" id="cp-kc-layers-list"></div>
+                  <div class="cp-kc-scroll" id="cp-kc-layers-list" role="list" aria-label="PCB layers"></div>
 
                   <details class="cp-kc-sec" open>
                     <summary>Layer Display Options</summary>
-                    <div class="cp-kc-opt-lbl">Inactive layers (H):</div>
+                    <div class="cp-kc-opt-lbl" id="cp-dim-lbl" data-hk-text="Inactive layers{hk:H}:">Inactive layers (H):</div>
                     <div class="cp-kc-radios" id="cp-dim-radios">
                       <label><input type="radio" name="cp-dim" value="normal" checked /> Normal</label>
                       <label><input type="radio" name="cp-dim" value="dim" /> Dim</label>
                       <label><input type="radio" name="cp-dim" value="hide" /> Hide</label>
                     </div>
                     <label class="cp-kc-chk" style="margin-bottom:6px;">
-                      <input type="checkbox" id="cp-flip-board" /> Flip board view (V)
+                      <input type="checkbox" id="cp-flip-board" /> <span id="cp-flip-board-lbl" data-hk-text="Flip board view{hk:V}">Flip board view (V)</span>
                     </label>
                     <div class="cp-kc-opt-lbl">Presets:</div>
                     <select id="cp-pcb-presets" class="cp-kc-sel-dark" aria-label="Layer presets">
@@ -2225,9 +2397,10 @@ CROSSPROBE_PANEL_HTML = r"""
                 <!-- Appearance -> Nets -->
                 <div class="cp-kc-tabpane" id="cp-app-nets" role="tabpanel" aria-labelledby="cp-pcb-tab-btn-nets">
                   <div style="padding:4px 8px;">
+                    <label for="cp-net-filter" class="sr-only">Filter PCB nets</label>
                     <input type="search" id="cp-net-filter" class="cp-kc-sel-dark" style="margin-bottom:0;" placeholder="Filter nets..." />
                   </div>
-                  <div class="cp-kc-scroll" id="cp-kc-nets-list" style="flex:1 1 55%;"></div>
+                  <div class="cp-kc-scroll" id="cp-kc-nets-list" role="list" aria-label="PCB nets" style="flex:1 1 55%;"></div>
                   <details class="cp-kc-sec" open>
                     <summary>Net Classes</summary>
                     <div id="cp-kc-netclasses"></div>
@@ -2268,7 +2441,7 @@ CROSSPROBE_PANEL_HTML = r"""
       <!-- HIDDEN POOL FOR UNMOUNTED VIEWS (3D MODEL & LIVE AR VIEW) -->
       <div class="cp-view-pool" id="cp-view-pool" aria-hidden="true">
         <!-- 3D MODEL VIEW (Dummy Blank Working Area) -->
-        <div class="cp-view cp-view-3d" id="cp-view-3d" data-cp-view="3d">
+        <div class="cp-view cp-view-3d" id="cp-view-3d" data-cp-view="3d" tabindex="0" role="region" aria-label="3D model viewport">
           <div class="cp-pane-head">
             <div class="cp-controls">
               <div class="cp-pane-mode-wrap" data-view-owner="3d">
@@ -2286,42 +2459,42 @@ CROSSPROBE_PANEL_HTML = r"""
                 <div class="cp-pane-mode-popup" role="menu" aria-label="Pane mode"></div>
               </div>
               <div class="cp-controls" id="cp-3d-view-seg" role="group" aria-label="3D camera &amp; spatial controls">
-                <button type="button" class="cp-mini-btn cp-icon-btn active" data-3d-view="top" title="Top model view (T)" aria-label="Top model view (T)">
+                <button type="button" class="cp-mini-btn cp-icon-btn active" data-3d-view="top" title="Top model view (T)" aria-label="Top model view (T)" data-hk-title="Top model view{hk:T}" data-hk-aria="Top model view{hk:T}">
                   <!-- Google Material Icons: vertical_align_top -->
                   <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 11h3v10h2V11h3l-4-4-4 4zM4 3v2h16V3H4z" /></svg>
                 </button>
-                <button type="button" class="cp-mini-btn cp-icon-btn" data-3d-view="bottom" title="Bottom model view (B)" aria-label="Bottom model view (B)">
+                <button type="button" class="cp-mini-btn cp-icon-btn" data-3d-view="bottom" title="Bottom model view (B)" aria-label="Bottom model view (B)" data-hk-title="Bottom model view{hk:B}" data-hk-aria="Bottom model view{hk:B}">
                   <!-- Google Material Icons: vertical_align_bottom -->
                   <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16 13h-3V3h-2v10H8l4 4 4-4zM4 19v2h16v-2H4z" /></svg>
                 </button>
-                <button type="button" class="cp-mini-btn cp-icon-btn active" id="cp-3d-mode-orbit" data-3d-tool="orbit" aria-pressed="true" title="Orbit mode (O) · Left-drag / 1-finger drag" aria-label="Orbit mode (O)">
+                <button type="button" class="cp-mini-btn cp-icon-btn active" id="cp-3d-mode-orbit" data-3d-tool="orbit" aria-pressed="true" title="Orbit mode (O) · Left-drag / 1-finger drag" aria-label="Orbit mode (O)" data-hk-title="Orbit mode{hk:O} · Left-drag / 1-finger drag" data-hk-aria="Orbit mode{hk:O}">
                   <!-- Google Material Icons: 3d_rotation -->
                   <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7.52 21.48C4.25 19.94 1.91 16.76 1.55 13H.05C.56 19.16 5.71 24 12 24l.66-.03-3.81-3.81-1.33 1.32zm.89-6.52c-.19 0-.37-.03-.52-.08-.16-.06-.29-.13-.4-.24-.11-.1-.2-.22-.26-.37-.06-.14-.09-.3-.09-.47h-1.3c0 .36.07.68.21.95.14.27.33.5.56.69.24.18.51.32.82.41.3.1.62.15.96.15.37 0 .72-.05 1.03-.15.32-.1.6-.25.83-.44s.42-.43.55-.72c.13-.29.2-.61.2-.97 0-.19-.02-.38-.07-.56-.05-.18-.12-.35-.23-.51-.1-.16-.24-.3-.4-.43-.17-.13-.37-.23-.61-.31.2-.09.37-.2.52-.33.15-.13.27-.27.37-.42.1-.15.17-.3.22-.46.05-.16.07-.32.07-.48 0-.36-.06-.68-.18-.96-.12-.28-.29-.51-.51-.69-.2-.19-.47-.33-.77-.43C9.1 8.05 8.76 8 8.39 8c-.36 0-.69.05-1 .16-.3.11-.57.26-.79.45-.21.19-.38.41-.51.67-.12.26-.18.54-.18.85h1.3c0-.17.03-.32.09-.45s.14-.25.25-.34c.11-.09.23-.17.38-.22.15-.05.3-.08.48-.08.4 0 .7.1.89.31.19.2.29.49.29.86 0 .18-.03.34-.08.49-.05.15-.14.27-.25.37-.11.1-.25.18-.41.24-.16.06-.36.09-.58.09H7.5v1.03h.77c.22 0 .42.02.6.07s.33.13.45.23c.12.11.22.24.29.4.07.16.1.35.1.57 0 .41-.12.72-.35.93-.23.23-.55.33-.95.33zm8.55-5.92c-.32-.33-.7-.59-1.14-.77-.43-.18-.92-.27-1.46-.27H12v8h2.3c.55 0 1.06-.09 1.51-.27.45-.18.84-.43 1.16-.76.32-.33.57-.73.74-1.19.17-.47.26-.99.26-1.57v-.4c0-.58-.09-1.1-.26-1.57-.18-.47-.43-.87-.75-1.2zm-.39 3.16c0 .42-.05.79-.14 1.13-.1.33-.24.62-.43.85-.19.23-.43.41-.71.53-.29.12-.62.18-.99.18h-.91V9.12h.97c.72 0 1.27.23 1.64.69.38.46.57 1.12.57 1.99v.4zM12 0l-.66.03 3.81 3.81 1.33-1.33c3.27 1.55 5.61 4.72 5.96 8.48h1.5C23.44 4.84 18.29 0 12 0z" /></svg>
                 </button>
-                <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-3d-mode-pan" data-3d-tool="pan" aria-pressed="false" title="Pan mode (H) · Right-drag / 2-finger drag" aria-label="Pan mode (H)">
+                <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-3d-mode-pan" data-3d-tool="pan" aria-pressed="false" title="Pan mode (H) · Right-drag / 2-finger drag" aria-label="Pan mode (H)" data-hk-title="Pan mode{hk:H} · Right-drag / 2-finger drag" data-hk-aria="Pan mode{hk:H}">
                   <!-- Google Material Icons: open_with -->
                   <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M10 9h4V6h3l-5-5-5 5h3v3zm-1 1H6V7l-5 5 5 5v-3h3v-4zm14 2l-5-5v3h-3v4h3v3l5-5zm-9 3h-4v3H7l5 5 5-5h-3v-3z" /></svg>
                 </button>
               </div>
             </div>
             <div class="cp-controls">
-              <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-3d-ruler" title="Measure distance (Ctrl+Shift+M)" aria-label="Measure distance" aria-pressed="false">
+              <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-3d-ruler" title="Measure distance (Ctrl+⇧+M)" aria-label="Measure distance" aria-pressed="false">
                 <!-- Google Material Icons: straighten -->
                 <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M21 6H3c-1.1 0-2 .9-2 2v8c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm0 10H3V8h2v4h2V8h2v4h2V8h2v4h2V8h2v4h2V8h2v8z"/></svg>
               </button>
-              <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-3d-xray" title="Set X-Ray mode ON or OFF (X)" aria-label="Set X-Ray mode ON or OFF (X)" aria-pressed="false">
+              <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-3d-xray" title="Set X-Ray mode ON or OFF (X)" aria-label="Set X-Ray mode ON or OFF (X)" data-hk-title="Set X-Ray mode ON or OFF{hk:X}" data-hk-aria="Set X-Ray mode ON or OFF{hk:X}" aria-pressed="false">
                 <!-- Google Material Icons: visibility -->
                 <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z" /></svg>
               </button>
-              <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-3d-zoom-in" title="Zoom In (+)" aria-label="Zoom In">
+              <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-3d-zoom-in" title="Zoom In (+)" aria-label="Zoom In" data-hk-title="Zoom In{hk:+}">
                 <!-- Google Material Icons: zoom_in -->
                 <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14zm2.5-4h-2v2H9v-2H7V9h2V7h1v2h2v1z" /></svg>
               </button>
-              <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-3d-zoom-out" title="Zoom Out (-)" aria-label="Zoom Out">
+              <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-3d-zoom-out" title="Zoom Out (-)" aria-label="Zoom Out" data-hk-title="Zoom Out{hk:-}">
                 <!-- Google Material Icons: zoom_out -->
                 <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14zM7 9h5v1H7V9z" /></svg>
               </button>
-              <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-3d-fit" title="Fit Model (F / Home)" aria-label="Fit Model">
+              <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-3d-fit" title="Fit Model (F / Home)" aria-label="Fit Model" data-hk-title="Fit Model{hk:F / =Home}">
                 <!-- Google Material Icons: fit_screen -->
                 <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M17 4h3c1.1 0 2 .9 2 2v2h-2V6h-3V4zM4 8V6h3V4H4c-1.1 0-2 .9-2 2v2h2zm16 8v2h-3v2h3c1.1 0 2-.9 2-2v-2h-2zM7 18H4v-2H2v2c0 1.1.9 2 2 2h3v-2zM18 8H6v8h12V8z" /></svg>
               </button>
@@ -2334,10 +2507,10 @@ CROSSPROBE_PANEL_HTML = r"""
               <canvas id="cp-3d-canvas"></canvas>
               <canvas id="cp-3d-ruler-canvas"></canvas>
               <div class="cp-3d-viewcube-wrap" id="cp-3d-viewcube" aria-label="3D ViewCube navigation">
-                <button type="button" class="cp-vc-home" id="cp-3d-vc-home" title="Set default Top view (Space)" aria-label="Set default Top view">
+                <button type="button" class="cp-vc-home" id="cp-3d-vc-home" title="Set default Top view (Space)" aria-label="Set default Top view" data-hk-title="Set default Top view{hk:Space}">
                   <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/></svg>
                 </button>
-                <button type="button" class="cp-vc-iso active" id="cp-3d-vc-iso" title="Isometric view is active (I / P). Click to change to Perspective view." aria-label="Change projection (I / P)" aria-pressed="true">
+                <button type="button" class="cp-vc-iso active" id="cp-3d-vc-iso" title="Isometric view is active (I / P). Click to change to Perspective view." aria-label="Change projection (I / P)" data-hk-aria="Change projection{hk:I / P}" aria-pressed="true">
                   <!-- Google Material Symbols: deployed_code -->
                   <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M11 21.73 4.5 18a2 2 0 0 1-1-1.73V7.73a2 2 0 0 1 1-1.73L11 2.27a2 2 0 0 1 2 0L19.5 6a2 2 0 0 1 1 1.73v8.54a2 2 0 0 1-1 1.73L13 21.73a2 2 0 0 1-2 0zm0-2.31v-6.84L5.5 9.4v6.85L11 19.42zm2 0 5.5-3.17V9.4L13 12.58v6.84zm-1-8.57 5.45-3.15L12 4.55 6.55 7.7 12 10.85z" /></svg>
                 </button>
@@ -2359,7 +2532,7 @@ CROSSPROBE_PANEL_HTML = r"""
               <div class="cp-tooltip" id="cp-3d-tooltip"></div>
               <div class="cp-pcb-hint" id="cp-3d-empty" hidden></div>
             </div>
-            <div class="cp-sb-resizer" id="cp-3d-sb-resizer" title="Drag to resize 3D Model panel"></div>
+            <div class="cp-sb-resizer" id="cp-3d-sb-resizer" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize 3D Model Appearance panel" aria-controls="cp-3d-sidebar" aria-valuemin="256" aria-valuemax="600" aria-valuenow="256" aria-valuetext="256 pixels" title="Drag, click to cycle, or use Arrow keys to resize the 3D Model Appearance panel"></div>
             <aside class="cp-kc-sidebar pcb-right" id="cp-3d-sidebar" aria-label="3D Appearance &amp; Properties">
               <div class="cp-kc-head">
                 <span>Appearance</span>
@@ -2374,11 +2547,11 @@ CROSSPROBE_PANEL_HTML = r"""
 
               <!-- 3D Appearance -> Layers -->
               <div class="cp-kc-tabpane active" id="cp-3d-tab-layers" role="tabpanel" aria-labelledby="cp-3d-tab-btn-layers">
-                <div class="cp-kc-scroll" id="cp-3d-layers-list"></div>
+                <div class="cp-kc-scroll" id="cp-3d-layers-list" role="list" aria-label="3D PCB layers"></div>
                 <details class="cp-kc-sec" id="cp-3d-layers-opts" open>
                   <summary>Layer Display Options</summary>
                   <label class="cp-kc-chk" style="margin:4px 0 4px;">
-                    <input type="checkbox" id="cp-3d-xray-chk" /> X-Ray view (X)
+                    <input type="checkbox" id="cp-3d-xray-chk" /> <span id="cp-3d-xray-lbl" data-hk-text="X-Ray view{hk:X}">X-Ray view (X)</span>
                   </label>
                   <label class="cp-kc-chk" id="cp-3d-show-model-wrap" style="margin:2px 0 6px;" hidden>
                     <input type="checkbox" id="cp-3d-show-model" checked /> Show 3D model
@@ -2394,17 +2567,19 @@ CROSSPROBE_PANEL_HTML = r"""
               <!-- 3D Appearance -> Parts -->
               <div class="cp-kc-tabpane" id="cp-3d-tab-parts" role="tabpanel" aria-labelledby="cp-3d-tab-btn-parts">
                 <div style="padding:4px 8px;">
+                  <label for="cp-3d-comp-filter" class="sr-only">Filter 3D components</label>
                   <input type="search" id="cp-3d-comp-filter" class="cp-kc-sel-dark" style="margin-bottom:0;" placeholder="Filter components..." />
                 </div>
-                <div class="cp-kc-scroll" id="cp-3d-comp-list" style="flex:1 1 auto;"></div>
+                <div class="cp-kc-scroll" id="cp-3d-comp-list" role="list" aria-label="3D components" style="flex:1 1 auto;"></div>
               </div>
 
               <!-- 3D Appearance -> Nets -->
               <div class="cp-kc-tabpane" id="cp-3d-tab-nets" role="tabpanel" aria-labelledby="cp-3d-tab-btn-nets">
                 <div style="padding:4px 8px;">
+                  <label for="cp-3d-net-filter" class="sr-only">Filter 3D nets</label>
                   <input type="search" id="cp-3d-net-filter" class="cp-kc-sel-dark" style="margin-bottom:0;" placeholder="Filter nets..." />
                 </div>
-                <div class="cp-kc-scroll" id="cp-3d-nets-list" style="flex:1 1 auto;"></div>
+                <div class="cp-kc-scroll" id="cp-3d-nets-list" role="list" aria-label="3D nets" style="flex:1 1 auto;"></div>
               </div>
 
               <!-- 3D Appearance -> Props (3D Properties when nothing selected) -->
@@ -2422,7 +2597,7 @@ CROSSPROBE_PANEL_HTML = r"""
         </div>
 
         <!-- LIVE AR VIEW (Dummy Blank Working Area) -->
-        <div class="cp-view cp-view-ar" id="cp-view-ar" data-cp-view="ar">
+        <div class="cp-view cp-view-ar" id="cp-view-ar" data-cp-view="ar" tabindex="0" role="region" aria-label="Live AR viewport">
           <div class="cp-pane-head">
             <div class="cp-controls">
               <div class="cp-pane-mode-wrap" data-view-owner="ar">
@@ -2439,11 +2614,11 @@ CROSSPROBE_PANEL_HTML = r"""
                 </button>
                 <div class="cp-pane-mode-popup" role="menu" aria-label="Pane mode"></div>
               </div>
-              <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-ar-freeze" title="Start Live AR (F)" aria-label="Start or stop Live AR (F)" aria-pressed="false">
+              <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-ar-freeze" title="Start Live AR (F)" aria-label="Start or stop Live AR (F)" data-hk-aria="Start or stop Live AR{hk:F}" aria-pressed="false">
                 <!-- Google Material Icons: play_arrow (idle/stopped state -> click to start) -->
                 <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
               </button>
-              <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-ar-torch" title="Camera light is OFF (T)" aria-label="Set camera light ON or OFF (T)" aria-pressed="false">
+              <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-ar-torch" title="Camera light is OFF (T)" aria-label="Set camera light ON or OFF (T)" data-hk-aria="Set camera light ON or OFF{hk:T}" aria-pressed="false">
                 <!-- Google Material Icons: flashlight_off (disabled state) -->
                 <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18 5V2H6v1.17L7.83 5H18zm-2 6 2-3V7H9.83L16 13.17V11zM2.81 2.81 1.39 4.22 8 10.83V22h8v-3.17l3.78 3.78 1.41-1.41L2.81 2.81z"/></svg>
               </button>
@@ -2454,7 +2629,7 @@ CROSSPROBE_PANEL_HTML = r"""
               <span class="ar-fps-badge" id="cp-ar-status">Idle</span>
             </div>
             <div class="cp-controls">
-              <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-ar-ruler" title="Measure distance (Ctrl+Shift+M)" aria-label="Measure distance" aria-pressed="false">
+              <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-ar-ruler" title="Measure distance (Ctrl+⇧+M)" aria-label="Measure distance" aria-pressed="false">
                 <!-- Google Material Icons: straighten -->
                 <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M21 6H3c-1.1 0-2 .9-2 2v8c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm0 10H3V8h2v4h2V8h2v4h2V8h2v4h2V8h2v4h2V8h2v8z"/></svg>
               </button>
@@ -2516,7 +2691,7 @@ CROSSPROBE_PANEL_HTML = r"""
                 <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span>
               </div>
             </div>
-            <div class="cp-sb-resizer" id="cp-ar-sb-resizer" title="Drag to resize Live AR panel"></div>
+            <div class="cp-sb-resizer" id="cp-ar-sb-resizer" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize Live AR Appearance panel" aria-controls="cp-ar-sidebar" aria-valuemin="256" aria-valuemax="600" aria-valuenow="256" aria-valuetext="256 pixels" title="Drag, click to cycle, or use Arrow keys to resize the Live AR Appearance panel"></div>
             <aside class="cp-kc-sidebar" id="cp-ar-sidebar" aria-label="Live AR Appearance">
               <div class="cp-kc-head">
                 <span>Appearance</span>
@@ -2584,7 +2759,7 @@ CROSSPROBE_PANEL_HTML = r"""
                         <button type="button" class="ar-sb-btn" id="ar-btn-align-shape" aria-pressed="false" title="Drag the PCB contour onto the board. Scroll or pinch to scale (0.5%). Hold Shift and scroll to turn (0.5°).">PCB shape</button>
                         <button type="button" class="ar-sb-btn" id="ar-btn-recheck-side" title="Do visual top/bottom side detection again.">Detect side</button>
                       </div>
-                      <button type="button" class="ar-sb-btn ar-sb-btn-full" id="ar-btn-align-reset">Clear alignment (R)</button>
+                      <button type="button" class="ar-sb-btn ar-sb-btn-full" id="ar-btn-align-reset" data-hk-text="Clear alignment{hk:R}">Clear alignment (R)</button>
                       <label class="cp-kc-chk" style="margin-top:8px;"><input type="checkbox" id="ar-opt-follow" checked /> Follow PCB movement on the mat</label>
                       <div class="ar-sb-row" style="margin-top:6px;">
                         <label for="ar-bot-start-id" title="Optional Start ID for a dedicated bottom-side mat. Set to -1 for visual detection only.">Bottom Mat Start ID</label>
@@ -2617,7 +2792,7 @@ CROSSPROBE_PANEL_HTML = r"""
                         <span id="ar-calib-count" style="font-family:var(--font-mono);font-size:11px;">0 / 10</span>
                       </div>
                       <div class="ar-sb-btn-grid">
-                        <button type="button" class="ar-sb-btn primary" id="ar-calib-capture" disabled>Capture frame (C)</button>
+                        <button type="button" class="ar-sb-btn primary" id="ar-calib-capture" data-hk-text="Capture frame{hk:C}" disabled>Capture frame (C)</button>
                         <button type="button" class="ar-sb-btn" id="ar-calib-compute" disabled>Calibrate</button>
                         <button type="button" class="ar-sb-btn" id="ar-calib-clear-samples">Clear samples</button>
                         <button type="button" class="ar-sb-btn" id="ar-calib-reset-saved">Clear calibration</button>
@@ -2634,17 +2809,19 @@ CROSSPROBE_PANEL_HTML = r"""
               <!-- Live AR -> Parts -->
               <div class="cp-kc-tabpane" id="cp-ar-tab-parts" role="tabpanel" aria-labelledby="cp-ar-tab-btn-parts">
                 <div style="padding:4px 8px;">
+                  <label for="cp-ar-comp-filter" class="sr-only">Filter Live AR components</label>
                   <input type="search" id="cp-ar-comp-filter" class="cp-kc-sel-dark" style="margin-bottom:0;" placeholder="Filter components..." />
                 </div>
-                <div class="cp-kc-scroll" id="cp-ar-comp-list" style="flex:1 1 auto;"></div>
+                <div class="cp-kc-scroll" id="cp-ar-comp-list" role="list" aria-label="Live AR components" style="flex:1 1 auto;"></div>
               </div>
 
               <!-- Live AR -> Nets -->
               <div class="cp-kc-tabpane" id="cp-ar-tab-nets" role="tabpanel" aria-labelledby="cp-ar-tab-btn-nets">
                 <div style="padding:4px 8px;">
+                  <label for="cp-ar-net-filter" class="sr-only">Filter Live AR nets</label>
                   <input type="search" id="cp-ar-net-filter" class="cp-kc-sel-dark" style="margin-bottom:0;" placeholder="Filter nets..." />
                 </div>
-                <div class="cp-kc-scroll" id="cp-ar-nets-list" style="flex:1 1 auto;"></div>
+                <div class="cp-kc-scroll" id="cp-ar-nets-list" role="list" aria-label="Live AR nets" style="flex:1 1 auto;"></div>
               </div>
 
               <!-- Live AR -> Properties -->
@@ -2666,6 +2843,108 @@ CROSSPROBE_PANEL_HTML = r"""
 """
 
 CROSSPROBE_JS = r"""
+(function initXprobeShortcuts() {
+  if (window.__XPROBE_SHORTCUTS__) return;
+  const STORAGE_KEY = 'sch_odb_viewer_shortcut_mode_v1';
+  const VALID_MODES = new Set(['standard', 'alt-shift', 'off']);
+  let currentMode = 'standard';
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY);
+    if (VALID_MODES.has(saved)) currentMode = saved;
+  } catch (_) {}
+
+  const SHIFT_DIGIT_FALLBACK = { '!': '1', '@': '2', '#': '3', '$': '4', '%': '5' };
+
+  function normalizeCodeKey(e) {
+    const code = typeof e.code === 'string' ? e.code : '';
+    if (code) {
+      const letterMatch = /^Key([A-Z])$/.exec(code);
+      if (letterMatch) return letterMatch[1].toLowerCase();
+      const digitMatch = /^(?:Digit|Numpad)([1-5])$/.exec(code);
+      if (digitMatch) return digitMatch[1];
+      if (code === 'Equal' || code === 'NumpadAdd') return '+';
+      if (code === 'Minus' || code === 'NumpadSubtract') return '-';
+      if (code === 'Slash') return '?';
+      if (code === 'Space') return ' ';
+    }
+    const key = typeof e.key === 'string' ? e.key : '';
+    if (!key) return '';
+    if (key === ' ' || key === '\u00a0') return ' ';
+    if (key === '+' || key === '=') return '+';
+    if (key === '-' || key === '_') return '-';
+    if (key === '?' || key === '/' || key === '\u00bf') return '?';
+    if (key === '\u00c5' || key === '\u00e5') return 'a';
+    if (/^[1-5]$/.test(key)) return key;
+    if (SHIFT_DIGIT_FALLBACK[key]) return SHIFT_DIGIT_FALLBACK[key];
+    if (/^[a-zA-Z]$/.test(key)) return key.toLowerCase();
+    return '';
+  }
+
+  function resolveSingleKey(e) {
+    if (!e || currentMode === 'off') return '';
+    if (currentMode === 'alt-shift') {
+      if (!(e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey)) return '';
+      return normalizeCodeKey(e);
+    }
+    if (e.ctrlKey || e.metaKey || e.altKey) return '';
+    const key = typeof e.key === 'string' ? e.key : '';
+    if (!key) return '';
+    if (key === ' ') return ' ';
+    if (key === '+' || key === '=') return '+';
+    if (key === '-') return '-';
+    if (key === '?') return '?';
+    if (/^[1-5]$/.test(key)) return key;
+    if (/^[a-zA-Z]$/.test(key)) return key.toLowerCase();
+    return '';
+  }
+
+  const isMacShortcuts = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+  const remapPrefix = isMacShortcuts ? '⌥⇧' : 'Alt+⇧+';
+
+  function formatKey(baseKey, mode = currentMode) {
+    if (!baseKey) return '';
+    if (baseKey.startsWith('=')) return baseKey.slice(1);
+    if (mode === 'off') return '';
+    if (mode === 'alt-shift') return `${remapPrefix}${baseKey}`;
+    return baseKey;
+  }
+
+  function formatHint(expr, mode = currentMode) {
+    if (!expr) return '';
+    const parts = String(expr).split(/\s*\/\s*/).map((p) => formatKey(p.trim(), mode)).filter(Boolean);
+    return parts.length ? ` (${parts.join(' / ')})` : '';
+  }
+
+  function resolveHkTemplate(tpl, mode = currentMode) {
+    return String(tpl || '').replace(/\{hk:([^}]+)\}/g, (_, expr) => formatHint(expr, mode));
+  }
+
+  function syncHints(mode = currentMode) {
+    document.querySelectorAll('[data-hk-text]').forEach((el) => {
+      el.textContent = resolveHkTemplate(el.getAttribute('data-hk-text'), mode);
+    });
+    document.querySelectorAll('[data-hk-title]').forEach((el) => {
+      el.setAttribute('title', resolveHkTemplate(el.getAttribute('data-hk-title'), mode));
+    });
+    document.querySelectorAll('[data-hk-aria]').forEach((el) => {
+      el.setAttribute('aria-label', resolveHkTemplate(el.getAttribute('data-hk-aria'), mode));
+    });
+  }
+
+  window.__XPROBE_SHORTCUTS__ = {
+    STORAGE_KEY,
+    getMode: () => currentMode,
+    setMode: (mode) => {
+      currentMode = VALID_MODES.has(mode) ? mode : 'standard';
+      return currentMode;
+    },
+    resolveSingleKey,
+    formatKey,
+    formatHint,
+    syncHints,
+  };
+})();
+
 (function initXprobeModalManager() {
   if (window.__XPROBE_MODAL_MANAGER__) return;
 
@@ -2814,8 +3093,19 @@ CROSSPROBE_JS = r"""
     }
     for (let i = 0; i < candidates.length; i++) {
       const el = candidates[i];
-      if (isElementFocusable(el) && focusElement(el, true)) {
-        return true;
+      if (isElementFocusable(el)) {
+        el.setAttribute('data-tip-suppressed', '1');
+        const clearSuppressed = () => {
+          el.removeAttribute('data-tip-suppressed');
+          el.removeEventListener('blur', clearSuppressed);
+          el.removeEventListener('pointerenter', clearSuppressed);
+        };
+        el.addEventListener('blur', clearSuppressed);
+        el.addEventListener('pointerenter', clearSuppressed);
+        if (focusElement(el, true)) {
+          return true;
+        }
+        clearSuppressed();
       }
     }
     return false;
@@ -3031,7 +3321,7 @@ function initAccessibleTablist(tablistEl, options) {
   tablistEl.addEventListener('keydown', (e) => {
     const tab = e.target && e.target.closest ? e.target.closest('[role="tab"]') : null;
     if (!tab || !tablistEl.contains(tab)) return;
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
     const tabs = getTabs().filter((t) => !t.disabled && !t.hidden);
     const currentIdx = tabs.indexOf(tab);
     if (currentIdx < 0) return;
@@ -3057,6 +3347,90 @@ function initAccessibleTablist(tablistEl, options) {
   return { activate, activateByIndex, getTabs };
 }
 window.initAccessibleTablist = initAccessibleTablist;
+
+(function initXprobeLiveAnnouncer() {
+  if (typeof window.announceStatus === 'function') return;
+
+  const channelState = {
+    polite: { id: 'xprobe-live-polite', commitTimer: null },
+    assertive: { id: 'xprobe-live-assertive', commitTimer: null },
+  };
+  const keyState = new Map();
+
+  function commitAnnouncement(politeness, text) {
+    const ch = channelState[politeness] || channelState.polite;
+    const el = document.getElementById(ch.id);
+    if (!el) return false;
+    if (ch.commitTimer) {
+      clearTimeout(ch.commitTimer);
+      ch.commitTimer = null;
+    }
+    if (el.textContent === text) {
+      el.textContent = '';
+      ch.commitTimer = setTimeout(() => {
+        ch.commitTimer = null;
+        const target = document.getElementById(ch.id);
+        if (target) target.textContent = text;
+      }, 30);
+    } else {
+      el.textContent = text;
+    }
+    return true;
+  }
+
+  function announceStatus(message, options) {
+    const opts = options || {};
+    const text = String(message ?? '').replace(/\s+/g, ' ').trim();
+    if (!text) return false;
+
+    const politeness = opts.politeness === 'assertive' ? 'assertive' : 'polite';
+    const dedupeKey = opts.dedupeKey ? `${politeness}:${opts.dedupeKey}` : '';
+    const minIntervalMs = Number(opts.minIntervalMs) > 0 ? Number(opts.minIntervalMs) : 0;
+    const debounce = Boolean(opts.debounce);
+    const skipIfSame = Boolean(opts.skipIfSame);
+
+    if (!dedupeKey) {
+      return commitAnnouncement(politeness, text);
+    }
+
+    let entry = keyState.get(dedupeKey);
+    if (!entry) {
+      entry = { lastAt: 0, lastText: '', timer: null };
+      keyState.set(dedupeKey, entry);
+    }
+
+    if (skipIfSame && entry.lastText === text) {
+      return false;
+    }
+
+    const now = Date.now();
+    if (entry.timer) {
+      clearTimeout(entry.timer);
+      entry.timer = null;
+    }
+
+    if (minIntervalMs > 0) {
+      const elapsed = now - entry.lastAt;
+      if (debounce || elapsed < minIntervalMs) {
+        const delay = debounce ? minIntervalMs : Math.max(16, minIntervalMs - elapsed);
+        entry.timer = setTimeout(() => {
+          entry.timer = null;
+          if (skipIfSame && entry.lastText === text) return;
+          entry.lastAt = Date.now();
+          entry.lastText = text;
+          commitAnnouncement(politeness, text);
+        }, delay);
+        return true;
+      }
+    }
+
+    entry.lastAt = now;
+    entry.lastText = text;
+    return commitAnnouncement(politeness, text);
+  }
+
+  window.announceStatus = announceStatus;
+})();
 
 (function initCrossProbe() {
   const panel = document.getElementById('panel-cross-probe');
@@ -3150,8 +3524,32 @@ window.initAccessibleTablist = initAccessibleTablist;
   let pendingPageNum = null;
   let pendingFocusSch = false;
 
-  const EYE_OPEN_SVG = '<svg viewBox="0 0 24 24"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg>';
-  const EYE_OFF_SVG = '<svg viewBox="0 0 24 24"><path d="M17.94 17.94A10.9 10.9 0 0 1 12 19c-7 0-11-7-11-7a21.8 21.8 0 0 1 5.06-5.94M9.9 4.24A9.1 9.1 0 0 1 12 4c7 0 11 8 11 8a21.8 21.8 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
+  const EYE_OPEN_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg>';
+  const EYE_OFF_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M17.94 17.94A10.9 10.9 0 0 1 12 19c-7 0-11-7-11-7a21.8 21.8 0 0 1 5.06-5.94M9.9 4.24A9.1 9.1 0 0 1 12 4c7 0 11 8 11 8a21.8 21.8 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
+
+  function syncVisibilityToggle(btn, itemName, isVisible) {
+    const visible = Boolean(isVisible);
+    btn.className = 'cp-kc-eye' + (visible ? '' : ' off');
+    btn.setAttribute('aria-label', `${itemName} visibility`);
+    btn.setAttribute('aria-pressed', visible ? 'true' : 'false');
+    btn.title = visible ? `Hide ${itemName}` : `Show ${itemName}`;
+    btn.innerHTML = visible ? EYE_OPEN_SVG : EYE_OFF_SVG;
+  }
+
+  function createVisibilityToggle(itemName, isVisible, onToggle) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    syncVisibilityToggle(btn, itemName, isVisible);
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      btn.focus({ preventScroll: true });
+      const nextVis = onToggle(e);
+      if (typeof nextVis === 'boolean') {
+        syncVisibilityToggle(btn, itemName, nextVis);
+      }
+    });
+    return btn;
+  }
 
   const state = {
     pageIdx: 0,
@@ -3655,7 +4053,7 @@ window.initAccessibleTablist = initAccessibleTablist;
 
   function syncRulerButtons() {
     const isMac = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
-    const hk = isMac ? 'Cmd+Shift+M' : 'Ctrl+Shift+M';
+    const hk = isMac ? '⌘⇧M' : 'Ctrl+⇧+M';
     const map = [
       ['cp-pcb-ruler', rulerState.pcb.active],
       ['cp-3d-ruler', rulerState.v3d.active],
@@ -4417,7 +4815,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       activeLayerLbl.textContent = '—';
       activeLayerLbl.title = '';
       activeLayerLbl.classList.remove('cp-layer-sm');
-      kcLayersList.innerHTML = '<div class="cp-empty-state" style="padding:10px;font-size:11.5px;">No PCB file loaded.</div>';
+      kcLayersList.innerHTML = '<div class="cp-empty-state" role="listitem" style="padding:10px;font-size:11.5px;">No PCB file loaded.</div>';
       buildKcObjectsPanel();
       kcNetsList.innerHTML = '';
       kcNetClasses.innerHTML = '';
@@ -4467,31 +4865,252 @@ window.initAccessibleTablist = initAccessibleTablist;
     document.documentElement.style.setProperty('--cp-masthead-h', `${mh}px`);
   }
 
+  // ── SHARED ACCESSIBLE SIDEBAR LIST HELPER ────────────────────────────
+  function captureSidebarListFocus(listEl) {
+    if (!listEl) return null;
+    const ae = document.activeElement;
+    if (!ae || !listEl.contains(ae)) return null;
+    if (ae.classList.contains('cp-tree-root')) return { key: '__root__', role: 'root' };
+    const row = ae.closest('[data-sb-item-key]');
+    if (!row) return null;
+    const key = row.getAttribute('data-sb-item-key');
+    let role = 'primary';
+    if (ae.classList.contains('cp-kc-eye')) role = 'eye';
+    else if (ae.tagName === 'INPUT' && ae.type === 'color') role = 'color';
+    return { key, role };
+  }
+
+  function syncSidebarListRovingTabindex(listEl, preferredKey = null) {
+    if (!listEl) return;
+    const rows = Array.from(listEl.querySelectorAll('.cp-sb-row'));
+    if (!rows.length) return;
+    let targetRow = null;
+    if (preferredKey !== null && preferredKey !== undefined) {
+      const k = String(preferredKey);
+      targetRow = rows.find(r => r.getAttribute('data-sb-item-key') === k) || null;
+    }
+    if (!targetRow && document.activeElement && listEl.contains(document.activeElement)) {
+      targetRow = document.activeElement.closest('.cp-sb-row');
+    }
+    if (!targetRow) {
+      targetRow = rows.find(r => r.classList.contains('active')) || rows[0];
+    }
+    rows.forEach(r => {
+      const isTarget = r === targetRow;
+      const ti = isTarget ? 0 : -1;
+      const btn = r.querySelector('.cp-sb-row-btn');
+      if (btn) btn.tabIndex = ti;
+      r.querySelectorAll('.cp-kc-eye, input[type="color"]').forEach(ctrl => {
+        ctrl.tabIndex = ti;
+      });
+    });
+  }
+
+  function restoreSidebarListFocus(listEl, focusSnap) {
+    if (!listEl || !focusSnap) return;
+    let target = null;
+    if (focusSnap.role === 'root') {
+      target = listEl.querySelector('.cp-tree-root');
+    } else {
+      const row = Array.from(listEl.querySelectorAll('[data-sb-item-key]'))
+        .find(el => el.getAttribute('data-sb-item-key') === focusSnap.key);
+      if (row) {
+        syncSidebarListRovingTabindex(listEl, focusSnap.key);
+        if (focusSnap.role === 'eye') target = row.querySelector('.cp-kc-eye');
+        else if (focusSnap.role === 'color') target = row.querySelector('input[type="color"]');
+        else target = row.querySelector('.cp-sb-row-btn');
+      }
+    }
+    if (target && typeof target.focus === 'function') {
+      target.focus({ preventScroll: true });
+    }
+  }
+
+  function createSidebarListRow({
+    rowClass = 'cp-kc-layer-row',
+    active = false,
+    itemKey = '',
+    dataset = null,
+    attrs = null,
+    title = '',
+    ariaState = null,
+    leadingControls = [],
+    primaryContent = [],
+    trailingControls = [],
+    onActivate = null,
+  }) {
+    const row = document.createElement('div');
+    row.setAttribute('role', 'listitem');
+    row.className = `${rowClass} cp-sb-row${active ? ' active' : ''}`;
+    row.setAttribute('data-sb-item-key', String(itemKey));
+    if (dataset) {
+      for (const [k, v] of Object.entries(dataset)) row.dataset[k] = v;
+    }
+    if (attrs) {
+      for (const [k, v] of Object.entries(attrs)) row.setAttribute(k, v);
+    }
+
+    leadingControls.forEach(ctrl => {
+      if (ctrl) row.appendChild(ctrl);
+    });
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'cp-sb-row-btn';
+    btn.tabIndex = -1;
+    if (title) btn.title = title;
+    if (ariaState === 'current-page') {
+      if (active) btn.setAttribute('aria-current', 'page');
+    } else if (ariaState === 'current-true') {
+      if (active) btn.setAttribute('aria-current', 'true');
+    } else if (ariaState === 'pressed') {
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+
+    primaryContent.forEach(node => {
+      if (node) btn.appendChild(node);
+    });
+    if (typeof onActivate === 'function') {
+      btn.addEventListener('click', onActivate);
+    }
+    row.appendChild(btn);
+
+    trailingControls.forEach(ctrl => {
+      if (ctrl) row.appendChild(ctrl);
+    });
+
+    return { row, btn };
+  }
+
+  function bindSidebarListKeyboardNav(listEl, { selectOnFocus = false } = {}) {
+    if (!listEl || listEl.dataset.sbNavBound === '1') return;
+    listEl.dataset.sbNavBound = '1';
+    listEl.dataset.sbSelectOnFocus = selectOnFocus ? '1' : '0';
+
+    listEl.addEventListener('focusin', (e) => {
+      const row = e.target && e.target.closest ? e.target.closest('.cp-sb-row') : null;
+      if (row && listEl.contains(row)) {
+        syncSidebarListRovingTabindex(listEl, row.getAttribute('data-sb-item-key'));
+      }
+    });
+
+    listEl.addEventListener('keydown', (e) => {
+      const target = e.target;
+      if (!target || !listEl.contains(target)) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      // Preserve global Shift+Arrow page/layer/selection stepping from anywhere,
+      // including when focus is inside a sidebar list.
+      if (e.shiftKey && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+        return;
+      }
+
+      const isPrimaryBtn = target.classList && target.classList.contains('cp-sb-row-btn');
+      const isEyeBtn = target.classList && target.classList.contains('cp-kc-eye');
+      if (!isPrimaryBtn && !isEyeBtn) {
+        if ([' ', 'Enter', 'Home', 'End', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+          e.stopPropagation();
+        }
+        return;
+      }
+
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End') {
+        const curRow = target.closest('.cp-sb-row');
+        const curBtn = isPrimaryBtn ? target : (curRow ? curRow.querySelector('.cp-sb-row-btn') : null);
+        const btns = Array.from(listEl.querySelectorAll('.cp-sb-row-btn'));
+        const idx = curBtn ? btns.indexOf(curBtn) : -1;
+        if (idx < 0 || !btns.length) return;
+        let nextIdx = idx;
+        if (e.key === 'ArrowDown') nextIdx = Math.min(btns.length - 1, idx + 1);
+        else if (e.key === 'ArrowUp') nextIdx = Math.max(0, idx - 1);
+        else if (e.key === 'Home') nextIdx = 0;
+        else if (e.key === 'End') nextIdx = btns.length - 1;
+
+        e.preventDefault();
+        e.stopPropagation();
+
+        if (nextIdx !== idx && btns[nextIdx]) {
+          const nextBtn = btns[nextIdx];
+          const nextRow = nextBtn.closest('.cp-sb-row');
+          if (nextRow) syncSidebarListRovingTabindex(listEl, nextRow.getAttribute('data-sb-item-key'));
+          nextBtn.focus();
+          nextBtn.scrollIntoView({ block: 'nearest' });
+          if (listEl.dataset.sbSelectOnFocus === '1') {
+            nextBtn.click();
+          }
+        }
+        return;
+      }
+
+      if (!isPrimaryBtn) {
+        if ([' ', 'Enter', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+          e.stopPropagation();
+        }
+        return;
+      }
+
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+
+      if (e.key === ' ') {
+        e.preventDefault();
+        e.stopPropagation();
+        const row = target.closest('.cp-sb-row');
+        const eye = row ? row.querySelector('.cp-kc-eye') : null;
+        if (!e.shiftKey && eye) {
+          eye.click();
+          return;
+        }
+        target.dispatchEvent(new MouseEvent('click', {
+          bubbles: true,
+          cancelable: true,
+          shiftKey: e.shiftKey,
+        }));
+        return;
+      }
+
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        target.dispatchEvent(new MouseEvent('click', {
+          bubbles: true,
+          cancelable: true,
+          shiftKey: e.shiftKey,
+        }));
+      }
+    });
+  }
+
   // ── KICAD PCB APPEARANCE PANEL BUILDERS ─────────────────────────────
   function buildKcLayersPanel() {
+    const focusSnap = captureSidebarListFocus(kcLayersList);
+    bindSidebarListKeyboardNav(kcLayersList, { selectOnFocus: false });
     kcLayersList.innerHTML = '';
     const ordered = getOrderedLayers();
     ordered.forEach(l => {
-      const row = document.createElement('div');
-      row.className = 'cp-kc-layer-row' + (l.name === state.activeLayer ? ' active' : '');
-      row.dataset.layer = l.name;
-      row.title = l.label;
+      const isAct = l.name === state.activeLayer;
 
       const arrow = document.createElement('span');
       arrow.className = 'cp-kc-arrow';
-      arrow.textContent = l.name === state.activeLayer ? '▶' : '';
+      arrow.setAttribute('aria-hidden', 'true');
+      arrow.textContent = isAct ? '▶' : '';
+
+      const nm = document.createElement('span');
+      nm.className = 'cp-kc-lname';
+      nm.textContent = l.name;
 
       const swLab = document.createElement('label');
       swLab.className = 'cp-kc-swatch-pick';
       swLab.style.background = l.color;
       swLab.title = `Change ${l.name} color`;
-      swLab.addEventListener('click', ev => ev.stopPropagation());
 
       const colInp = document.createElement('input');
       colInp.type = 'color';
       colInp.value = /^#[0-9a-f]{6}$/i.test(l.color || '') ? l.color : '#888888';
       colInp.setAttribute('aria-label', swLab.title);
-      colInp.addEventListener('click', ev => ev.stopPropagation());
       colInp.addEventListener('input', ev => {
         const nextCol = ev.target.value;
         l.color = nextCol;
@@ -4507,35 +5126,31 @@ window.initAccessibleTablist = initAccessibleTablist;
       swLab.appendChild(colInp);
 
       const vis = state.layerVis[l.name] !== false;
-      const eye = document.createElement('button');
-      eye.type = 'button';
-      eye.className = 'cp-kc-eye' + (vis ? '' : ' off');
-      eye.title = vis ? `Hide ${l.name}` : `Show ${l.name}`;
-      eye.innerHTML = vis ? EYE_OPEN_SVG : EYE_OFF_SVG;
-      eye.addEventListener('click', e => {
-        e.stopPropagation();
+      const eye = createVisibilityToggle(l.name, vis, () => {
         const nextVis = !(state.layerVis[l.name] !== false);
         state.layerVis[l.name] = nextVis;
-        eye.className = 'cp-kc-eye' + (nextVis ? '' : ' off');
-        eye.title = nextVis ? `Hide ${l.name}` : `Show ${l.name}`;
-        eye.innerHTML = nextVis ? EYE_OPEN_SVG : EYE_OFF_SVG;
         invalidatePcbCache();
         updatePcbHint();
         updateFooters();
         scheduleRenderPcb();
+        return nextVis;
       });
 
-      const nm = document.createElement('span');
-      nm.className = 'cp-kc-lname';
-      nm.textContent = l.name;
-
-      row.appendChild(arrow);
-      row.appendChild(swLab);
-      row.appendChild(eye);
-      row.appendChild(nm);
-      row.addEventListener('click', () => setActiveLayer(l.name));
+      const { row } = createSidebarListRow({
+        rowClass: 'cp-kc-layer-row',
+        active: isAct,
+        itemKey: l.name,
+        dataset: { layer: l.name },
+        title: l.label,
+        ariaState: 'current-true',
+        leadingControls: [arrow, swLab, eye],
+        primaryContent: [nm],
+        onActivate: () => setActiveLayer(l.name),
+      });
       kcLayersList.appendChild(row);
     });
+    syncSidebarListRovingTabindex(kcLayersList, state.activeLayer);
+    restoreSidebarListFocus(kcLayersList, focusSnap);
   }
 
   function buildKcObjectsPanel() {
@@ -4557,15 +5172,12 @@ window.initAccessibleTablist = initAccessibleTablist;
       row.className = 'cp-kc-obj-row';
 
       const vis = !!state.objects[it.key];
-      const eye = document.createElement('button');
-      eye.type = 'button';
-      eye.className = 'cp-kc-eye' + (vis ? '' : ' off');
-      eye.innerHTML = vis ? EYE_OPEN_SVG : EYE_OFF_SVG;
-      eye.addEventListener('click', () => {
-        state.objects[it.key] = !state.objects[it.key];
-        buildKcObjectsPanel();
+      const eye = createVisibilityToggle(it.label, vis, () => {
+        const nextVis = !state.objects[it.key];
+        state.objects[it.key] = nextVis;
         updateFooters();
         renderPcb();
+        return nextVis;
       });
 
       const lbl = document.createElement('span');
@@ -4582,56 +5194,70 @@ window.initAccessibleTablist = initAccessibleTablist;
         slider.max = '100';
         slider.value = String(Math.round((state.objects[it.alphaKey] || 1) * 100));
         slider.className = 'cp-kc-slider';
+        slider.setAttribute('aria-label', `${it.label} opacity`);
         slider.addEventListener('input', () => {
           state.objects[it.alphaKey] = Number(slider.value) / 100;
           scheduleRenderPcb({ interacting: true });
         });
         row.appendChild(slider);
       }
+      row.addEventListener('click', e => {
+        if (e.target && e.target.closest && e.target.closest('input')) return;
+        eye.focus({ preventScroll: true });
+      });
       kcObjectsList.appendChild(row);
     });
   }
 
   function renderNetsInto(listEl, classesEl, filterTxt, { showEye = true } = {}) {
     if (!CP_DATA || !listEl) return;
+    const focusSnap = captureSidebarListFocus(listEl);
+    bindSidebarListKeyboardNav(listEl, { selectOnFocus: true });
     listEl.innerHTML = '';
     const nets = (CP_DATA.pcb.nets || []).filter(n => n && n !== '$NONE$' && (!filterTxt || n.toLowerCase().includes(filterTxt)));
     nets.forEach(name => {
-      const row = document.createElement('div');
-      row.className = 'cp-kc-layer-row' + (isSelected('net', name) ? ' active' : '');
+      const isAct = isSelected('net', name);
       const sw = document.createElement('span');
       sw.className = 'cp-kc-swatch';
+      sw.setAttribute('aria-hidden', 'true');
       sw.style.background = netColor(name);
-      row.appendChild(sw);
-
-      if (showEye) {
-        const vis = !state.hiddenNets.has(name);
-        const eye = document.createElement('button');
-        eye.type = 'button';
-        eye.className = 'cp-kc-eye' + (vis ? '' : ' off');
-        eye.innerHTML = vis ? EYE_OPEN_SVG : EYE_OFF_SVG;
-        eye.addEventListener('click', e => {
-          e.stopPropagation();
-          if (state.hiddenNets.has(name)) state.hiddenNets.delete(name);
-          else state.hiddenNets.add(name);
-          rebuildNetVisMask();
-          buildKcNetsPanel();
-          renderPcb();
-        });
-        row.appendChild(eye);
-      }
 
       const nm = document.createElement('span');
       nm.className = 'cp-kc-lname';
       nm.textContent = name;
 
-      row.appendChild(nm);
-      row.addEventListener('click', e => {
-        selectEntity('net', name, { jumpSchPage: true, multi: e.shiftKey });
-        if (!e.shiftKey) focusSelectionOnPcb();
+      const leadingControls = [sw];
+      if (showEye) {
+        const vis = !state.hiddenNets.has(name);
+        const eye = createVisibilityToggle(name, vis, () => {
+          const nextVis = state.hiddenNets.has(name);
+          if (nextVis) state.hiddenNets.delete(name);
+          else state.hiddenNets.add(name);
+          rebuildNetVisMask();
+          renderPcb();
+          return nextVis;
+        });
+        leadingControls.push(eye);
+      }
+
+      const { row } = createSidebarListRow({
+        rowClass: 'cp-kc-layer-row',
+        active: isAct,
+        itemKey: name,
+        dataset: { net: name },
+        title: name,
+        ariaState: 'pressed',
+        leadingControls,
+        primaryContent: [nm],
+        onActivate: e => {
+          selectEntity('net', name, { jumpSchPage: true, multi: !!e.shiftKey });
+          if (!e.shiftKey) focusSelectionOnPcb();
+        },
       });
       listEl.appendChild(row);
     });
+    syncSidebarListRovingTabindex(listEl, focusSnap ? focusSnap.key : null);
+    restoreSidebarListFocus(listEl, focusSnap);
 
     if (!classesEl) return;
     const classes = ['Power', 'High-Speed / Clock', 'Control / Bus', 'Default'];
@@ -4640,22 +5266,22 @@ window.initAccessibleTablist = initAccessibleTablist;
       const row = document.createElement('div');
       row.className = 'cp-kc-layer-row';
       const vis = !state.hiddenClasses.has(cls);
-      const eye = document.createElement('button');
-      eye.type = 'button';
-      eye.className = 'cp-kc-eye' + (vis ? '' : ' off');
-      eye.innerHTML = vis ? EYE_OPEN_SVG : EYE_OFF_SVG;
-      eye.addEventListener('click', () => {
-        if (state.hiddenClasses.has(cls)) state.hiddenClasses.delete(cls);
+      const eye = createVisibilityToggle(cls, vis, () => {
+        const nextVis = state.hiddenClasses.has(cls);
+        if (nextVis) state.hiddenClasses.delete(cls);
         else state.hiddenClasses.add(cls);
         rebuildNetVisMask();
-        buildKcNetsPanel();
         renderPcb();
+        return nextVis;
       });
       const nm = document.createElement('span');
       nm.className = 'cp-kc-lname';
       nm.textContent = cls;
       row.appendChild(eye);
       row.appendChild(nm);
+      row.addEventListener('click', () => {
+        eye.focus({ preventScroll: true });
+      });
       classesEl.appendChild(row);
     });
   }
@@ -4670,29 +5296,50 @@ window.initAccessibleTablist = initAccessibleTablist;
   // ── KICAD SCHEMATIC PANEL BUILDERS (READ-ONLY PROJECT DATA) ─────────
   function buildSchHierarchy() {
     if (!CP_DATA) return;
+    const focusSnap = captureSidebarListFocus(schHierarchy);
+    bindSidebarListKeyboardNav(schHierarchy, { selectOnFocus: false });
     const rootName = CP_DATA.design_id || CP_DATA.schematic?.source || 'Schematic';
     const pages = CP_DATA.schematic?.pages || [];
     schHierarchy.innerHTML = '';
+    const rootItem = document.createElement('div');
+    rootItem.setAttribute('role', 'listitem');
     const rootEl = document.createElement('button');
     rootEl.type = 'button';
     rootEl.className = 'cp-tree-root';
     rootEl.setAttribute('aria-expanded', state.hierExpanded ? 'true' : 'false');
-    rootEl.innerHTML = `<span>${state.hierExpanded ? '▾' : '▸'}</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(rootName)}</span>`;
+    rootEl.innerHTML = `<span aria-hidden="true">${state.hierExpanded ? '▾' : '▸'}</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(rootName)}</span>`;
     rootEl.addEventListener('click', () => {
       state.hierExpanded = !state.hierExpanded;
       buildSchHierarchy();
     });
-    schHierarchy.appendChild(rootEl);
+    rootItem.appendChild(rootEl);
+    schHierarchy.appendChild(rootItem);
 
     if (state.hierExpanded) {
       pages.forEach((pg, idx) => {
-        const node = document.createElement('div');
-        node.className = 'cp-tree-node' + (idx === state.pageIdx ? ' active' : '');
-        node.innerHTML = `<span class="cp-tree-dot"></span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(pg.title)} (page ${pg.page})</span>`;
-        node.addEventListener('click', () => loadSchematicPage(idx));
-        schHierarchy.appendChild(node);
+        const dot = document.createElement('span');
+        dot.className = 'cp-tree-dot';
+        dot.setAttribute('aria-hidden', 'true');
+
+        const lbl = document.createElement('span');
+        lbl.style.overflow = 'hidden';
+        lbl.style.textOverflow = 'ellipsis';
+        lbl.style.whiteSpace = 'nowrap';
+        lbl.textContent = `${pg.title} (page ${pg.page})`;
+
+        const { row } = createSidebarListRow({
+          rowClass: 'cp-tree-node',
+          active: idx === state.pageIdx,
+          itemKey: String(idx),
+          ariaState: 'current-page',
+          primaryContent: [dot, lbl],
+          onActivate: () => loadSchematicPage(idx),
+        });
+        schHierarchy.appendChild(row);
       });
     }
+    syncSidebarListRovingTabindex(schHierarchy, String(state.pageIdx));
+    restoreSidebarListFocus(schHierarchy, focusSnap);
   }
 
   function propRow(label, valHtml) {
@@ -4811,7 +5458,7 @@ window.initAccessibleTablist = initAccessibleTablist;
         </details>
         <div class="cp-helper-text">
           Click a symbol, pin, wire trace, or net label to ${hasPcb ? 'cross-probe' : 'inspect'}.<br/>
-          <strong>Shift + Click</strong>: multi-select.<br/>
+          <strong>⇧ + Click</strong>: multi-select.<br/>
           <strong>Esc</strong> or empty click: clear selection.
         </div>` : `<div class="cp-empty-state" style="font-size:11.5px;">No schematic loaded (PCB-only mode).</div>`;
 
@@ -4831,7 +5478,7 @@ window.initAccessibleTablist = initAccessibleTablist;
         </details>
         <div class="cp-helper-text">
           Click a footprint, pad, track, or copper zone to inspect properties.<br/>
-          <strong>Shift + Click</strong>: multi-select.<br/>
+          <strong>⇧ + Click</strong>: multi-select.<br/>
           <strong>Esc</strong> or empty click: clear selection.
         </div>` : `<div class="cp-empty-state" style="font-size:11.5px;">No PCB file loaded (Schematic-only mode).</div>`;
 
@@ -5027,6 +5674,139 @@ window.initAccessibleTablist = initAccessibleTablist;
     return false;
   }
 
+  function stepSidebarContent(pane, delta) {
+    const ae = document.activeElement;
+    if (pane === '3d') {
+      const partsPane = document.getElementById('cp-3d-tab-parts');
+      if (partsPane && partsPane.classList.contains('active') && view3dCompList) {
+        const rows = Array.from(view3dCompList.querySelectorAll('[data-3d-ref]'));
+        if (!rows.length) return false;
+        const curIdx = rows.findIndex(r => r.classList.contains('active'));
+        const nextIdx = curIdx < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, curIdx + delta));
+        const ref = rows[nextIdx]?.getAttribute('data-3d-ref');
+        if (!ref) return false;
+        selectEntity('comp', ref, { jumpSchPage: true, from3d: true });
+        focus3dComponent(ref);
+        const updated = Array.from(view3dCompList.querySelectorAll('[data-3d-ref]')).find(r => r.getAttribute('data-3d-ref') === ref);
+        if (updated) updated.scrollIntoView({ block: 'nearest' });
+        return true;
+      }
+      const netsPane = document.getElementById('cp-3d-tab-nets');
+      if (netsPane && netsPane.classList.contains('active') && view3dNetsList) {
+        const rows = Array.from(view3dNetsList.querySelectorAll('[data-3d-net]'));
+        if (!rows.length) return false;
+        const curIdx = rows.findIndex(r => r.classList.contains('active'));
+        const nextIdx = curIdx < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, curIdx + delta));
+        const netName = rows[nextIdx]?.getAttribute('data-3d-net');
+        if (!netName) return false;
+        selectEntity('net', netName, { hitKind: 'Net', jumpSchPage: true, from3d: true });
+        const updated = Array.from(view3dNetsList.querySelectorAll('[data-3d-net]')).find(r => r.getAttribute('data-3d-net') === netName);
+        if (updated) updated.scrollIntoView({ block: 'nearest' });
+        return true;
+      }
+      return false;
+    }
+
+    if (pane === 'pcb') {
+      const netsPane = document.getElementById('cp-app-nets');
+      if (netsPane && netsPane.classList.contains('active')) {
+        if (ae && kcNetClasses && kcNetClasses.contains(ae)) {
+          const rows = Array.from(kcNetClasses.querySelectorAll('.cp-kc-layer-row'));
+          if (!rows.length) return false;
+          const curIdx = rows.findIndex(r => r.contains(ae));
+          const nextIdx = curIdx < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, curIdx + delta));
+          const nextRow = rows[nextIdx];
+          if (!nextRow) return false;
+          nextRow.scrollIntoView({ block: 'nearest' });
+          const nextEye = nextRow.querySelector('.cp-kc-eye');
+          if (nextEye) nextEye.focus({ preventScroll: true });
+          return true;
+        }
+        if (kcNetsList) {
+          const rows = Array.from(kcNetsList.querySelectorAll('.cp-kc-layer-row[data-net]'));
+          if (!rows.length) return false;
+          let curIdx = rows.findIndex(r => r.classList.contains('active'));
+          if (curIdx < 0 && ae && kcNetsList.contains(ae)) {
+            curIdx = rows.findIndex(r => r.contains(ae));
+          }
+          const nextIdx = curIdx < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, curIdx + delta));
+          const nextNet = rows[nextIdx]?.dataset.net;
+          if (!nextNet) return false;
+          selectEntity('net', nextNet, { jumpSchPage: true });
+          focusSelectionOnPcb();
+          const updated = Array.from(kcNetsList.querySelectorAll('.cp-kc-layer-row[data-net]')).find(r => r.dataset.net === nextNet);
+          if (updated) {
+            updated.scrollIntoView({ block: 'nearest' });
+            const nextEye = updated.querySelector('.cp-kc-eye');
+            if (nextEye) nextEye.focus({ preventScroll: true });
+          }
+          return true;
+        }
+      }
+      const objectsPane = document.getElementById('cp-app-objects');
+      if (objectsPane && objectsPane.classList.contains('active') && kcObjectsList) {
+        const rows = Array.from(kcObjectsList.querySelectorAll('.cp-kc-obj-row'));
+        if (!rows.length) return false;
+        const curIdx = rows.findIndex(r => (ae && r.contains(ae)) || r.classList.contains('active'));
+        const nextIdx = curIdx < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, curIdx + delta));
+        const nextRow = rows[nextIdx];
+        if (!nextRow) return false;
+        rows.forEach((r, idx) => r.classList.toggle('active', idx === nextIdx));
+        nextRow.scrollIntoView({ block: 'nearest' });
+        const nextEye = nextRow.querySelector('.cp-kc-eye');
+        if (nextEye) nextEye.focus({ preventScroll: true });
+        return true;
+      }
+      return false;
+    }
+    return false;
+  }
+
+  function stepSidebarSelection(pane, delta) {
+    const ae = document.activeElement;
+    // Shift+ArrowUp/Down steps layers only (parts/nets use plain ArrowUp/Down).
+    if (pane === '3d') {
+      if (view3dLayersList) {
+        const rows = Array.from(view3dLayersList.querySelectorAll('.cp-kc-layer-row[data-layer3d]'));
+        if (!rows.length) return false;
+        const curIdx = rows.findIndex(r => r.classList.contains('active') || r.dataset.layer3d === v3d.pcbActiveLayer);
+        const nextIdx = curIdx < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, curIdx + delta));
+        const nextRow = rows[nextIdx];
+        if (!nextRow) return false;
+        const nextName = nextRow.dataset.layer3d;
+        v3d.pcbActiveLayer = nextName;
+        rows.forEach(r => {
+          const act = r.dataset.layer3d === nextName;
+          r.classList.toggle('active', act);
+          const arr = r.querySelector('.cp-kc-arrow');
+          if (arr) arr.textContent = act ? '▶' : '';
+          const btn = r.querySelector('.cp-sb-row-btn');
+          if (btn) {
+            if (act) btn.setAttribute('aria-current', 'true');
+            else btn.removeAttribute('aria-current');
+          }
+        });
+        syncSidebarListRovingTabindex(view3dLayersList, nextName);
+        nextRow.scrollIntoView({ block: 'nearest' });
+        if (ae && view3dLayersList.contains(ae)) {
+          const nextEye = nextRow.querySelector('.cp-kc-eye');
+          if (nextEye) nextEye.focus({ preventScroll: true });
+        }
+        request3dRender();
+        return true;
+      }
+      return false;
+    }
+
+    if (pane === 'pcb') {
+      const ordered = getOrderedLayers();
+      if (!ordered.length) return false;
+      stepPcbLayer(delta);
+      return true;
+    }
+    return false;
+  }
+
   function stepPcbLayer(delta) {
     const ordered = getOrderedLayers();
     if (!ordered.length) return false;
@@ -5037,7 +5817,14 @@ window.initAccessibleTablist = initAccessibleTablist;
     if (nextIdx !== curIdx) {
       setActiveLayer(ordered[nextIdx].name);
       const activeRow = kcLayersList.querySelector('.cp-kc-layer-row.active');
-      if (activeRow) activeRow.scrollIntoView({ block: 'nearest' });
+      if (activeRow) {
+        activeRow.scrollIntoView({ block: 'nearest' });
+        const ae = document.activeElement;
+        if (ae !== pcbPrevLayerBtn && ae !== pcbNextLayerBtn && kcLayersList.offsetParent !== null) {
+          const activeEye = activeRow.querySelector('.cp-kc-eye');
+          if (activeEye) activeEye.focus({ preventScroll: true });
+        }
+      }
       return true;
     }
     updatePcbLayerNavButtons();
@@ -5065,7 +5852,13 @@ window.initAccessibleTablist = initAccessibleTablist;
       r.classList.toggle('active', act);
       const arr = r.querySelector('.cp-kc-arrow');
       if (arr) arr.textContent = act ? '▶' : '';
+      const btn = r.querySelector('.cp-sb-row-btn');
+      if (btn) {
+        if (act) btn.setAttribute('aria-current', 'true');
+        else btn.removeAttribute('aria-current');
+      }
     });
+    syncSidebarListRovingTabindex(kcLayersList, layerName);
     updatePcbLayerNavButtons();
     if (!opts.skipRender) {
       updatePcbHint();
@@ -5141,10 +5934,13 @@ window.initAccessibleTablist = initAccessibleTablist;
     });
   }
 
+  let lastPcbHintMsg = '';
+
   function updatePcbHint() {
     if (!CP_DATA || !state.selection.length) {
       pcbHint.hidden = true;
       pcbHint.innerHTML = '';
+      lastPcbHintMsg = '';
       return;
     }
     const latest = state.selection[state.selection.length - 1];
@@ -5172,32 +5968,45 @@ window.initAccessibleTablist = initAccessibleTablist;
         });
         pcbHint.appendChild(btn);
         pcbHint.hidden = false;
+        const hintMsg = `${c.refdes} is on ${c.side.toUpperCase()} side (hidden on ${state.activeLayer}). Use Show ${targetLyr} to display it.`;
+        if (hintMsg !== lastPcbHintMsg) {
+          lastPcbHintMsg = hintMsg;
+          announceStatus(hintMsg, { politeness: 'polite', dedupeKey: 'cp-pcb-hint' });
+        }
         return;
       }
       pcbHint.hidden = true;
       pcbHint.innerHTML = '';
+      lastPcbHintMsg = '';
       return;
     }
 
     if (state.dimMode !== 'hide') {
       pcbHint.hidden = true;
       pcbHint.innerHTML = '';
+      lastPcbHintMsg = '';
       return;
     }
     const net = latest.id;
     const nidx = netNameToIdx[net];
-    if (nidx === undefined) { pcbHint.hidden = true; return; }
+    if (nidx === undefined) { pcbHint.hidden = true; lastPcbHintMsg = ''; return; }
     const hasOnActive = (lyr) => layerHasNet(lyr, nidx);
     const activeObj = layerByName[state.activeLayer];
     if (hasOnActive(activeObj)) {
       pcbHint.hidden = true;
       pcbHint.innerHTML = '';
+      lastPcbHintMsg = '';
       return;
     }
     const matchingLayers = (CP_DATA.pcb.layers || []).filter(hasOnActive);
     if (!matchingLayers.length) {
       pcbHint.innerHTML = `<span>Net <strong>${escHtml(net)}</strong> has no geometry in PCB fabrication layers.</span>`;
       pcbHint.hidden = false;
+      const hintMsg = `Net ${net} has no geometry in PCB fabrication layers.`;
+      if (hintMsg !== lastPcbHintMsg) {
+        lastPcbHintMsg = hintMsg;
+        announceStatus(hintMsg, { politeness: 'polite', dedupeKey: 'cp-pcb-hint' });
+      }
       return;
     }
     pcbHint.innerHTML = `<span>Hide mode: <strong>${escHtml(net)}</strong> not on <code>${escHtml(state.activeLayer)}</code> — jump to:</span>`;
@@ -5221,6 +6030,12 @@ window.initAccessibleTablist = initAccessibleTablist;
       pcbHint.appendChild(btn);
     });
     pcbHint.hidden = false;
+    const layerNames = matchingLayers.map(l => String(l.name ?? '')).filter(Boolean).join(', ');
+    const hintMsg = `Hide mode: ${net} not on ${state.activeLayer}. Available layers: ${layerNames}.`;
+    if (hintMsg !== lastPcbHintMsg) {
+      lastPcbHintMsg = hintMsg;
+      announceStatus(hintMsg, { politeness: 'polite', dedupeKey: 'cp-pcb-hint' });
+    }
   }
 
   function updateFooters() {
@@ -8840,7 +9655,16 @@ window.initAccessibleTablist = initAccessibleTablist;
   const trackPaneActivity = (paneId, el) => {
     if (!el) return;
     el.addEventListener('pointerenter', () => { lastActivePane = paneId; });
-    el.addEventListener('pointerdown', () => { lastActivePane = paneId; });
+    el.addEventListener('pointerdown', (ev) => {
+      lastActivePane = paneId;
+      const interactive = ev.target && ev.target.closest && ev.target.closest(
+        'button, a[href], input, select, textarea, summary, [tabindex]:not(.cp-view)'
+      );
+      if (!interactive && typeof el.focus === 'function') {
+        el.focus({ preventScroll: true });
+      }
+    });
+    el.addEventListener('focusin', () => { lastActivePane = paneId; });
   };
   trackPaneActivity('sch', document.getElementById('cp-view-sch'));
   trackPaneActivity('pcb', document.getElementById('cp-view-pcb'));
@@ -8867,7 +9691,15 @@ window.initAccessibleTablist = initAccessibleTablist;
       clearSelection();
       return;
     }
-    if (['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName || '')) return;
+    const ae = document.activeElement;
+    if (ae && (['INPUT', 'SELECT', 'TEXTAREA'].includes(ae.tagName || '') || ae.isContentEditable)) return;
+    const inSidebarList = Boolean(
+      ae &&
+      ae.closest('#cp-sch-hierarchy, #cp-kc-layers-list, #cp-kc-nets-list, #cp-3d-layers-list, #cp-3d-comp-list, #cp-3d-nets-list, #cp-ar-comp-list, #cp-ar-nets-list')
+    );
+    if (inSidebarList && !e.shiftKey && [' ', 'Enter', 'Home', 'End', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+      return;
+    }
     const gemSettingsOpen = document.getElementById('gem-settings-modal')?.classList.contains('open');
     const gemAddFilesOpen = document.getElementById('gem-add-files-modal')?.classList.contains('open');
     const gemSearchOpen = document.getElementById('gem-search-modal')?.classList.contains('open');
@@ -8884,7 +9716,22 @@ window.initAccessibleTablist = initAccessibleTablist;
     const isMac = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
     const primaryMod = isMac ? (e.metaKey && !e.ctrlKey) : (e.ctrlKey && !e.metaKey);
 
+    const resolveFocusedPane = () => {
+      if (!ae) return '';
+      const schEl = document.getElementById('cp-view-sch');
+      const pcbEl = document.getElementById('cp-view-pcb');
+      const v3dEl = document.getElementById('cp-view-3d');
+      const arEl = document.getElementById('cp-view-ar');
+      if (isSchMounted && schEl && schEl.contains(ae)) return 'sch';
+      if (isPcbMounted && pcbEl && pcbEl.contains(ae)) return 'pcb';
+      if (is3dMounted && v3dEl && v3dEl.contains(ae)) return '3d';
+      if (isArMounted && arEl && arEl.contains(ae)) return 'ar';
+      return '';
+    };
+
     const resolveActivePane = () => {
+      const focused = resolveFocusedPane();
+      if (focused) return focused;
       if (lastActivePane === 'sch' && isSchMounted) return 'sch';
       if (lastActivePane === 'pcb' && isPcbMounted) return 'pcb';
       if (lastActivePane === '3d' && is3dMounted) return '3d';
@@ -8934,38 +9781,118 @@ window.initAccessibleTablist = initAccessibleTablist;
       }
     }
 
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.ctrlKey || e.metaKey) return;
 
+    const focusedPane = resolveFocusedPane();
     const activePane = resolveActivePane();
-    const k = e.key.toLowerCase();
 
-    // Active-pane Fit (Home) and Zoom (+ / -)
-    if (e.key === 'Home') {
-      const fitMap = { sch: 'cp-sch-fit', pcb: 'cp-pcb-fit', '3d': 'cp-3d-fit', ar: 'cp-ar-fit' };
-      const btn = document.getElementById(fitMap[activePane]);
-      if (btn) { e.preventDefault(); btn.click(); return; }
+    // Non-character navigation keys stay active in all shortcut modes
+    if (!e.altKey) {
+      if (e.key === 'Home') {
+        const fitMap = { sch: 'cp-sch-fit', pcb: 'cp-pcb-fit', '3d': 'cp-3d-fit', ar: 'cp-ar-fit' };
+        const btn = document.getElementById(fitMap[activePane]);
+        if (btn) { e.preventDefault(); btn.click(); return; }
+      }
+
+      // PageUp / PageDown (both SCH sheet and PCB layer supported depending on active pane)
+      if (e.key === 'PageUp' || e.key === 'PageDown') {
+        const dsLb = document.getElementById('ds-lightbox');
+        const navPanel = document.getElementById('nav-menu-panel');
+        if (dsLb && dsLb.classList.contains('open')) return;
+        if (navPanel && !navPanel.hidden) return;
+        const delta = e.key === 'PageDown' ? 1 : -1;
+        if (isPcbMounted && (activePane === 'pcb' || !isSchMounted)) {
+          const ordered = getOrderedLayers();
+          if (ordered.length) { e.preventDefault(); stepPcbLayer(delta); return; }
+        }
+        if (isSchMounted) {
+          const pages = CP_DATA?.schematic?.pages || [];
+          if (pages.length) { e.preventDefault(); stepSchematicPage(delta); return; }
+        }
+      }
+
+      if (e.shiftKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+        if (!isSchMounted) return;
+        const dsLb = document.getElementById('ds-lightbox');
+        const navPanel = document.getElementById('nav-menu-panel');
+        if (dsLb && dsLb.classList.contains('open')) return;
+        if (navPanel && !navPanel.hidden) return;
+        const pages = CP_DATA?.schematic?.pages || [];
+        if (!pages.length) return;
+        e.preventDefault();
+        stepSchematicPage(e.key === 'ArrowRight' ? 1 : -1);
+        return;
+      }
+      if (e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+        const dsLb = document.getElementById('ds-lightbox');
+        const navPanel = document.getElementById('nav-menu-panel');
+        if (dsLb && dsLb.classList.contains('open')) return;
+        if (navPanel && !navPanel.hidden) return;
+        const delta = e.key === 'ArrowDown' ? 1 : -1;
+        const targetPane =
+          (activePane === '3d' && is3dMounted) ? '3d'
+          : (activePane === 'pcb' && isPcbMounted) ? 'pcb'
+          : isPcbMounted ? 'pcb'
+          : is3dMounted ? '3d'
+          : '';
+        if (!targetPane) return;
+        if (stepSidebarSelection(targetPane, delta)) {
+          e.preventDefault();
+          return;
+        }
+      }
+      if (!e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && !inSidebarList) {
+        const dsLb = document.getElementById('ds-lightbox');
+        const navPanel = document.getElementById('nav-menu-panel');
+        if (dsLb && dsLb.classList.contains('open')) return;
+        if (navPanel && !navPanel.hidden) return;
+        if (ae && ae.closest && ae.closest('[role="menu"], [role="listbox"], [role="tablist"], [role="radiogroup"]')) return;
+        const delta = e.key === 'ArrowDown' ? 1 : -1;
+        const targetPane =
+          (activePane === '3d' && is3dMounted) ? '3d'
+          : (activePane === 'pcb' && isPcbMounted) ? 'pcb'
+          : isPcbMounted ? 'pcb'
+          : is3dMounted ? '3d'
+          : '';
+        if (!targetPane) return;
+        if (stepSidebarContent(targetPane, delta)) {
+          e.preventDefault();
+          return;
+        }
+      }
     }
-    if (e.key === '+' || e.key === '=' || e.key === '-') {
-      const isIn = e.key !== '-';
+
+    const shortcutsApi = window.__XPROBE_SHORTCUTS__;
+    const shortcutMode = shortcutsApi ? shortcutsApi.getMode() : 'standard';
+    const sk = shortcutsApi ? shortcutsApi.resolveSingleKey(e) : '';
+    if (!sk) return;
+
+    // In Standard mode, pane-local single-key shortcuts are strictly scoped to the focused pane.
+    const isStandardMode = shortcutMode === 'standard';
+    const paneTarget = isStandardMode ? focusedPane : activePane;
+
+    // Zoom (+ / = / -)
+    if (sk === '+' || sk === '-') {
+      const isIn = sk !== '-';
       const zoomMap = {
         sch: isIn ? 'cp-sch-zoom-in' : 'cp-sch-zoom-out',
         pcb: isIn ? 'cp-pcb-zoom-in' : 'cp-pcb-zoom-out',
         '3d': isIn ? 'cp-3d-zoom-in' : 'cp-3d-zoom-out',
         ar: isIn ? 'cp-ar-zoom-in' : 'cp-ar-zoom-out',
       };
-      const btn = document.getElementById(zoomMap[activePane]);
+      const btn = document.getElementById(zoomMap[paneTarget]);
       if (btn) { e.preventDefault(); btn.click(); return; }
     }
 
     // Pane-scoped conflict resolution for H (3D Pan vs PCB Inactive Layers)
-    if (k === 'h') {
-      if (is3dMounted && (activePane === '3d' || !isPcbMounted)) {
+    if (sk === 'h') {
+      if (is3dMounted && (paneTarget === '3d' || (!isStandardMode && !isPcbMounted))) {
         e.preventDefault();
         v3d.spatialTool = 'pan';
         update3dModeButtons();
         return;
       }
-      if (isPcbMounted) {
+      if (isPcbMounted && (paneTarget === 'pcb' || !isStandardMode)) {
         e.preventDefault();
         const order = ['normal', 'dim', 'hide'];
         setDimMode(order[(order.indexOf(state.dimMode) + 1) % order.length]);
@@ -8974,13 +9901,13 @@ window.initAccessibleTablist = initAccessibleTablist;
     }
 
     // Pane-scoped conflict resolution for F (Live AR Start/Stop vs 3D Fit)
-    if (k === 'f') {
-      if (isArMounted && (activePane === 'ar' || !is3dMounted) && arFreezeBtn) {
+    if (sk === 'f') {
+      if (isArMounted && (paneTarget === 'ar' || (!isStandardMode && !is3dMounted)) && arFreezeBtn) {
         e.preventDefault();
         arFreezeBtn.click();
         return;
       }
-      if (is3dMounted) {
+      if (is3dMounted && (paneTarget === '3d' || !isStandardMode)) {
         e.preventDefault();
         document.getElementById('cp-3d-fit')?.click();
         return;
@@ -8988,13 +9915,13 @@ window.initAccessibleTablist = initAccessibleTablist;
     }
 
     // Pane-scoped conflict resolution for T (Live AR Light vs 3D Top View)
-    if (k === 't') {
-      if (isArMounted && (activePane === 'ar' || !is3dMounted) && arTorchBtn) {
+    if (sk === 't') {
+      if (isArMounted && (paneTarget === 'ar' || (!isStandardMode && !is3dMounted)) && arTorchBtn) {
         e.preventDefault();
         arTorchBtn.click();
         return;
       }
-      if (is3dMounted) {
+      if (is3dMounted && (paneTarget === '3d' || !isStandardMode)) {
         e.preventDefault();
         set3dViewPreset('top');
         return;
@@ -9002,11 +9929,11 @@ window.initAccessibleTablist = initAccessibleTablist;
     }
 
     // 3D-specific hotkeys
-    if (is3dMounted) {
-      if (k === 'i' || k === 'p') { e.preventDefault(); set3dViewPreset('iso'); return; }
-      if (k === 'b') { e.preventDefault(); set3dViewPreset('bottom'); return; }
-      if (k === 'o') { e.preventDefault(); v3d.spatialTool = 'orbit'; update3dModeButtons(); return; }
-      if (k === 'x') {
+    if (is3dMounted && (!isStandardMode || focusedPane === '3d')) {
+      if (sk === 'i' || sk === 'p') { e.preventDefault(); set3dViewPreset('iso'); return; }
+      if (sk === 'b') { e.preventDefault(); set3dViewPreset('bottom'); return; }
+      if (sk === 'o') { e.preventDefault(); v3d.spatialTool = 'orbit'; update3dModeButtons(); return; }
+      if (sk === 'x') {
         e.preventDefault();
         v3d.xrayActive = !v3d.xrayActive;
         v3d.tgt.xray = v3d.xrayActive ? 1 : 0;
@@ -9014,68 +9941,38 @@ window.initAccessibleTablist = initAccessibleTablist;
         request3dRender();
         return;
       }
-      if (e.key === ' ' && (activePane === '3d' || (!isSchMounted && !isPcbMounted && !isArMounted))) {
-        e.preventDefault();
-        set3dViewPreset('top', true);
-        return;
+      if (sk === ' ') {
+        if (ae && ae !== document.getElementById('cp-view-3d') && ae.closest && ae.closest('button, a[href], summary, [role="button"], [role="tab"], [role="menuitem"], [role="menuitemradio"], [role="checkbox"], [role="switch"]')) {
+          return;
+        }
+        if (paneTarget === '3d' || (!isStandardMode && !isSchMounted && !isPcbMounted && !isArMounted)) {
+          e.preventDefault();
+          set3dViewPreset('top', true);
+          return;
+        }
       }
     }
 
     // Live AR-specific hotkeys
-    if (isArMounted) {
-      if (k === 'c') {
+    if (isArMounted && (!isStandardMode || focusedPane === 'ar')) {
+      if (sk === 'c') {
         const capBtn = document.getElementById('ar-calib-capture');
         if (capBtn && !capBtn.disabled) { e.preventDefault(); capBtn.click(); return; }
       }
-      if (k === 'r') {
+      if (sk === 'r') {
         const rstBtn = document.getElementById('ar-btn-align-reset');
         if (rstBtn) { e.preventDefault(); rstBtn.click(); return; }
       }
     }
 
     // PCB-specific hotkeys
-    if (isPcbMounted && k === 'v') {
+    if (isPcbMounted && (!isStandardMode || focusedPane === 'pcb') && sk === 'v') {
       e.preventDefault();
       if (flipBoardChk) {
         flipBoardChk.checked = !flipBoardChk.checked;
         flipBoardChk.dispatchEvent(new Event('change'));
       }
       return;
-    }
-
-    // PageUp / PageDown (both SCH sheet and PCB layer supported depending on active pane)
-    if (e.key === 'PageUp' || e.key === 'PageDown') {
-      const dsLb = document.getElementById('ds-lightbox');
-      const navPanel = document.getElementById('nav-menu-panel');
-      if (dsLb && dsLb.classList.contains('open')) return;
-      if (navPanel && !navPanel.hidden) return;
-      const delta = e.key === 'PageDown' ? 1 : -1;
-      if (isPcbMounted && (activePane === 'pcb' || !isSchMounted)) {
-        const ordered = getOrderedLayers();
-        if (ordered.length) { e.preventDefault(); stepPcbLayer(delta); return; }
-      }
-      if (isSchMounted) {
-        const pages = CP_DATA?.schematic?.pages || [];
-        if (pages.length) { e.preventDefault(); stepSchematicPage(delta); return; }
-      }
-    }
-
-    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-      const dsLb = document.getElementById('ds-lightbox');
-      const navPanel = document.getElementById('nav-menu-panel');
-      if (dsLb && dsLb.classList.contains('open')) return;
-      if (navPanel && !navPanel.hidden) return;
-      const pages = CP_DATA?.schematic?.pages || [];
-      if (!pages.length) return;
-      e.preventDefault();
-      stepSchematicPage(e.key === 'ArrowRight' ? 1 : -1);
-      return;
-    }
-    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-      const ordered = getOrderedLayers();
-      if (!ordered.length) return;
-      e.preventDefault();
-      stepPcbLayer(e.key === 'ArrowDown' ? 1 : -1);
     }
   });
 
@@ -9261,46 +10158,301 @@ window.initAccessibleTablist = initAccessibleTablist;
     });
   });
 
-  function wireSidebarResizer(handle, sidebarEl) {
-    if (!handle || !sidebarEl) return;
-    let dragging = false;
-    handle.addEventListener('pointerdown', e => {
-      dragging = true;
-      handle.classList.add('dragging');
-      sidebarEl.classList.add('resizing');
-      handle.setPointerCapture(e.pointerId);
-      e.preventDefault();
-    });
-    handle.addEventListener('pointermove', e => {
-      if (!dragging) return;
-      const bodyRect = sidebarEl.parentElement.getBoundingClientRect();
-      const side = sidebarEl.closest('#cp-pane-right') ? 'right' : 'left';
-      const minW = window.innerWidth <= 760 ? 210 : 256;
-      const maxW = Math.max(minW, bodyRect.width - 140);
-      const rawW = side === 'left' ? (e.clientX - bodyRect.left) : (bodyRect.right - e.clientX);
-      const nextW = Math.max(minW, Math.min(maxW, Math.round(rawW)));
-      sidebarEl.style.width = `${nextW}px`;
-      sidebarEl.style.flex = `0 0 ${nextW}px`;
+  function initAccessibleSplitter(cfg) {
+    const handle = cfg?.handle;
+    if (!handle) return null;
+    const isDisabled = typeof cfg.isDisabled === 'function' ? cfg.isDisabled : () => false;
+    const getDirectionSign = typeof cfg.getDirectionSign === 'function' ? cfg.getDirectionSign : () => 1;
+    const formatValueText = typeof cfg.formatValueText === 'function' ? cfg.formatValueText : (v => String(Math.round(v)));
+    const step = cfg.step || 1;
+    const largeStep = cfg.largeStep || step * 2;
+    const tolerance = cfg.presetTolerance ?? 1;
+
+    handle.setAttribute('role', 'separator');
+    handle.setAttribute('aria-orientation', 'vertical');
+    if (cfg.ariaLabel) handle.setAttribute('aria-label', cfg.ariaLabel);
+    if (cfg.ariaControls) handle.setAttribute('aria-controls', cfg.ariaControls);
+
+    // Inline single-pointer step controls revealed on focus or hover (WCAG 2.2 SC 2.5.7)
+    let controlsEl = handle.querySelector('.cp-splitter-controls');
+    let decBtn = null;
+    let incBtn = null;
+    if (!controlsEl) {
+      controlsEl = document.createElement('div');
+      controlsEl.className = 'cp-splitter-controls';
+
+      decBtn = document.createElement('button');
+      decBtn.type = 'button';
+      decBtn.className = 'cp-splitter-step-btn';
+      decBtn.textContent = '−';
+      decBtn.setAttribute('aria-label', cfg.decreaseLabel || 'Decrease panel size');
+      decBtn.title = cfg.decreaseLabel || 'Decrease panel size';
+
+      incBtn = document.createElement('button');
+      incBtn.type = 'button';
+      incBtn.className = 'cp-splitter-step-btn';
+      incBtn.textContent = '+';
+      incBtn.setAttribute('aria-label', cfg.increaseLabel || 'Increase panel size');
+      incBtn.title = cfg.increaseLabel || 'Increase panel size';
+
+      controlsEl.appendChild(decBtn);
+      controlsEl.appendChild(incBtn);
+      handle.appendChild(controlsEl);
+    } else {
+      const btns = controlsEl.querySelectorAll('.cp-splitter-step-btn');
+      decBtn = btns[0] || null;
+      incBtn = btns[1] || null;
+    }
+
+    function syncStepButtons(clamped, bounds, handleDisabled) {
+      const atMin = handleDisabled || clamped <= bounds.min + 0.05;
+      const atMax = handleDisabled || clamped >= bounds.max - 0.05;
+      if (decBtn) {
+        if (atMin && !handleDisabled && document.activeElement === decBtn) {
+          handle.focus();
+        }
+        decBtn.disabled = atMin;
+        if (handleDisabled) decBtn.tabIndex = -1;
+        else decBtn.removeAttribute('tabindex');
+      }
+      if (incBtn) {
+        if (atMax && !handleDisabled && document.activeElement === incBtn) {
+          handle.focus();
+        }
+        incBtn.disabled = atMax;
+        if (handleDisabled) incBtn.tabIndex = -1;
+        else incBtn.removeAttribute('tabindex');
+      }
+    }
+
+    function syncAria(valOverride, disabledOverride) {
+      const bounds = cfg.getBounds();
+      const rawVal = typeof valOverride === 'number' && Number.isFinite(valOverride)
+        ? valOverride
+        : cfg.getValue(bounds);
+      const clamped = Math.max(bounds.min, Math.min(bounds.max, rawVal));
+      const rounded = Math.round(clamped);
+      handle.setAttribute('aria-valuemin', String(Math.round(bounds.min)));
+      handle.setAttribute('aria-valuemax', String(Math.round(bounds.max)));
+      handle.setAttribute('aria-valuenow', String(rounded));
+      handle.setAttribute('aria-valuetext', formatValueText(rounded));
+      const handleDisabled = typeof disabledOverride === 'boolean'
+        ? disabledOverride
+        : (isDisabled() || handle.getAttribute('aria-disabled') === 'true');
+      syncStepButtons(clamped, bounds, handleDisabled);
+      return clamped;
+    }
+
+    function syncDisabledState(disabledOverride) {
+      const disabled = typeof disabledOverride === 'boolean' ? disabledOverride : isDisabled();
+      if (disabled) {
+        if (document.activeElement && handle.contains(document.activeElement)) {
+          document.activeElement.blur();
+        }
+        handle.removeAttribute('tabindex');
+        handle.setAttribute('aria-disabled', 'true');
+        if (decBtn) { decBtn.disabled = true; decBtn.tabIndex = -1; }
+        if (incBtn) { incBtn.disabled = true; incBtn.tabIndex = -1; }
+      } else {
+        handle.setAttribute('tabindex', '0');
+        handle.removeAttribute('aria-disabled');
+        syncAria(undefined, false);
+      }
+    }
+
+    function applyResize(targetVal, fromDrag) {
+      if (isDisabled()) return;
+      const bounds = cfg.getBounds();
+      const clamped = Math.max(bounds.min, Math.min(bounds.max, targetVal));
+      const applied = cfg.setValue(clamped, { fromDrag: Boolean(fromDrag), bounds });
+      syncAria(typeof applied === 'number' ? applied : clamped);
       markPcbInteracting();
       resizeCanvases();
       scheduleRenderAll();
+      if (!fromDrag) schedulePanelResize();
+    }
+
+    function cyclePresets() {
+      if (isDisabled()) return;
+      const bounds = cfg.getBounds();
+      const presets = (cfg.getPresets ? cfg.getPresets(bounds) : [bounds.min, bounds.defaultValue, bounds.max])
+        .map(v => Math.max(bounds.min, Math.min(bounds.max, Math.round(v))))
+        .filter((v, idx, arr) => idx === 0 || Math.abs(v - arr[idx - 1]) > tolerance);
+      if (!presets.length) return;
+      const cur = cfg.getValue(bounds);
+      let next = presets.find(p => p > cur + tolerance);
+      if (next === undefined) next = presets[0];
+      applyResize(next, false);
+    }
+
+    [decBtn, incBtn].forEach((btn, idx) => {
+      if (!btn) return;
+      const dir = idx === 0 ? -1 : 1;
+      btn.addEventListener('pointerdown', e => {
+        e.stopPropagation();
+      });
+      btn.addEventListener('click', e => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (isDisabled()) return;
+        const bounds = cfg.getBounds();
+        const delta = (e.shiftKey ? largeStep : step) * dir;
+        applyResize(cfg.getValue(bounds) + delta, false);
+      });
     });
-    const endDrag = e => {
+
+    let dragging = false;
+    let moved = false;
+    let startX = 0;
+    let startY = 0;
+    let handledPointerUp = false;
+
+    handle.addEventListener('pointerdown', e => {
+      if (isDisabled()) return;
+      if (e.button !== 0) return;
+      if (controlsEl && controlsEl.contains(e.target)) return;
+      dragging = true;
+      moved = false;
+      startX = e.clientX;
+      startY = e.clientY;
+      handle.classList.add('dragging');
+      if (cfg.onDragStart) cfg.onDragStart();
+      try { handle.setPointerCapture(e.pointerId); } catch (_) {}
+      e.preventDefault();
+    });
+
+    handle.addEventListener('pointermove', e => {
+      if (!dragging || isDisabled()) return;
+      if (!moved && Math.hypot(e.clientX - startX, e.clientY - startY) > 4) {
+        moved = true;
+      }
+      if (!moved) return;
+      const bounds = cfg.getBounds();
+      const rawVal = cfg.valueFromPointer(e, bounds);
+      applyResize(rawVal, true);
+    });
+
+    const finishPointer = (e, allowClickCycle) => {
       if (!dragging) return;
+      const wasMoved = moved;
       dragging = false;
+      moved = false;
       handle.classList.remove('dragging');
-      sidebarEl.classList.remove('resizing');
+      if (cfg.onDragEnd) cfg.onDragEnd();
       try { handle.releasePointerCapture(e.pointerId); } catch (_) {}
+      if (allowClickCycle && !wasMoved && !isDisabled()) {
+        handledPointerUp = true;
+        cyclePresets();
+        setTimeout(() => { handledPointerUp = false; }, 0);
+      }
     };
-    handle.addEventListener('pointerup', endDrag);
-    handle.addEventListener('pointercancel', endDrag);
+
+    handle.addEventListener('pointerup', e => finishPointer(e, true));
+    handle.addEventListener('pointercancel', e => finishPointer(e, false));
+
+    handle.addEventListener('click', e => {
+      if (e.target !== handle || isDisabled()) return;
+      if (handledPointerUp) {
+        handledPointerUp = false;
+        return;
+      }
+      cyclePresets();
+    });
+
+    handle.addEventListener('keydown', e => {
+      if (e.target !== handle || isDisabled()) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const bounds = cfg.getBounds();
+      const cur = cfg.getValue(bounds);
+      const delta = e.shiftKey ? largeStep : step;
+      const sign = getDirectionSign();
+      let next = null;
+      if (e.key === 'ArrowLeft') {
+        next = cur - delta * sign;
+      } else if (e.key === 'ArrowRight') {
+        next = cur + delta * sign;
+      } else if (e.key === 'Home') {
+        next = bounds.min;
+      } else if (e.key === 'End') {
+        next = bounds.max;
+      } else if (e.key === 'Enter') {
+        next = bounds.defaultValue;
+      }
+      if (next === null) return;
+      e.preventDefault();
+      e.stopPropagation();
+      applyResize(next, false);
+    });
+
+    syncDisabledState();
+    syncAria();
+    window.addEventListener('resize', () => syncAria());
+
+    return {
+      syncAria,
+      syncDisabledState,
+      applyResize,
+    };
+  }
+
+  function wireSidebarResizer(handle, sidebarEl, panelName) {
+    if (!handle || !sidebarEl) return null;
+    const labelName = panelName || 'sidebar panel';
+    return initAccessibleSplitter({
+      handle,
+      ariaLabel: `Resize ${labelName}`,
+      ariaControls: sidebarEl.id,
+      decreaseLabel: `Narrow ${labelName}`,
+      increaseLabel: `Widen ${labelName}`,
+      step: 24,
+      largeStep: 64,
+      presetTolerance: 2,
+      getBounds: () => {
+        const bodyRect = sidebarEl.parentElement ? sidebarEl.parentElement.getBoundingClientRect() : { width: 0 };
+        const minW = window.innerWidth <= 760 ? 210 : 256;
+        const maxW = bodyRect.width > 0 ? Math.max(minW, Math.round(bodyRect.width - 140)) : Math.max(minW, 600);
+        return { min: minW, max: maxW, defaultValue: minW };
+      },
+      getValue: (bounds) => {
+        const inlineW = parseFloat(sidebarEl.style.width);
+        if (Number.isFinite(inlineW) && inlineW > 0) return inlineW;
+        const rectW = sidebarEl.getBoundingClientRect().width;
+        if (rectW > 0) return Math.round(rectW);
+        return bounds.defaultValue;
+      },
+      setValue: (nextW) => {
+        const rounded = Math.round(nextW);
+        sidebarEl.style.width = `${rounded}px`;
+        sidebarEl.style.flex = `0 0 ${rounded}px`;
+        return rounded;
+      },
+      valueFromPointer: (e) => {
+        const bodyRect = sidebarEl.parentElement.getBoundingClientRect();
+        const side = sidebarEl.closest('#cp-pane-right') ? 'right' : 'left';
+        return side === 'left' ? (e.clientX - bodyRect.left) : (bodyRect.right - e.clientX);
+      },
+      getDirectionSign: () => (sidebarEl.closest('#cp-pane-right') ? -1 : 1),
+      getPresets: (bounds) => {
+        const narrow = bounds.min;
+        const mid = Math.min(bounds.max, Math.max(bounds.min, Math.min(340, Math.round((bounds.min + bounds.max) / 2))));
+        const wide = Math.min(bounds.max, Math.max(bounds.min, Math.min(460, bounds.max)));
+        return [narrow, mid, wide];
+      },
+      formatValueText: (val) => `${val} pixels`,
+      onDragStart: () => {
+        sidebarEl.classList.add('resizing');
+      },
+      onDragEnd: () => {
+        sidebarEl.classList.remove('resizing');
+      },
+    });
   }
   const view3dSbResizer = document.getElementById('cp-3d-sb-resizer');
   const arSbResizer = document.getElementById('cp-ar-sb-resizer');
-  wireSidebarResizer(schSbResizer, schSidebar);
-  wireSidebarResizer(pcbSbResizer, pcbSidebar);
-  wireSidebarResizer(view3dSbResizer, document.getElementById('cp-3d-sidebar'));
-  wireSidebarResizer(arSbResizer, document.getElementById('cp-ar-sidebar'));
+  wireSidebarResizer(schSbResizer, schSidebar, 'Schematic Properties panel');
+  wireSidebarResizer(pcbSbResizer, pcbSidebar, 'PCB Appearance panel');
+  wireSidebarResizer(view3dSbResizer, document.getElementById('cp-3d-sidebar'), '3D Model Appearance panel');
+  wireSidebarResizer(arSbResizer, document.getElementById('cp-ar-sidebar'), 'Live AR Appearance panel');
   schPanelToggle.addEventListener('click', () => toggleSchSidebar());
   document.getElementById('cp-sch-sb-close').addEventListener('click', () => toggleSchSidebar(false));
   pcbPanelToggle.addEventListener('click', () => togglePcbSidebar());
@@ -10168,9 +11320,11 @@ window.initAccessibleTablist = initAccessibleTablist;
 
   function render3dPcbLayersPanel() {
     if (!view3dLayersList) return;
+    const focusSnap = captureSidebarListFocus(view3dLayersList);
+    bindSidebarListKeyboardNav(view3dLayersList, { selectOnFocus: false });
     const entries = get3dOrderedPcbLayerEntries();
     if (!entries.length) {
-      view3dLayersList.innerHTML = '<div class="cp-empty-state" style="padding:10px;font-size:11.5px;">No PCB file loaded.</div>';
+      view3dLayersList.innerHTML = '<div class="cp-empty-state" role="listitem" style="padding:10px;font-size:11.5px;">No PCB file loaded.</div>';
       if (view3dResetColorsBtn) view3dResetColorsBtn.hidden = true;
       return;
     }
@@ -10181,27 +11335,26 @@ window.initAccessibleTablist = initAccessibleTablist;
       const isAct = e.name === v3d.pcbActiveLayer;
       const vis = is3dLayerVis(e.name);
       const col = get3dLayerColor(e.name, e.defColor);
-
-      const row = document.createElement('div');
-      row.className = 'cp-kc-layer-row' + (isAct ? ' active' : '');
-      row.dataset.layer3d = e.name;
-      row.title = e.label;
+      const dispName = e.name === V3D_BOARD_KEY ? 'Board (FR-4)' : e.name;
 
       const arrow = document.createElement('span');
       arrow.className = 'cp-kc-arrow';
+      arrow.setAttribute('aria-hidden', 'true');
       arrow.textContent = isAct ? '▶' : '';
+
+      const nm = document.createElement('span');
+      nm.className = 'cp-kc-lname';
+      nm.textContent = dispName;
 
       const swLab = document.createElement('label');
       swLab.className = 'cp-kc-swatch-pick';
       swLab.style.background = col;
-      swLab.title = `Change ${e.name === V3D_BOARD_KEY ? 'Board (FR-4)' : e.name} color`;
-      swLab.addEventListener('click', (ev) => ev.stopPropagation());
+      swLab.title = `Change ${dispName} color`;
 
       const colInp = document.createElement('input');
       colInp.type = 'color';
       colInp.value = /^#[0-9a-f]{6}$/i.test(col) ? col : '#888888';
       colInp.setAttribute('aria-label', swLab.title);
-      colInp.addEventListener('click', (ev) => ev.stopPropagation());
       colInp.addEventListener('input', (ev) => {
         const nextCol = ev.target.value;
         v3d.pcbLayerColors[e.name] = nextCol;
@@ -10212,37 +11365,32 @@ window.initAccessibleTablist = initAccessibleTablist;
       });
       swLab.appendChild(colInp);
 
-      const eye = document.createElement('button');
-      eye.type = 'button';
-      eye.className = 'cp-kc-eye' + (vis ? '' : ' off');
-      const dispName = e.name === V3D_BOARD_KEY ? 'Board (FR-4)' : e.name;
-      eye.title = vis ? `Hide ${dispName}` : `Show ${dispName}`;
-      eye.innerHTML = vis ? EYE_OPEN_SVG : EYE_OFF_SVG;
-      eye.addEventListener('click', (ev) => {
-        ev.stopPropagation();
+      const eye = createVisibilityToggle(dispName, vis, () => {
         const nextVis = !is3dLayerVis(e.name);
         v3d.pcbLayerVis[e.name] = nextVis;
-        eye.className = 'cp-kc-eye' + (nextVis ? '' : ' off');
-        eye.title = nextVis ? `Hide ${dispName}` : `Show ${dispName}`;
-        eye.innerHTML = nextVis ? EYE_OPEN_SVG : EYE_OFF_SVG;
         schedulePcb3dTextureRefresh(true);
+        return nextVis;
       });
 
-      const nm = document.createElement('span');
-      nm.className = 'cp-kc-lname';
-      nm.textContent = dispName;
-
-      row.appendChild(arrow);
-      row.appendChild(swLab);
-      row.appendChild(eye);
-      row.appendChild(nm);
-      row.addEventListener('click', () => {
-        v3d.pcbActiveLayer = e.name;
-        render3dPcbLayersPanel();
-        request3dRender();
+      const { row } = createSidebarListRow({
+        rowClass: 'cp-kc-layer-row',
+        active: isAct,
+        itemKey: e.name,
+        dataset: { layer3d: e.name },
+        title: e.label,
+        ariaState: 'current-true',
+        leadingControls: [arrow, swLab, eye],
+        primaryContent: [nm],
+        onActivate: () => {
+          v3d.pcbActiveLayer = e.name;
+          render3dPcbLayersPanel();
+          request3dRender();
+        },
       });
       view3dLayersList.appendChild(row);
     }
+    syncSidebarListRovingTabindex(view3dLayersList, v3d.pcbActiveLayer);
+    restoreSidebarListFocus(view3dLayersList, focusSnap);
   }
 
   function schedulePcb3dTextureRefresh(immediate = false) {
@@ -10818,6 +11966,9 @@ window.initAccessibleTablist = initAccessibleTablist;
       if (view3dEmpty) {
         view3dEmpty.hidden = false;
         view3dEmpty.innerHTML = 'No PCB or 3D model loaded · Open <strong>Add new files</strong> to load PCB fabrication files or a 3D model (<code>.glb</code>, <code>.step</code>, <code>.stpz</code>, <code>.u3d</code>, <code>3D .pdf</code>, <code>.wrl</code>, <code>.ply</code>, <code>.stl</code>, <code>.brep</code>, <code>.xao</code>, <code>.emn</code>)';
+        if (is3dViewMounted()) {
+          announceStatus(view3dEmpty.textContent, { politeness: 'polite', dedupeKey: 'cp-3d-empty', skipIfSame: true });
+        }
       }
       render3dPcbLayersPanel();
       render3dProperties();
@@ -10846,6 +11997,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       if (view3dEmpty) {
         view3dEmpty.hidden = false;
         view3dEmpty.textContent = 'WebGL is unavailable in this browser context.';
+        announceStatus(view3dEmpty.textContent, { politeness: 'polite', dedupeKey: 'cp-3d-empty', skipIfSame: true });
       }
       return;
     }
@@ -10957,6 +12109,9 @@ window.initAccessibleTablist = initAccessibleTablist;
       upload3dModel(CP_DATA?.model3d || null);
       return;
     }
+    if (is3dViewMounted() && view3dEmpty && !view3dEmpty.hidden && view3dEmpty.textContent) {
+      announceStatus(view3dEmpty.textContent, { politeness: 'polite', dedupeKey: 'cp-3d-empty', skipIfSame: true });
+    }
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const nw = Math.round(rect.width * dpr);
     const nh = Math.round(rect.height * dpr);
@@ -10977,9 +12132,10 @@ window.initAccessibleTablist = initAccessibleTablist;
     if (view3dVcIso) {
       view3dVcIso.classList.toggle('active', v3d.isoActive);
       view3dVcIso.setAttribute('aria-pressed', v3d.isoActive ? 'true' : 'false');
+      const projHint = window.__XPROBE_SHORTCUTS__ ? window.__XPROBE_SHORTCUTS__.formatHint('I') : ' (I)';
       view3dVcIso.title = v3d.isoActive
-        ? 'Isometric render active (I) — click for Perspective'
-        : 'Perspective render active (I) — click for Isometric';
+        ? `Isometric render active${projHint} — click for Perspective`
+        : `Perspective render active${projHint} — click for Isometric`;
     }
     if (view3dOrbitBtn) {
       const isOrbit = v3d.spatialTool === 'orbit';
@@ -11571,34 +12727,49 @@ window.initAccessibleTablist = initAccessibleTablist;
 
   function render3dNetsList() {
     if (!view3dNetsList) return;
+    const focusSnap = captureSidebarListFocus(view3dNetsList);
+    bindSidebarListKeyboardNav(view3dNetsList, { selectOnFocus: true });
     const nets = (CP_DATA?.pcb?.nets || []).filter(n => n && n !== '$NONE$');
     if (!nets.length) {
-      view3dNetsList.innerHTML = '<div class="cp-empty-state" style="padding:8px;font-size:11px;">No PCB nets loaded.</div>';
+      view3dNetsList.innerHTML = '<div class="cp-empty-state" role="listitem" style="padding:8px;font-size:11px;">No PCB nets loaded.</div>';
       return;
     }
     const q = (view3dNetFilter?.value || '').trim().toLowerCase();
     const selNets = getSelectedNetNameSet();
     const list = q ? nets.filter(n => n.toLowerCase().includes(q)) : nets;
-    view3dNetsList.innerHTML = list.slice(0, 600).map((n) => {
+    view3dNetsList.innerHTML = '';
+    const frag = document.createDocumentFragment();
+    list.slice(0, 600).forEach((n) => {
       const active = selNets.has(n);
-      const col = netColor(n);
-      return `<div class="cp-kc-layer-row${active ? ' active' : ''}" data-3d-net="${escHtml(n)}" title="${escHtml(n)}">` +
-        `<span class="cp-kc-swatch" style="background:${col};"></span>` +
-        `<span class="cp-kc-lname">${escHtml(n)}</span>` +
-        `</div>`;
-    }).join('');
+      const sw = document.createElement('span');
+      sw.className = 'cp-kc-swatch';
+      sw.setAttribute('aria-hidden', 'true');
+      sw.style.background = netColor(n);
+
+      const nm = document.createElement('span');
+      nm.className = 'cp-kc-lname';
+      nm.textContent = n;
+
+      const { row } = createSidebarListRow({
+        rowClass: 'cp-kc-layer-row',
+        active,
+        itemKey: n,
+        attrs: { 'data-3d-net': n },
+        title: n,
+        ariaState: 'pressed',
+        primaryContent: [sw, nm],
+        onActivate: (e) => {
+          selectEntity('net', n, { hitKind: 'Net', jumpSchPage: true, multi: !!e.shiftKey, from3d: true });
+        },
+      });
+      frag.appendChild(row);
+    });
+    view3dNetsList.appendChild(frag);
+    syncSidebarListRovingTabindex(view3dNetsList, focusSnap ? focusSnap.key : null);
+    restoreSidebarListFocus(view3dNetsList, focusSnap);
   }
   if (view3dNetFilter) {
     view3dNetFilter.addEventListener('input', () => render3dNetsList());
-  }
-  if (view3dNetsList) {
-    view3dNetsList.addEventListener('click', (e) => {
-      const row = e.target.closest('[data-3d-net]');
-      if (!row) return;
-      const netName = row.getAttribute('data-3d-net');
-      if (!netName) return;
-      selectEntity('net', netName, { hitKind: 'Net', jumpSchPage: true, multi: !!e.shiftKey, from3d: true });
-    });
   }
 
   function sync3dSelection(shouldFocus = false) {
@@ -11773,63 +12944,83 @@ window.initAccessibleTablist = initAccessibleTablist;
     view3dProps.innerHTML = html;
   }
 
-  function renderComponentListInto(listEl, filterEl, selectedRefs, dataAttr) {
+  function renderComponentListInto(listEl, filterEl, selectedRefs, dataAttr, onSelectComp) {
     if (!listEl) return;
+    const focusSnap = captureSidebarListFocus(listEl);
+    bindSidebarListKeyboardNav(listEl, { selectOnFocus: true });
     const m = v3d.model;
     const rawList = (m && m.components && m.components.length)
       ? m.components.map((c) => ({ refdes: c.refdes, side: c.side, pkg: c.packageName || (c.native ? '3D' : 'XY') }))
       : (CP_DATA?.pcb?.components || []).map((c) => ({ refdes: c.refdes, side: String(c.side || '').toLowerCase().startsWith('b') ? 'bottom' : 'top', pkg: c.pkg || 'PCB' }));
     if (!rawList.length) {
-      listEl.innerHTML = '<div class="cp-empty-state" style="padding:8px;font-size:11px;">No named or mapped components loaded.</div>';
+      listEl.innerHTML = '<div class="cp-empty-state" role="listitem" style="padding:8px;font-size:11px;">No named or mapped components loaded.</div>';
       return;
     }
     const q = (filterEl?.value || '').trim().toLowerCase();
     const list = q
       ? rawList.filter((c) => c.refdes.toLowerCase().includes(q) || (c.pkg || '').toLowerCase().includes(q))
       : rawList;
-    listEl.innerHTML = list.map((c) => {
+    listEl.innerHTML = '';
+    const frag = document.createDocumentFragment();
+    list.forEach((c) => {
       const active = selectedRefs.has(c.refdes);
       const sideBadge = c.side === 'bottom' ? 'B' : 'T';
-      return `<div class="cp-kc-layer-row${active ? ' active' : ''}" ${dataAttr}="${escHtml(c.refdes)}" title="${escHtml(c.refdes)}${c.pkg ? ' · ' + escHtml(c.pkg) : ''}">` +
-        `<span class="cp-kc-arrow">${sideBadge}</span>` +
-        `<span class="cp-kc-lname">${escHtml(c.refdes)}</span>` +
-        `<span class="cp-meta-muted" style="font-size:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:96px;">${escHtml(c.pkg)}</span>` +
-        `</div>`;
-    }).join('');
+
+      const arr = document.createElement('span');
+      arr.className = 'cp-kc-arrow';
+      arr.setAttribute('aria-hidden', 'true');
+      arr.textContent = sideBadge;
+
+      const nm = document.createElement('span');
+      nm.className = 'cp-kc-lname';
+      nm.textContent = c.refdes;
+
+      const pkg = document.createElement('span');
+      pkg.className = 'cp-meta-muted';
+      pkg.style.fontSize = '10px';
+      pkg.style.overflow = 'hidden';
+      pkg.style.textOverflow = 'ellipsis';
+      pkg.style.whiteSpace = 'nowrap';
+      pkg.style.maxWidth = '96px';
+      pkg.textContent = c.pkg;
+
+      const { row } = createSidebarListRow({
+        rowClass: 'cp-kc-layer-row',
+        active,
+        itemKey: c.refdes,
+        attrs: { [dataAttr]: c.refdes },
+        title: `${c.refdes}${c.pkg ? ' · ' + c.pkg : ''}`,
+        ariaState: 'pressed',
+        primaryContent: [arr, nm, pkg],
+        onActivate: (e) => {
+          if (typeof onSelectComp === 'function') onSelectComp(c.refdes, e);
+        },
+      });
+      frag.appendChild(row);
+    });
+    listEl.appendChild(frag);
+    syncSidebarListRovingTabindex(listEl, focusSnap ? focusSnap.key : null);
+    restoreSidebarListFocus(listEl, focusSnap);
   }
 
   function render3dComponentList() {
-    renderComponentListInto(view3dCompList, view3dCompFilter, v3d.selectedRefs, 'data-3d-ref');
+    renderComponentListInto(view3dCompList, view3dCompFilter, v3d.selectedRefs, 'data-3d-ref', (ref, e) => {
+      selectEntity('comp', ref, { jumpSchPage: true, multi: !!e.shiftKey, from3d: true });
+      focus3dComponent(ref);
+    });
   }
 
   function renderArComponentList() {
-    renderComponentListInto(arCompList, arCompFilter, v3d.selectedRefs, 'data-ar-ref');
+    renderComponentListInto(arCompList, arCompFilter, v3d.selectedRefs, 'data-ar-ref', (ref, e) => {
+      selectEntity('comp', ref, { jumpSchPage: true, multi: !!e.shiftKey, fromAr: true });
+    });
   }
 
   if (view3dCompFilter) {
     view3dCompFilter.addEventListener('input', () => render3dComponentList());
   }
-  if (view3dCompList) {
-    view3dCompList.addEventListener('click', (e) => {
-      const row = e.target.closest('[data-3d-ref]');
-      if (!row) return;
-      const ref = row.getAttribute('data-3d-ref');
-      if (!ref) return;
-      selectEntity('comp', ref, { jumpSchPage: true, multi: !!e.shiftKey, from3d: true });
-      focus3dComponent(ref);
-    });
-  }
   if (arCompFilter) {
     arCompFilter.addEventListener('input', () => renderArComponentList());
-  }
-  if (arCompList) {
-    arCompList.addEventListener('click', (e) => {
-      const row = e.target.closest('[data-ar-ref]');
-      if (!row) return;
-      const ref = row.getAttribute('data-ar-ref');
-      if (!ref) return;
-      selectEntity('comp', ref, { jumpSchPage: true, multi: !!e.shiftKey, fromAr: true });
-    });
   }
 
   function render3dFrame() {
@@ -13486,6 +14677,7 @@ window.initAccessibleTablist = initAccessibleTablist;
   const arState = {
     mounted: false,
     running: false,
+    sessionToken: 0,
     torchOn: false,
     stream: null,
     rafId: 0,
@@ -13531,6 +14723,9 @@ window.initAccessibleTablist = initAccessibleTablist;
     engineLoaded: false,
     enginePromise: null,
     cv: null,
+    lastDiscreteStatus: '',
+    lastCharucoState: '',
+    lastGenHadWarn: false,
   };
 
   function arTtlSet(key, value, ttlMs) {
@@ -13730,7 +14925,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       if (!calib) localStorage.removeItem(key);
       else arTtlSet(key, calib, AR_CALIB_TTL_MS);
     } catch (_) {}
-    arUpdateCalibLabels();
+    arUpdateCalibLabels({ announce: true });
   }
 
   function arDescribeCalibFallback(cal) {
@@ -13756,7 +14951,7 @@ window.initAccessibleTablist = initAccessibleTablist;
     return arDescribeCalibFallback(cal);
   }
 
-  function arUpdateCalibLabels() {
+  function arUpdateCalibLabels(opts = {}) {
     const cal = arGetCalib(arState.selectedDeviceId);
     const sum = arGetCalibSummary(cal);
     const txt = sum ? `${sum.grade} · ${sum.rms} px (${sum.sampleCount}f)` : 'Uncalibrated';
@@ -13784,6 +14979,24 @@ window.initAccessibleTablist = initAccessibleTablist;
           `<div class="ar-calib-scale">&le;0.5 px Excellent &middot; &le;1.0 px Good &middot; &le;2.0 px Fair &middot; &gt;2.0 px Recalibrate</div>`;
       }
     }
+    if (opts.announce) {
+      const msg = sum
+        ? `Calibration quality ${sum.grade}: ${sum.rms} px across ${sum.sampleCount} frames. ${sum.short}`
+        : 'Camera calibration cleared. Status: Uncalibrated.';
+      announceStatus(msg, { politeness: 'polite', dedupeKey: 'ar-calib-quality' });
+    }
+  }
+
+  function arSetDiscreteStatus(statusKey, badgeText, announceText, politeness = 'polite') {
+    if (arStatusBadge && badgeText !== undefined) {
+      arStatusBadge.textContent = badgeText;
+    }
+    if (arState.lastDiscreteStatus !== statusKey) {
+      arState.lastDiscreteStatus = statusKey;
+      if (announceText) {
+        announceStatus(announceText, { politeness, dedupeKey: 'ar-status' });
+      }
+    }
   }
 
   function arActiveSide() {
@@ -13804,13 +15017,15 @@ window.initAccessibleTablist = initAccessibleTablist;
       arFreezeBtn.classList.toggle('active', arState.running);
       arFreezeBtn.setAttribute('aria-pressed', arState.running ? 'true' : 'false');
       arFreezeBtn.innerHTML = arState.running ? AR_PAUSE_SVG : AR_PLAY_SVG;
-      arFreezeBtn.title = arState.running ? 'Stop Live AR (F)' : 'Start Live AR (F)';
+      const freezeHint = window.__XPROBE_SHORTCUTS__ ? window.__XPROBE_SHORTCUTS__.formatHint('F') : ' (F)';
+      arFreezeBtn.title = arState.running ? `Stop Live AR${freezeHint}` : `Start Live AR${freezeHint}`;
     }
     if (arTorchBtn) {
       arTorchBtn.classList.toggle('active', arState.torchOn);
       arTorchBtn.setAttribute('aria-pressed', arState.torchOn ? 'true' : 'false');
       arTorchBtn.innerHTML = arState.torchOn ? AR_FLASHLIGHT_ON_SVG : AR_FLASHLIGHT_OFF_SVG;
-      arTorchBtn.title = arState.torchOn ? 'Camera torch on — click to disable (T)' : 'Camera torch off — click to enable (T)';
+      const torchHint = window.__XPROBE_SHORTCUTS__ ? window.__XPROBE_SHORTCUTS__.formatHint('T') : ' (T)';
+      arTorchBtn.title = arState.torchOn ? `Camera torch on — click to disable${torchHint}` : `Camera torch off — click to enable${torchHint}`;
     }
     if (arWatermark) arWatermark.style.display = '';
     if (arHud) arHud.hidden = !arState.running;
@@ -14547,7 +15762,7 @@ window.initAccessibleTablist = initAccessibleTablist;
     try {
       permStatus.onchange = () => {
         if (permStatus.state === 'granted' && arPermCard && !arPermCard.hidden) {
-          if (arStatusBadge) arStatusBadge.textContent = 'Ready';
+          arSetDiscreteStatus('ready', 'Ready', 'Live AR: Camera permission granted. Ready.', 'polite');
           if (arFooterStatus) arFooterStatus.textContent = 'Status: Camera permission granted — tap Try Again to start Live AR';
           arShowPermCard({
             title: 'Camera Permission Granted',
@@ -14599,6 +15814,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       if (arState.stream || arState.running) stopLiveAr();
       if (hidden && arFooterStatus) {
         arFooterStatus.textContent = AR_PAUSED_HIDDEN_STATUS;
+        announceStatus(AR_PAUSED_HIDDEN_STATUS, { politeness: 'polite', dedupeKey: 'ar-footer-paused' });
       }
       return true;
     }
@@ -14606,9 +15822,12 @@ window.initAccessibleTablist = initAccessibleTablist;
   }
 
   function stopLiveAr() {
+    arState.sessionToken += 1;
+    const wasActive = arState.running || Boolean(arState.stream) || arState.lastDiscreteStatus === 'requesting' || arState.lastDiscreteStatus === 'loading-cv';
     arState.running = false;
     arState.torchOn = false;
     arState.alignWizard = null;
+    arState.lastCharucoState = '';
     arResetTracker();
     window.XprobeAR?.cvEngine?.clearBoardRefCache?.();
     arHideTooltip();
@@ -14628,6 +15847,12 @@ window.initAccessibleTablist = initAccessibleTablist;
       const ctx = arCanvas.getContext('2d');
       if (ctx) ctx.clearRect(0, 0, arCanvas.width, arCanvas.height);
     }
+    if (arState.procCanvas) {
+      const pCtx = arState.procCanvas.getContext('2d');
+      if (pCtx) pCtx.clearRect(0, 0, arState.procCanvas.width, arState.procCanvas.height);
+      arState.procCanvas.width = 0;
+      arState.procCanvas.height = 0;
+    }
     arState.fpsVal = 0;
     arState.lastMarkers = [];
     arState.lastHMatToImg = null;
@@ -14639,15 +15864,21 @@ window.initAccessibleTablist = initAccessibleTablist;
     if (arSetupPreviewHint) {
       arSetupPreviewHint.textContent = 'Start Live AR and show your printed 100%-scale ChArUco board to capture calibration frames.';
     }
+    if (wasActive) {
+      arSetDiscreteStatus('idle', 'Idle', 'Live AR stopped. Status: Idle.', 'polite');
+    } else {
+      arState.lastDiscreteStatus = 'idle';
+    }
     arUpdateToolbarVisuals();
   }
 
   async function startLiveAr() {
     if (!arState.mounted) return;
     if (arState.running) return;
+    const sessionToken = ++arState.sessionToken;
     arHidePermCard();
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      if (arStatusBadge) arStatusBadge.textContent = 'No Camera API';
+      arSetDiscreteStatus('no-camera-api', 'No Camera API', 'Live AR: No Camera API. Camera API unavailable (requires HTTPS or localhost).', 'assertive');
       if (arFooterStatus) arFooterStatus.textContent = 'Status: Camera API unavailable (requires HTTPS or localhost)';
       arShowPermCard({
         title: 'Camera API Unavailable',
@@ -14662,7 +15893,7 @@ window.initAccessibleTablist = initAccessibleTablist;
 
     // Request camera permission immediately within the synchronous user gesture
     // (mobile PWAs / iOS Safari drop transient activation if we await WASM init first).
-    if (arStatusBadge) arStatusBadge.textContent = 'Requesting…';
+    arSetDiscreteStatus('requesting', 'Requesting…', 'Live AR: Requesting camera permission.', 'polite');
     if (arFooterStatus) arFooterStatus.textContent = 'Status: Requesting camera permission…';
 
     const constraints = {
@@ -14686,9 +15917,11 @@ window.initAccessibleTablist = initAccessibleTablist;
         return navigator.mediaDevices.getUserMedia({ audio: false, video: true });
       });
 
+    let stream = null;
     try {
-      arState.stream = await streamPromise;
+      stream = await streamPromise;
     } catch (err) {
+      if (sessionToken !== arState.sessionToken) return;
       const errName = err?.name || 'PermissionDenied';
       const errMsg = String(err?.message || '').trim();
       const errLower = errMsg.toLowerCase();
@@ -14698,10 +15931,12 @@ window.initAccessibleTablist = initAccessibleTablist;
       try {
         if (navigator.permissions?.query) {
           const p = await navigator.permissions.query({ name: 'camera' });
+          if (sessionToken !== arState.sessionToken) return;
           permState = p?.state || 'unknown';
           arAttachCameraPermWatcher(p);
         }
       } catch (_) {}
+      if (sessionToken !== arState.sessionToken) return;
 
       const host = location.host || 'this site';
       const isAndroid = /android/i.test(navigator.userAgent || '');
@@ -14711,7 +15946,7 @@ window.initAccessibleTablist = initAccessibleTablist;
         navigator.standalone
       );
 
-      if (arStatusBadge) arStatusBadge.textContent = 'Blocked';
+      arSetDiscreteStatus('blocked', 'Blocked', 'Live AR: Camera access blocked.', 'assertive');
 
       if (!policyAllowed || errLower.includes('permissions policy') || errLower.includes('feature policy')) {
         if (arFooterStatus) arFooterStatus.textContent = 'Status: Camera blocked by Permissions-Policy header or stale cache';
@@ -14786,6 +16021,14 @@ window.initAccessibleTablist = initAccessibleTablist;
       return;
     }
 
+    if (sessionToken !== arState.sessionToken) {
+      if (stream) {
+        try { stream.getTracks().forEach(t => t.stop()); } catch (_) {}
+      }
+      return;
+    }
+    arState.stream = stream;
+
     if (arAbortIfHiddenOrUnmounted()) return;
 
     // Sync active camera deviceId (e.g. rear environment camera) so refreshCameraList does not overwrite it with cams[0] (front camera on Android).
@@ -14798,21 +16041,24 @@ window.initAccessibleTablist = initAccessibleTablist;
       }
     } catch (_) {}
 
-    if (arStatusBadge) arStatusBadge.textContent = 'Loading CV…';
+    arSetDiscreteStatus('loading-cv', 'Loading CV…', 'Live AR: Loading computer vision engine.', 'polite');
     try {
       await arEnsureCv((msg) => {
         if (arFooterStatus && arState.stream && document.visibilityState !== 'hidden') {
+          if (sessionToken !== arState.sessionToken) return;
           arFooterStatus.textContent = `Status: ${msg}`;
         }
       });
     } catch (err) {
       if (arAbortIfHiddenOrUnmounted()) return;
+      if (sessionToken !== arState.sessionToken) return;
       stopLiveAr();
-      if (arStatusBadge) arStatusBadge.textContent = 'Engine Error';
+      arSetDiscreteStatus('engine-error', 'Engine Error', `Live AR: Engine Error. ${err.message || 'OpenCV failed to load'}`, 'assertive');
       if (arFooterStatus) arFooterStatus.textContent = `Status: ${err.message || 'OpenCV failed to load'}`;
       return;
     }
 
+    if (sessionToken !== arState.sessionToken) return;
     if (arAbortIfHiddenOrUnmounted()) return;
 
     arEnsureBoardRefs();
@@ -14824,12 +16070,14 @@ window.initAccessibleTablist = initAccessibleTablist;
       arVideo.srcObject = arState.stream;
       try { await arVideo.play(); } catch (_) {}
     }
+    if (sessionToken !== arState.sessionToken) return;
     if (arAbortIfHiddenOrUnmounted()) return;
     arState.running = true;
     arState.fpsFrames = 0;
     arState.fpsLastTs = performance.now();
     arState.fpsVal = 0;
     arState.frameCounter = 0;
+    arSetDiscreteStatus('live', undefined, 'Live AR active.', 'polite');
     arUpdateToolbarVisuals();
 
     const loop = () => {
@@ -15224,12 +16472,24 @@ window.initAccessibleTablist = initAccessibleTablist;
       }
       if (arCalibCaptureBtn) arCalibCaptureBtn.disabled = cCount < 6;
       if (arSetupPreviewHint && chDet) {
+        let chState = 'waiting';
         if (cCount >= 6) {
+          chState = 'ready';
           arSetupPreviewHint.textContent = `ChArUco ready (${chDet.cols}×${chDet.rows} ${chDet.dictionary}): ${cCount} corners, ${cmCount} markers — click Capture Frame.`;
         } else if (cmCount > 0) {
+          chState = 'markers';
           arSetupPreviewHint.textContent = `Detected ${cmCount} ArUco marker(s), ${cCount} ChArUco corners (need ≥6). Show a ChArUco checkerboard (${chDet.cols}×${chDet.rows} ${chDet.dictionary}).`;
         } else {
           arSetupPreviewHint.textContent = `Live AR active — expecting ChArUco ${chDet.cols}×${chDet.rows} (${chDet.dictionary}). Need ≥6 corners to enable Capture Frame.`;
+        }
+        if (arSetupModal?.classList.contains('open') && chState !== arState.lastCharucoState) {
+          arState.lastCharucoState = chState;
+          const chMsg = chState === 'ready'
+            ? 'ChArUco board ready. Click Capture Frame.'
+            : chState === 'markers'
+              ? 'ArUco markers detected, but at least 6 ChArUco corners are needed.'
+              : 'Waiting for ChArUco calibration board.';
+          announceStatus(chMsg, { politeness: 'polite', dedupeKey: 'ar-calib-preview', minIntervalMs: 1500, skipIfSame: true });
         }
       }
     } else {
@@ -15560,9 +16820,13 @@ window.initAccessibleTablist = initAccessibleTablist;
   }
 
   function cancelArAlignWizard() {
+    const hadWizard = Boolean(arState.alignWizard);
     arState.alignWizard = null;
     if (arAlignBanner) arAlignBanner.hidden = true;
     arSyncAlignModeButtons();
+    if (hadWizard) {
+      announceStatus('PCB alignment cancelled.', { politeness: 'polite', dedupeKey: 'ar-align-prompt' });
+    }
   }
 
   function commitArPcbToMat(H_pcbToMat, statusMsg) {
@@ -15574,7 +16838,10 @@ window.initAccessibleTablist = initAccessibleTablist;
     arState.alignWizard = null;
     if (arAlignBanner) arAlignBanner.hidden = true;
     arSyncAlignModeButtons();
-    if (statusMsg && arFooterStatus) arFooterStatus.textContent = statusMsg;
+    if (statusMsg) {
+      if (arFooterStatus) arFooterStatus.textContent = statusMsg;
+      announceStatus(statusMsg, { politeness: 'polite', dedupeKey: 'ar-align-prompt' });
+    }
   }
 
   function startArAlignWizard(mode) {
@@ -15583,11 +16850,15 @@ window.initAccessibleTablist = initAccessibleTablist;
       return;
     }
     if (!CP_DATA?.pcb?.bbox) {
-      if (arFooterStatus) arFooterStatus.textContent = 'Status: Load a PCB design before aligning';
+      const msg = 'Status: Load a PCB design before aligning';
+      if (arFooterStatus) arFooterStatus.textContent = msg;
+      announceStatus(msg, { politeness: 'polite', dedupeKey: 'ar-align-prompt' });
       return;
     }
     if (!arState.running || !arState.lastHImgToMat) {
-      if (arFooterStatus) arFooterStatus.textContent = 'Status: Start Live AR and keep ArUco markers visible to align';
+      const msg = 'Status: Start Live AR and keep ArUco markers visible to align';
+      if (arFooterStatus) arFooterStatus.textContent = msg;
+      announceStatus(msg, { politeness: 'polite', dedupeKey: 'ar-align-prompt' });
       return;
     }
     arHideTooltip();
@@ -15613,15 +16884,19 @@ window.initAccessibleTablist = initAccessibleTablist;
         dragBaseCenter: null,
         pinchPrev: null,
       };
-      if (arAlignPrompt) arAlignPrompt.textContent = 'Drag the contour onto the PCB. Scroll or pinch to scale (0.5%). Hold Shift and scroll, or twist with two fingers, to turn (0.5°).';
+      const promptText = 'Drag the contour onto the PCB. Scroll or pinch to scale (0.5%). Hold Shift and scroll, or twist with two fingers, to turn (0.5°).';
+      if (arAlignPrompt) arAlignPrompt.textContent = promptText;
       if (arAlignBanner) arAlignBanner.hidden = false;
+      announceStatus(promptText, { politeness: 'polite', dedupeKey: 'ar-align-prompt' });
       arSyncAlignModeButtons();
       return;
     }
 
     arState.alignWizard = { mode, pointsMat: [], pointsImg: [] };
-    if (arAlignPrompt) arAlignPrompt.textContent = mode === 2 ? ALIGN_LABELS_2[0] : ALIGN_LABELS_4[0];
+    const promptText = mode === 2 ? ALIGN_LABELS_2[0] : ALIGN_LABELS_4[0];
+    if (arAlignPrompt) arAlignPrompt.textContent = promptText;
     if (arAlignBanner) arAlignBanner.hidden = false;
+    announceStatus(promptText, { politeness: 'polite', dedupeKey: 'ar-align-prompt' });
     arSyncAlignModeButtons();
   }
 
@@ -15698,9 +16973,11 @@ window.initAccessibleTablist = initAccessibleTablist;
         wiz.pointsMat.push(matPt);
 
         if (wiz.pointsMat.length < wiz.mode) {
+          const nextPrompt = wiz.mode === 2 ? ALIGN_LABELS_2[wiz.pointsMat.length] : ALIGN_LABELS_4[wiz.pointsMat.length];
           if (arAlignPrompt) {
-            arAlignPrompt.textContent = wiz.mode === 2 ? ALIGN_LABELS_2[wiz.pointsMat.length] : ALIGN_LABELS_4[wiz.pointsMat.length];
+            arAlignPrompt.textContent = nextPrompt;
           }
+          announceStatus(nextPrompt, { politeness: 'polite', dedupeKey: 'ar-align-prompt' });
           return;
         }
 
@@ -16008,8 +17285,10 @@ window.initAccessibleTablist = initAccessibleTablist;
   // ── Camera Selection, ChArUco Calibration & Target Generators Modal ──
   async function refreshCameraList() {
     if (!arSetupCamSelect || !navigator.mediaDevices?.enumerateDevices) return;
+    const sessionToken = arState.sessionToken;
     try {
       const devices = await navigator.mediaDevices.enumerateDevices();
+      if (sessionToken !== arState.sessionToken) return;
       const cams = devices.filter(d => d.kind === 'videoinput');
       const activeId = arState.stream?.getVideoTracks?.()[0]?.getSettings?.()?.deviceId || '';
       if (activeId) {
@@ -16028,7 +17307,6 @@ window.initAccessibleTablist = initAccessibleTablist;
         const rearCam = cams.find(c => c.deviceId && /back|rear|environment/i.test(c.label || ''));
         if (rearCam) {
           arState.selectedDeviceId = rearCam.deviceId;
-          arSetSavedCameraId(arState.selectedDeviceId);
         }
       }
       cams.forEach((cam, idx) => {
@@ -16146,15 +17424,29 @@ window.initAccessibleTablist = initAccessibleTablist;
       }
       if (arGenStatus) {
         if (layout.idOverflow) {
-          arGenStatus.innerHTML = `<span class="ar-gen-warn">Start ID + markers exceeds ${layout.dictMeta.maxIds} IDs in ${layout.cfg.dictionary}!</span>`;
+          const warnMsg = `Start ID + markers exceeds ${layout.dictMeta.maxIds} IDs in ${layout.cfg.dictionary}!`;
+          arGenStatus.innerHTML = `<span class="ar-gen-warn">${escHtml(warnMsg)}</span>`;
+          arState.lastGenHadWarn = true;
+          announceStatus(warnMsg, { politeness: 'assertive', dedupeKey: 'ar-gen-status', minIntervalMs: 500, debounce: true });
         } else if (!layout.fitsPage) {
-          arGenStatus.innerHTML = `<span class="ar-gen-warn">Board exceeds printable area (${layout.page.wMm}×${layout.page.hMm} mm with ${layout.cfg.marginMm} mm margin).</span>`;
+          const warnMsg = `Board exceeds printable area (${layout.page.wMm}×${layout.page.hMm} mm with ${layout.cfg.marginMm} mm margin).`;
+          arGenStatus.innerHTML = `<span class="ar-gen-warn">${escHtml(warnMsg)}</span>`;
+          arState.lastGenHadWarn = true;
+          announceStatus(warnMsg, { politeness: 'assertive', dedupeKey: 'ar-gen-status', minIntervalMs: 500, debounce: true });
         } else {
-          arGenStatus.textContent = 'Print at 100% scale (Actual Size / No Scaling) on white matte paper.';
+          const okMsg = 'Print at 100% scale (Actual Size / No Scaling) on white matte paper.';
+          arGenStatus.textContent = okMsg;
+          if (arState.lastGenHadWarn) {
+            arState.lastGenHadWarn = false;
+            announceStatus(`Board fits printable area. ${okMsg}`, { politeness: 'polite', dedupeKey: 'ar-gen-status', minIntervalMs: 500, debounce: true });
+          }
         }
       }
     } catch (err) {
-      if (arGenStatus) arGenStatus.textContent = `Generator error: ${err.message || err}`;
+      const errMsg = `Generator error: ${err.message || err}`;
+      if (arGenStatus) arGenStatus.textContent = errMsg;
+      arState.lastGenHadWarn = true;
+      announceStatus(errMsg, { politeness: 'assertive', dedupeKey: 'ar-gen-status', minIntervalMs: 500, debounce: true });
     }
   }
 
@@ -16210,15 +17502,20 @@ window.initAccessibleTablist = initAccessibleTablist;
       arState.calibSamples.push({
         charucoCorners: arState.lastCharucoDet.charucoCorners.map(p => [p[0], p[1]]),
         charucoIds: arState.lastCharucoDet.charucoIds.slice(),
+        width: arState.procCanvas?.width || 0,
+        height: arState.procCanvas?.height || 0,
       });
       updateCalibSampleUI();
-      if (arSetupPreviewHint) arSetupPreviewHint.textContent = `Captured frame #${arState.calibSamples.length} (${arState.lastCharucoDet.charucoCorners.length} ChArUco corners). Tilt board for next sample.`;
+      const captureMsg = `Captured frame #${arState.calibSamples.length} (${arState.lastCharucoDet.charucoCorners.length} ChArUco corners). Tilt board for next sample.`;
+      if (arSetupPreviewHint) arSetupPreviewHint.textContent = captureMsg;
+      announceStatus(`Captured frame ${arState.calibSamples.length} of 10 (${arState.lastCharucoDet.charucoCorners.length} ChArUco corners). Tilt board for next sample.`, { politeness: 'polite', dedupeKey: 'ar-calib-capture' });
     });
   }
   if (arCalibClearBtn) {
     arCalibClearBtn.addEventListener('click', () => {
       arState.calibSamples = [];
       updateCalibSampleUI();
+      announceStatus('Cleared captured calibration frames. 0 of 10.', { politeness: 'polite', dedupeKey: 'ar-calib-capture' });
     });
   }
   if (arCalibResetSavedBtn) {
@@ -16230,8 +17527,13 @@ window.initAccessibleTablist = initAccessibleTablist;
     arCalibComputeBtn.addEventListener('click', async () => {
       try {
         const cv = await arEnsureCv();
-        const w = arState.procCanvas.width || 640;
-        const h = arState.procCanvas.height || 480;
+        let sizedSample = null;
+        for (let i = arState.calibSamples.length - 1; i >= 0; i--) {
+          const s = arState.calibSamples[i];
+          if (s && s.width > 0 && s.height > 0) { sizedSample = s; break; }
+        }
+        const w = sizedSample?.width || arState.procCanvas.width || 640;
+        const h = sizedSample?.height || arState.procCanvas.height || 480;
         const res = window.XprobeAR.cvEngine.calibrateCameraFromCharuco(cv, arState.calibSamples, w, h, arState.charucoCfg);
         arSaveCalib(arState.selectedDeviceId, res);
         arState.calibSamples = [];
@@ -16243,7 +17545,9 @@ window.initAccessibleTablist = initAccessibleTablist;
             : `Calibration saved! RMS reprojection error: ${res.rms} px across ${res.sampleCount} frames.`;
         }
       } catch (err) {
-        if (arSetupPreviewHint) arSetupPreviewHint.textContent = `Calibration failed: ${err.message || err}`;
+        const errMsg = `Calibration failed: ${err.message || err}`;
+        if (arSetupPreviewHint) arSetupPreviewHint.textContent = errMsg;
+        announceStatus(errMsg, { politeness: 'assertive', dedupeKey: 'ar-calib-error' });
       }
     });
   }
@@ -16300,7 +17604,9 @@ window.initAccessibleTablist = initAccessibleTablist;
         a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 4000);
       } catch (err) {
-        if (arGenStatus) arGenStatus.textContent = `PDF export error: ${err.message || err}`;
+        const errMsg = `PDF export error: ${err.message || err}`;
+        if (arGenStatus) arGenStatus.textContent = errMsg;
+        announceStatus(errMsg, { politeness: 'assertive', dedupeKey: 'ar-gen-pdf-error', minIntervalMs: 500 });
       }
     });
   }
@@ -16430,36 +17736,57 @@ window.initAccessibleTablist = initAccessibleTablist;
   });
   document.getElementById('cp-pcb-fit').addEventListener('click', () => { fitPcb(); renderPcb(); });
 
-  // Draggable splitter (supports both vertical and horizontal split orientation)
+  // Accessible split-pane divider (vertical split supports drag, keyboard, click-to-cycle, and step buttons)
   const splitter = document.getElementById('cp-splitter');
   const splitEl = document.getElementById('cp-split');
   const leftPane = document.getElementById('cp-pane-left');
-  let splitDrag = false;
-  splitter.addEventListener('pointerdown', e => {
-    if (splitEl.getAttribute('data-split-dir') === 'horizontal') return;
-    splitDrag = true;
-    splitter.classList.add('dragging');
-    splitter.setPointerCapture(e.pointerId);
+  const mainSplitterCtrl = initAccessibleSplitter({
+    handle: splitter,
+    ariaLabel: 'Resize split workspace panes',
+    ariaControls: 'cp-pane-left cp-pane-right',
+    decreaseLabel: 'Decrease left pane width',
+    increaseLabel: 'Increase left pane width',
+    step: 5,
+    largeStep: 10,
+    presetTolerance: 1,
+    isDisabled: () => splitEl?.getAttribute('data-split-dir') === 'horizontal',
+    getBounds: () => ({ min: 20, max: 80, defaultValue: 50 }),
+    getValue: () => {
+      const m = (leftPane?.style?.flex || '').match(/(\d+(?:\.\d+)?)%/);
+      if (m) return parseFloat(m[1]);
+      const splitRect = splitEl?.getBoundingClientRect();
+      const leftRect = leftPane?.getBoundingClientRect();
+      if (splitRect && splitRect.width > 0 && leftRect && leftRect.width > 0) {
+        return (leftRect.width / splitRect.width) * 100;
+      }
+      return 50;
+    },
+    setValue: (pct, { fromDrag }) => {
+      const val = fromDrag ? Number(pct.toFixed(1)) : Math.round(pct);
+      if (leftPane) leftPane.style.flex = `0 0 ${fromDrag ? val.toFixed(1) : val}%`;
+      return val;
+    },
+    valueFromPointer: (e) => {
+      const rect = splitEl.getBoundingClientRect();
+      return ((e.clientX - rect.left) / Math.max(rect.width, 1)) * 100;
+    },
+    getPresets: () => [30, 50, 70],
+    formatValueText: (val) => `${val} percent`,
+    onDragStart: () => {
+      if (leftPane) leftPane.classList.add('resizing');
+    },
+    onDragEnd: () => {
+      if (leftPane) leftPane.classList.remove('resizing');
+    },
   });
-  splitter.addEventListener('pointermove', e => {
-    if (!splitDrag || splitEl.getAttribute('data-split-dir') === 'horizontal') return;
-    const rect = splitEl.getBoundingClientRect();
-    const isHoriz = splitEl.getAttribute('data-split-dir') === 'horizontal';
-    const rawPct = isHoriz
-      ? ((e.clientY - rect.top) / Math.max(rect.height, 1)) * 100
-      : ((e.clientX - rect.left) / Math.max(rect.width, 1)) * 100;
-    const pct = Math.max(20, Math.min(80, rawPct));
-    leftPane.style.flex = `0 0 ${pct.toFixed(1)}%`;
-    markPcbInteracting();
-    resizeCanvases();
-    scheduleRenderAll();
-  });
-  splitter.addEventListener('pointerup', e => {
-    if (!splitDrag) return;
-    splitDrag = false;
-    splitter.classList.remove('dragging');
-    try { splitter.releasePointerCapture(e.pointerId); } catch (_) {}
-  });
+  if (leftPane) {
+    leftPane.addEventListener('transitionend', e => {
+      if (e.target === leftPane && e.propertyName === 'flex-basis') {
+        resizeCanvases();
+        renderAll();
+      }
+    });
+  }
 
   function syncTabState() {
     const isActive = panel.classList.contains('active');
@@ -16538,6 +17865,11 @@ window.initAccessibleTablist = initAccessibleTablist;
     syncPanelIcons: () => {
       syncAllPanelToggleIcons();
     },
+    syncMainSplitter: (dir, valueOverride) => {
+      if (!mainSplitterCtrl) return;
+      mainSplitterCtrl.syncDisabledState(dir === 'horizontal');
+      mainSplitterCtrl.syncAria(typeof valueOverride === 'number' ? valueOverride : undefined);
+    },
     onArMountedChange: (mounted) => {
       onArMountedChange(mounted);
     },
@@ -16585,6 +17917,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       syncArSelection();
     },
     clearArSettingsState: () => {
+      arState.sessionToken += 1;
       arState.selectedDeviceId = '';
       arState.alignData = { top: null, bottom: null };
       arState.calibSamples = [];
@@ -16598,6 +17931,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       releaseOverviewCanvases();
       revokeActiveObjectUrls();
       CP_DATA = null;
+      window.__CROSSPROBE_DATA__ = null;
       arState.alignData = { top: null, bottom: null };
       arState.refTopImgData = null;
       arState.refBotImgData = null;
@@ -16648,9 +17982,14 @@ window.initAccessibleTablist = initAccessibleTablist;
       }
       updateSchPageNavButtons();
       updatePcbLayerNavButtons();
+      refreshViewportsDropdown();
       pcbHint.hidden = true;
       pcbHint.innerHTML = '';
       renderAll();
+    },
+    syncDynamicShortcutTitles: () => {
+      try { update3dModeButtons(); } catch (_) {}
+      try { arUpdateToolbarVisuals(); } catch (_) {}
     },
   };
 
@@ -17104,9 +18443,9 @@ __PWA_HEAD_TAGS__
       transform: none;
     }
     .gem-sidebar:not(.expanded) .gem-search-collapsed-btn:hover .gem-tip,
-    .gem-sidebar:not(.expanded) .gem-search-collapsed-btn:focus-visible .gem-tip,
+    .gem-sidebar:not(.expanded) .gem-search-collapsed-btn:focus-visible:not([data-tip-suppressed]) .gem-tip,
     .gem-sidebar:not(.expanded) .gem-nav-row:hover .gem-tip,
-    .gem-sidebar:not(.expanded) .gem-nav-row:focus-visible .gem-tip {
+    .gem-sidebar:not(.expanded) .gem-nav-row:focus-visible:not([data-tip-suppressed]) .gem-tip {
       opacity: 1;
     }
     .gem-sidebar.expanded .gem-nav-row .gem-tip,
@@ -17639,6 +18978,10 @@ __PWA_HEAD_TAGS__
       color: var(--gem-ink);
       white-space: nowrap;
     }
+    .howto-kbd.is-disabled {
+      opacity: 0.45;
+      text-decoration: line-through;
+    }
     .howto-col-comb { width: 24%; }
     .howto-col-modes { width: 18%; }
     .howto-col-pros { width: 29%; }
@@ -17773,12 +19116,13 @@ __PWA_HEAD_TAGS__
       flex: 1;
       min-width: 0;
       border: none;
+      border-radius: 10px;
       background: transparent;
       color: var(--gem-ink);
       font-family: var(--font-sans);
       font-size: 16px;
       line-height: 1.4;
-      padding: 4px 0;
+      padding: 6px 10px;
     }
     .gem-search-modal-head input::placeholder {
       color: var(--gem-muted);
@@ -18495,12 +19839,51 @@ __PWA_HEAD_TAGS__
       background: var(--primary);
       color: var(--primary-ink);
     }
+    .gem-seg-btn:focus-visible,
     .howto-tabs .gem-seg-btn:focus-visible {
       outline: 2px solid var(--gem-ring, var(--primary));
       outline-offset: 2px;
     }
+    .gem-shortcuts-group {
+      width: 100%;
+      min-width: 0;
+    }
+    .gem-updates-group {
+      width: 100%;
+      min-width: 0;
+    }
+    .gem-updates-group[hidden] {
+      display: none !important;
+    }
+    .gem-updates-row {
+      display: flex;
+      align-items: stretch;
+      gap: 10px;
+      width: 100%;
+    }
+    .gem-updates-row .gem-seg {
+      flex: 1;
+      min-width: 0;
+    }
+    .gem-btn.gem-update-check-btn {
+      flex-shrink: 0;
+      height: var(--ui-btn-height, 36px);
+      padding: 0 14px;
+      font-size: 12.5px;
+      white-space: nowrap;
+    }
+    .gem-update-check-status {
+      margin-top: 6px;
+      font-size: 11.5px;
+      line-height: 1.4;
+      color: var(--gem-muted);
+    }
+    .gem-update-check-status:empty {
+      display: none;
+    }
     @media (max-width: 440px) {
-      .gem-controls-row {
+      .gem-controls-row,
+      .gem-updates-row {
         flex-direction: column;
         align-items: stretch;
       }
@@ -18619,6 +20002,10 @@ __PWA_HEAD_TAGS__
     .gem-btn:hover {
       background: var(--gem-hover);
     }
+    .gem-btn:focus-visible {
+      outline: 2px solid var(--gem-ring, var(--primary));
+      outline-offset: 2px;
+    }
     .gem-btn:disabled {
       opacity: 0.42;
       cursor: not-allowed;
@@ -18676,15 +20063,22 @@ __PWA_HEAD_TAGS__
       transition: border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
     }
     .gem-folder-status.is-actionable {
-      cursor: pointer;
       border-color: var(--gem-ring);
       background: color-mix(in srgb, var(--gem-ring) 8%, var(--gem-surface));
     }
-    .gem-folder-status.is-actionable:hover,
-    .gem-folder-status.is-actionable:focus-visible {
-      border-color: var(--gem-ring);
-      background: color-mix(in srgb, var(--gem-ring) 14%, var(--gem-surface));
-      box-shadow: 0 0 0 2px color-mix(in srgb, var(--gem-ring) 24%, transparent);
+    .gem-folder-status-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .gem-folder-status-msg {
+      flex: 1 1 200px;
+      min-width: 0;
+    }
+    .gem-load-staged-btn {
+      flex-shrink: 0;
     }
     .gem-folder-status code {
       font-family: var(--font-mono);
@@ -19796,13 +21190,34 @@ __CROSSPROBE_PANEL_HTML__
         </button>
       </div>
 
+      <div class="gem-shortcuts-group">
+        <span class="gem-field-lbl" id="gem-shortcuts-lbl">Single-key shortcuts</span>
+        <div class="gem-seg" id="gem-shortcuts-seg" role="group" aria-labelledby="gem-shortcuts-lbl">
+          <button type="button" class="gem-seg-btn active" id="gem-shortcuts-standard" data-gem-shortcuts="standard" aria-pressed="true">Standard</button>
+          <button type="button" class="gem-seg-btn" id="gem-shortcuts-altshift" data-gem-shortcuts="alt-shift" aria-pressed="false" tabindex="-1">Alt+Shift</button>
+          <button type="button" class="gem-seg-btn" id="gem-shortcuts-off" data-gem-shortcuts="off" aria-pressed="false" tabindex="-1">Off</button>
+        </div>
+      </div>
+
+      <div class="gem-updates-group" id="gem-updates-group" hidden>
+        <span class="gem-field-lbl" id="gem-auto-update-lbl">Automatic update checks</span>
+        <div class="gem-updates-row">
+          <div class="gem-seg" id="gem-auto-update-seg" role="group" aria-labelledby="gem-auto-update-lbl">
+            <button type="button" class="gem-seg-btn active" id="gem-auto-update-on" data-gem-auto-update="on" aria-pressed="true">On</button>
+            <button type="button" class="gem-seg-btn" id="gem-auto-update-off" data-gem-auto-update="off" aria-pressed="false" tabindex="-1">Off</button>
+          </div>
+          <button type="button" class="gem-btn gem-update-check-btn" id="gem-check-update-btn" aria-label="Check for app updates now">Check now</button>
+        </div>
+        <div class="gem-update-check-status" id="gem-update-check-status" role="status" aria-live="polite"></div>
+      </div>
+
       <div class="gem-controls-row">
         <div class="gem-theme-group">
           <span class="gem-field-lbl">Theme</span>
-          <div class="gem-seg" role="group" aria-label="Theme mode">
-            <button type="button" class="gem-seg-btn active" id="gem-theme-auto" data-gem-theme="auto">◐ Auto</button>
-            <button type="button" class="gem-seg-btn" id="gem-theme-light" data-gem-theme="light">☀ Light</button>
-            <button type="button" class="gem-seg-btn" id="gem-theme-dark" data-gem-theme="dark">☾ Dark</button>
+          <div class="gem-seg" id="gem-theme-seg" role="group" aria-label="Theme mode">
+            <button type="button" class="gem-seg-btn active" id="gem-theme-auto" data-gem-theme="auto" aria-pressed="true">◐ Auto</button>
+            <button type="button" class="gem-seg-btn" id="gem-theme-light" data-gem-theme="light" aria-pressed="false" tabindex="-1">☀ Light</button>
+            <button type="button" class="gem-seg-btn" id="gem-theme-dark" data-gem-theme="dark" aria-pressed="false" tabindex="-1">☾ Dark</button>
           </div>
         </div>
 
@@ -19812,7 +21227,7 @@ __CROSSPROBE_PANEL_HTML__
         </div>
       </div>
       <div class="gem-clear-status" id="gem-clear-data-status" role="status" aria-live="polite">
-        Clears browser storage, caches, Service Workers, and active Live AR camera streams. Desktop builds also keep a Chromium profile folder outside the web sandbox (Windows: <code>%LOCALAPPDATA%\xprobe\profile</code> via <strong>xprobe (Reset Profile)</strong>; Linux: <code>~/.local/share/xprobe/profile</code> via <code>launch.sh --reset-profile</code>).
+        Clears browser storage, caches, Service Workers, and active Live AR camera streams. Desktop builds also keep persistent storage outside the web sandbox (Windows: <code>%LOCALAPPDATA%\xprobe\profile</code> via <strong>xprobe (Reset Profile)</strong>; Linux: <code>~/.local/share/xprobe/profile</code> via <code>launch.sh --reset-profile</code>; macOS <code>WKWebView</code>: <code>~/Library/WebKit/top.jackdojade.xprobe</code>, <code>~/Library/Caches/top.jackdojade.xprobe</code>, and <code>~/Library/HTTPStorages/top.jackdojade.xprobe</code> via <code>~/Applications/xprobe.app/Contents/Resources/reset-profile.sh</code>).
       </div>
     </div>
   </div>
@@ -19938,7 +21353,7 @@ __CROSSPROBE_PANEL_HTML__
       <h3>1. Operator and Jurisdiction</h3>
       <p><strong>Viktar Hryhoryeu</strong> (an independent private individual in Poland, with no registered business entity) develops and operates <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> on a non-commercial basis. This non-commercial operation applies only to the author&apos;s hosting and maintenance of the project and does not restrict your rights to use, modify, or redistribute the software&mdash;including for commercial purposes&mdash;under the Apache License, Version 2.0 (see Section 6). The laws of Poland and applicable European Union regulations govern these terms.</p>
       <h3>2. Local Processing, Storage, and Privacy</h3>
-      <p><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> processes all loaded files (schematics, PCB files, BOM files, netlists, and 3D models) only in the temporary memory (RAM) on your device. <strong>The app does not send or upload your files to any remote server.</strong> Live AR camera frames stay in local memory and are not recorded or transmitted. When necessary for speed, <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> can save processed data in isolated local storage (Origin Private File System, OPFS), which is cleared on exit or when loading a new design. For returning-user convenience, the app stores only the following preferences in browser <code>localStorage</code> on your device: UI theme preference (retained until you change it or clear local data), Live AR camera selection (retained for up to 30 days), and Live AR ArUco/ChArUco target configurations and per-camera lens calibration (retained for up to 90 days); expired AR entries are removed automatically on startup or read. Temporary engineering session state (saved PCB viewports and Live AR board alignment) is stored only in tab-scoped browser <code>sessionStorage</code> and is discarded automatically when the tab closes. You can erase all local browser data at any time through <strong>Settings &rarr; Clear Local Data</strong>, which stops active Live AR camera streams, clears loaded design data and AR reference rasters from memory, deletes OPFS (<code>derived/</code>), clears <code>localStorage</code> and <code>sessionStorage</code>, deletes all Cache Storage entries, and unregisters active Service Workers. On Windows and Linux desktop installations, the standalone launcher also keeps a local Chromium profile folder outside the web sandbox (<code>%LOCALAPPDATA%\xprobe\profile</code> on Windows and <code>~/.local/share/xprobe/profile</code> on Linux) that is preserved across normal reinstalls; you can remove it cleanly with the Windows <strong>xprobe (Reset Profile)</strong> shortcut or <code>--reset-profile</code> installer flag, or by running <code>~/.local/share/xprobe/launch.sh --reset-profile</code> on Linux. When you open the web version over HTTPS, the hosting service or CDN can temporarily record standard connection data (for example, IP address and browser type) for security and delivery.</p>
+      <p><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> processes all loaded files (schematics, PCB files, BOM files, netlists, and 3D models) only in the temporary memory (RAM) on your device. <strong>The app does not send or upload your files to any remote server.</strong> Live AR camera frames stay in local memory and are not recorded or transmitted. When necessary for speed, <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> can save processed data in isolated local storage (Origin Private File System, OPFS), which is cleared on exit or when loading a new design. For returning-user convenience, the app stores only the following preferences in browser <code>localStorage</code> on your device: UI theme preference (<code>sch_odb_viewer_theme_v1</code>), keyboard shortcut mode preference (<code>sch_odb_viewer_shortcut_mode_v1</code>), and hosted-PWA automatic update check preference (<code>sch_odb_viewer_auto_update_v1</code>) (each retained until you change it or clear local data), Live AR camera selection (<code>xprobe_ar_camera_id_v1</code>, retained for up to 30 days), and Live AR ArUco/ChArUco target configurations (<code>xprobe_ar_cfg_aruco_v1</code>, <code>xprobe_ar_cfg_charuco_v1</code>) and per-camera lens calibration (<code>xprobe_ar_calib_v1_*</code>) (retained for up to 90 days); expired AR entries are removed automatically on startup or read. Temporary engineering session state (saved PCB viewports and Live AR board alignment) is stored only in tab-scoped browser <code>sessionStorage</code> and is discarded automatically when the tab closes. You can erase all local browser data at any time through <strong>Settings &rarr; Clear Local Data</strong>, which stops active Live AR camera streams, clears loaded design data and AR reference rasters from memory, deletes OPFS (<code>derived/</code>), clears <code>localStorage</code> and <code>sessionStorage</code>, deletes all Cache Storage entries, and unregisters active Service Workers. On Windows and Linux desktop installations, the standalone launcher also keeps a local Chromium profile folder outside the web sandbox (<code>%LOCALAPPDATA%\xprobe\profile</code> on Windows and <code>~/.local/share/xprobe/profile</code> on Linux) that is preserved across normal reinstalls; you can remove it cleanly with the Windows <strong>xprobe (Reset Profile)</strong> shortcut or <code>--reset-profile</code> installer flag, or by running <code>~/.local/share/xprobe/launch.sh --reset-profile</code> on Linux. On macOS, the standalone <code>WKWebView</code> app stores persistent data outside <code>~/Applications/xprobe.app</code> in <code>~/Library/WebKit/top.jackdojade.xprobe</code>, <code>~/Library/Caches/top.jackdojade.xprobe</code>, and <code>~/Library/HTTPStorages/top.jackdojade.xprobe</code> across normal reinstalls; you can erase these directories cleanly by running <code>~/Applications/xprobe.app/Contents/Resources/reset-profile.sh</code> or passing <code>--reset-profile</code> to the installer <code>run.sh</code>. When you open the web version over HTTPS, the hosting service or CDN can temporarily record standard connection data (for example, IP address and browser type) for security and delivery. In hosted web and installed PWA sessions, automatic update checks are enabled by default and request <code>./version.json</code> and <code>./sw.js</code> on startup, tab focus, network reconnect, and every 15 minutes while the tab is visible; each check sends standard HTTP connection metadata (such as IP address and browser User-Agent) to the origin host. You can disable automatic background update checks at any time in <strong>Settings &rarr; Automatic update checks</strong> and still run a manual update check on demand.</p>
       <h3>3. Cookies</h3>
       <p><strong><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> does not use cookies.</strong> The app does not store or read tracking, analytics, advertising, or session cookies.</p>
       <h3>4. Voluntary Support (buycoffee.to)</h3>
@@ -19946,7 +21361,7 @@ __CROSSPROBE_PANEL_HTML__
       <h3>5. Engineering Verification and Warranty Disclaimer</h3>
       <p>Unless required by applicable law or agreed to in writing, software distributed under the Apache License, Version 2.0 is distributed on an &ldquo;AS IS&rdquo; BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied, including, without limitation, any warranties or conditions of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A PARTICULAR PURPOSE. You are solely responsible for determining the appropriateness of using or redistributing the software and assume any risks associated with your exercise of permissions under the License. Always compare schematic, netlist, BOM, PCB layout, 3D model, and Live AR data against your original design source files before fabrication, assembly, or sign-off.</p>
       <h3>6. Intellectual Property and Third-Party Software</h3>
-      <p><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> v__APP_VERSION__ &middot; Engineered by <strong>Viktar Hryhoryeu</strong> <em>(with Google Gemini)</em>. Copyright 2026 Viktar Hryhoryeu. Licensed under the <strong>Apache License, Version 2.0</strong>. Complete offline license texts for xprobe (Apache-2.0) and bundled third-party components, including the full SIL Open Font License, Version 1.1 (OFL-1.1) for Space Grotesk, are embedded below and bundled in the distributed <code>LICENSE</code> and <code>THIRD_PARTY_LICENSES.txt</code> files.</p>
+      <p><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> v__APP_VERSION__ &middot; Engineered by <strong>Viktar Hryhoryeu</strong> <em>(with Google Gemini)</em>. Copyright 2026 Viktar Hryhoryeu. Licensed under the <strong>Apache License, Version 2.0</strong>. Complete offline license texts for xprobe (Apache-2.0) and bundled third-party components, including the full SIL Open Font License, Version 1.1 (OFL-1.1) for Roboto, Roboto Mono, and Space Grotesk, are embedded below and bundled in the distributed <code>LICENSE</code> and <code>THIRD_PARTY_LICENSES.txt</code> files.</p>
       <div class="gem-license-viewer" id="gem-offline-license-viewer">
         <details class="gem-license-details" id="gem-license-apache">
           <summary>Apache License, Version 2.0 &amp; Project Notices (Offline)</summary>
@@ -19961,8 +21376,8 @@ __CROSSPROBE_PANEL_HTML__
       <p><strong>Third-Party Components:</strong></p>
       <p>&bull; <strong>Mozilla PDF.js (v4.10.38)</strong> &mdash; Copyright Mozilla Foundation. Licensed under the Apache License, Version 2.0.<br />
       &bull; <strong>OpenCV.js (v4.10.0)</strong> &mdash; Copyright OpenCV team, Intel Corporation, and contributors (compiled with Emscripten, MIT/NCSA). Licensed under the Apache License, Version 2.0.<br />
-      &bull; <strong>Roboto and Roboto Mono Fonts</strong> &mdash; Copyright Google LLC. Licensed under the Apache License, Version 2.0.<br />
-      &bull; <strong>Space Grotesk Font</strong> &mdash; Copyright Florian Karsten. Licensed under the SIL Open Font License, Version 1.1 (OFL-1.1).<br />
+      &bull; <strong>Roboto and Roboto Mono Fonts</strong> &mdash; Copyright 2011 The Roboto Project Authors; Copyright 2015 The Roboto Mono Project Authors. Licensed under the SIL Open Font License, Version 1.1 (OFL-1.1).<br />
+      &bull; <strong>Space Grotesk Font</strong> &mdash; Copyright 2020 The Space Grotesk Project Authors; Copyright Florian Karsten. Licensed under the SIL Open Font License, Version 1.1 (OFL-1.1).<br />
       &bull; <strong>Google Material Icons and Material Symbols</strong> &mdash; Copyright Google LLC. Licensed under the Apache License, Version 2.0.<br />
       &bull; <strong>buycoffee.to Button Graphics</strong> &mdash; Trademarks and brand assets of buycoffee.to (Coffee Cup Sp. z o.o.). Used only to link to the author&apos;s support page and excluded from the Apache-2.0 license.</p>
       <p><strong>External Sources:</strong></p>
@@ -20038,7 +21453,7 @@ __CROSSPROBE_PANEL_HTML__
                   <span class="howto-mode-title">Schematic</span>
                   <span class="howto-mode-tag">SCH</span>
                 </div>
-                <p>Shows schematic sheets from VisECAD (<code>*_SCH.ccz</code>) or PDF files. Includes the Properties panel, hierarchical sheet tree, and Selection filter (Symbols and Wires). Press <code>&larr;</code>/<code>&rarr;</code> or <code>PageUp</code>/<code>PageDown</code> to change sheets.</p>
+                <p>Shows schematic sheets from VisECAD (<code>*_SCH.ccz</code>) or PDF files. Includes the Properties panel, hierarchical sheet tree, and Selection filter (Symbols and Wires). Press <code>⇧&larr;</code>/<code>&rarr;</code> or <code>PgUp</code>/<code>PgDn</code> to change sheets.</p>
               </div>
             </div>
             <div class="howto-mode-card">
@@ -20050,7 +21465,7 @@ __CROSSPROBE_PANEL_HTML__
                   <span class="howto-mode-title">PCB layout</span>
                   <span class="howto-mode-tag">PCB</span>
                 </div>
-                <p>Shows 2D copper, silkscreen, soldermask, and drill layers from VisECAD (<code>*_PCB.ccz</code>), ODB++, IPC-2581, GenCAD, or Gerber/Excellon files. Includes the Appearance panel (Layers, Objects, Nets, Props), layer presets, board flip (<code>V</code>), saved viewports, and Selection filter. Press <code>&uarr;</code>/<code>&darr;</code> or <code>PageUp</code>/<code>PageDown</code> to step through layers, and press <code>H</code> to cycle inactive layer visibility (Normal, Dim, Hide).</p>
+                <p>Shows 2D copper, silkscreen, soldermask, and drill layers from VisECAD (<code>*_PCB.ccz</code>), ODB++, IPC-2581, GenCAD, or Gerber/Excellon files. Includes the Appearance panel (Layers, Objects, Nets, Props), layer presets, board flip (<code class="howto-single-key" data-single-key="V">V</code>), saved viewports, and Selection filter. Press <code>⇧&uarr;</code>/<code>&darr;</code> or <code>PgUp</code>/<code>PgDn</code> to step through layers, and press <code class="howto-single-key" data-single-key="H">H</code> to cycle inactive layer visibility (Normal, Dim, Hide).</p>
               </div>
             </div>
             <div class="howto-mode-card">
@@ -20165,7 +21580,7 @@ __CROSSPROBE_PANEL_HTML__
 
         <!-- Tab 2: Hotkeys -->
         <div class="howto-panel" id="howto-panel-2" data-howto-panel="2" role="tabpanel" aria-labelledby="howto-tab-2">
-          <p class="howto-intro">Single-key shortcuts for overlapping keys (<code>H</code>, <code>F</code>, <code>T</code>, <code>Home</code>, <code>+</code>/<code>-</code>, <code>PageUp</code>/<code>PageDown</code>) act on the hovered or active pane.</p>
+          <p class="howto-intro" id="howto-hotkeys-intro">Pane-local single-key shortcuts act on the focused pane. Change shortcut mode in Settings.</p>
           <table class="howto-table">
             <colgroup>
               <col class="howto-col-key" />
@@ -20186,17 +21601,17 @@ __CROSSPROBE_PANEL_HTML__
                 <td>Open Search overlay (RefDes, MPN, value, net).</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">A</span></td>
+                <td><span class="howto-kbd howto-single-key" data-single-key="A">A</span></td>
                 <td>Global</td>
                 <td>Open Add files window.</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">?</span> / <span class="howto-kbd">F1</span></td>
+                <td><span class="howto-kbd howto-single-key" data-single-key="?">?</span> / <span class="howto-kbd">F1</span></td>
                 <td>Global</td>
                 <td>Open How to use window.</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">1</span> &ndash; <span class="howto-kbd">5</span></td>
+                <td><span class="howto-kbd howto-single-key" data-single-key="1">1</span> &ndash; <span class="howto-kbd howto-single-key" data-single-key="5">5</span></td>
                 <td>Global</td>
                 <td>Switch view mode: <code>1</code> Cross-probe, <code>2</code> SCH, <code>3</code> PCB, <code>4</code> 3D, <code>5</code> Live AR.</td>
               </tr>
@@ -20206,12 +21621,12 @@ __CROSSPROBE_PANEL_HTML__
                 <td>Close active window or menu, cancel AR alignment, deactivate ruler, or clear selection.</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd howto-mod-key" data-mod-key="Shift+M">Ctrl+Shift+M</span></td>
+                <td><span class="howto-kbd howto-mod-key" data-mod-key="⇧M">Ctrl+⇧+M</span></td>
                 <td>PCB / 3D / Live AR</td>
                 <td>Activate or deactivate the ruler to measure distance between two points.</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">Shift + Click</span></td>
+                <td><span class="howto-kbd">⇧+Click</span></td>
                 <td>All views / Search</td>
                 <td>Add or remove items in multi-selection.</td>
               </tr>
@@ -20221,27 +21636,37 @@ __CROSSPROBE_PANEL_HTML__
                 <td>Fit active view (page, board, 3D model, or AR).</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">+</span> / <span class="howto-kbd">-</span></td>
-                <td>Active pane</td>
-                <td>Zoom in or zoom out the active pane.</td>
+                <td><span class="howto-kbd howto-single-key" data-single-key="+">+</span> / <span class="howto-kbd howto-single-key" data-single-key="-">-</span></td>
+                <td>Focused pane</td>
+                <td>Zoom in or zoom out the focused pane.</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">&larr;</span> / <span class="howto-kbd">&rarr;</span> or <span class="howto-kbd">PgUp</span> / <span class="howto-kbd">PgDn</span></td>
-                <td>Schematic / How to use</td>
-                <td>Previous or next schematic sheet (or How to use tab).</td>
+                <td><span class="howto-kbd">⇧&larr;</span> / <span class="howto-kbd">⇧&rarr;</span> or <span class="howto-kbd">PgUp</span> / <span class="howto-kbd">PgDn</span></td>
+                <td>Schematic</td>
+                <td>Previous or next schematic sheet.</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">&uarr;</span> / <span class="howto-kbd">&darr;</span> or <span class="howto-kbd">PgUp</span> / <span class="howto-kbd">PgDn</span></td>
-                <td>PCB / Search</td>
-                <td>Previous or next PCB layer (or Search result).</td>
+                <td><span class="howto-kbd">⇧&uarr;</span> / <span class="howto-kbd">⇧&darr;</span> or <span class="howto-kbd">PgUp</span> / <span class="howto-kbd">PgDn</span></td>
+                <td>PCB</td>
+                <td>Previous or next PCB layer.</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">H</span></td>
+                <td><span class="howto-kbd">&larr;</span> / <span class="howto-kbd">&rarr;</span> / <span class="howto-kbd">Home</span> / <span class="howto-kbd">End</span></td>
+                <td>Tabs / How to use</td>
+                <td>Switch focused Appearance tabs or How to use tabs.</td>
+              </tr>
+              <tr>
+                <td><span class="howto-kbd">&uarr;</span> / <span class="howto-kbd">&darr;</span></td>
+                <td>Search</td>
+                <td>Previous or next Search result.</td>
+              </tr>
+              <tr>
+                <td><span class="howto-kbd howto-single-key" data-single-key="H">H</span></td>
                 <td>PCB</td>
                 <td>Cycle inactive layer display: Normal, Dim, Hide.</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">V</span></td>
+                <td><span class="howto-kbd howto-single-key" data-single-key="V">V</span></td>
                 <td>PCB</td>
                 <td>Flip board view (top or bottom mirror).</td>
               </tr>
@@ -20251,37 +21676,37 @@ __CROSSPROBE_PANEL_HTML__
                 <td>Standard 3D views: <code>1</code> Front, <code>2</code> Back, <code>3</code> Left, <code>4</code> Right, <code>5</code> Top, <code>6</code> Bottom, <code>7</code> Isometric.</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">T</span> / <span class="howto-kbd">B</span></td>
+                <td><span class="howto-kbd howto-single-key" data-single-key="T">T</span> / <span class="howto-kbd howto-single-key" data-single-key="B">B</span></td>
                 <td>3D</td>
                 <td>Set 3D camera to Top or Bottom view.</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">I</span> / <span class="howto-kbd">P</span></td>
+                <td><span class="howto-kbd howto-single-key" data-single-key="I">I</span> / <span class="howto-kbd howto-single-key" data-single-key="P">P</span></td>
                 <td>3D</td>
                 <td>Change between Isometric (Orthographic) and Perspective projection.</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">O</span> / <span class="howto-kbd">H</span></td>
+                <td><span class="howto-kbd howto-single-key" data-single-key="O">O</span> / <span class="howto-kbd howto-single-key" data-single-key="H">H</span></td>
                 <td>3D</td>
                 <td>Activate 3D Orbit or Pan tool.</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">F</span> / <span class="howto-kbd">Space</span></td>
+                <td><span class="howto-kbd howto-single-key" data-single-key="F">F</span> / <span class="howto-kbd howto-single-key" data-single-key="Space">Space</span></td>
                 <td>3D</td>
                 <td><code>F</code> fits the 3D model. <code>Space</code> sets default Top view and fits.</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">X</span></td>
+                <td><span class="howto-kbd howto-single-key" data-single-key="X">X</span></td>
                 <td>3D</td>
                 <td>Set 3D X-Ray mode ON or OFF.</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">F</span> / <span class="howto-kbd">T</span></td>
+                <td><span class="howto-kbd howto-single-key" data-single-key="F">F</span> / <span class="howto-kbd howto-single-key" data-single-key="T">T</span></td>
                 <td>Live AR</td>
                 <td><code>F</code> starts or stops Live AR. <code>T</code> sets camera light ON or OFF.</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">C</span> / <span class="howto-kbd">R</span> / <span class="howto-kbd">Enter</span></td>
+                <td><span class="howto-kbd howto-single-key" data-single-key="C">C</span> / <span class="howto-kbd howto-single-key" data-single-key="R">R</span> / <span class="howto-kbd">Enter</span></td>
                 <td>Live AR</td>
                 <td><code>C</code> captures calibration frame. <code>R</code> clears alignment. <code>Enter</code> confirms PCB contour.</td>
               </tr>
@@ -20302,6 +21727,10 @@ __CROSSPROBE_PANEL_HTML__
     <button type="button" class="gem-btn gem-btn-primary gem-btn-sm" id="gem-update-install-btn">Install update</button>
   </div>
 </div>
+
+<!-- Persistent Screen Reader Live Regions -->
+<div id="xprobe-live-polite" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+<div id="xprobe-live-assertive" class="sr-only" role="alert" aria-live="assertive" aria-atomic="true"></div>
 
 __VIEWER_SCRIPTS__
 </body>
@@ -20357,6 +21786,9 @@ GEMINI_SHELL_JS = r"""
   const themeAutoBtn = document.getElementById('gem-theme-auto');
   const themeLightBtn = document.getElementById('gem-theme-light');
   const themeDarkBtn = document.getElementById('gem-theme-dark');
+  const shortcutsStandardBtn = document.getElementById('gem-shortcuts-standard');
+  const shortcutsAltShiftBtn = document.getElementById('gem-shortcuts-altshift');
+  const shortcutsOffBtn = document.getElementById('gem-shortcuts-off');
   const dropzone = document.getElementById('gem-dropzone');
   const dropzoneIconUpload = document.getElementById('gem-dropzone-icon-upload');
   const dropzoneIconReady = document.getElementById('gem-dropzone-icon-ready');
@@ -20373,6 +21805,12 @@ GEMINI_SHELL_JS = r"""
   const modalUpdateTitle = document.getElementById('gem-modal-update-title');
   const modalUpdateSub = document.getElementById('gem-modal-update-sub');
   const modalUpdateBtn = document.getElementById('gem-modal-update-btn');
+  const updatesGroup = document.getElementById('gem-updates-group');
+  const autoUpdateSegEl = document.getElementById('gem-auto-update-seg');
+  const autoUpdateOnBtn = document.getElementById('gem-auto-update-on');
+  const autoUpdateOffBtn = document.getElementById('gem-auto-update-off');
+  const checkUpdateBtn = document.getElementById('gem-check-update-btn');
+  const updateCheckStatus = document.getElementById('gem-update-check-status');
   const updateToast = document.getElementById('gem-update-toast');
   const updateToastTitle = document.getElementById('gem-update-toast-title');
   const updateToastSub = document.getElementById('gem-update-toast-sub');
@@ -20423,6 +21861,43 @@ GEMINI_SHELL_JS = r"""
   }
 
   syncInstallUiState();
+
+  const AUTO_UPDATE_KEY = 'sch_odb_viewer_auto_update_v1';
+
+  function readAutoUpdateEnabled() {
+    try {
+      return localStorage.getItem(AUTO_UPDATE_KEY) !== 'off';
+    } catch (_) {
+      return true;
+    }
+  }
+
+  let autoUpdateChecksEnabled = readAutoUpdateEnabled();
+
+  function syncAutoUpdateUi() {
+    if (updatesGroup) updatesGroup.hidden = !isHostedPwa;
+    if (autoUpdateOnBtn) {
+      autoUpdateOnBtn.classList.toggle('active', autoUpdateChecksEnabled);
+      autoUpdateOnBtn.setAttribute('aria-pressed', String(autoUpdateChecksEnabled));
+    }
+    if (autoUpdateOffBtn) {
+      autoUpdateOffBtn.classList.toggle('active', !autoUpdateChecksEnabled);
+      autoUpdateOffBtn.setAttribute('aria-pressed', String(!autoUpdateChecksEnabled));
+    }
+    syncSegGroupRovingTabindex(autoUpdateSegEl);
+  }
+
+  function applyAutoUpdateChecks(enabled, opts = {}) {
+    autoUpdateChecksEnabled = enabled !== false;
+    syncAutoUpdateUi();
+    if (!opts.skipPersist) {
+      try {
+        localStorage.setItem(AUTO_UPDATE_KEY, autoUpdateChecksEnabled ? 'on' : 'off');
+      } catch (_) {}
+    }
+  }
+
+  syncAutoUpdateUi();
 
   const currentAppVersion = String(window.__APP_VERSION__ || '').trim();
   const currentAppBuild = String(window.__APP_BUILD__ || '').trim();
@@ -20538,15 +22013,58 @@ GEMINI_SHELL_JS = r"""
     });
   }
 
-  async function checkForAppUpdate() {
+  function attachServiceWorkerRegistration(reg) {
+    if (!reg) return;
+    const isNewReg = swRegistration !== reg;
+    swRegistration = reg;
+    if (reg.waiting) {
+      waitingWorker = reg.waiting;
+      presentUpdateProposition();
+    }
+    if (reg.installing) {
+      trackInstallingWorker(reg.installing);
+    }
+    if (isNewReg && typeof reg.addEventListener === 'function') {
+      reg.addEventListener('updatefound', () => {
+        if (reg.installing) trackInstallingWorker(reg.installing);
+      });
+    }
+  }
+
+  async function ensureServiceWorkerRegistered() {
+    if (!isHostedPwa || !('serviceWorker' in navigator)) return null;
+    if (swRegistration) return swRegistration;
+    try {
+      const reg = await navigator.serviceWorker.register('./sw.js', { scope: './', updateViaCache: 'none' });
+      attachServiceWorkerRegistration(reg);
+      return reg;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function checkForAppUpdate(opts = {}) {
     if (!isHostedPwa) return false;
+    const manual = !!opts.manual;
+    if (!manual && !autoUpdateChecksEnabled) return false;
     const now = Date.now();
-    if ((now - lastUpdateCheckAt) < 30000) return false;
+    if (!manual && (now - lastUpdateCheckAt) < 30000) return false;
     if (checkInFlight) return checkInFlight;
 
     lastUpdateCheckAt = now;
+    if (manual) {
+      dismissedVersionKey = '';
+      if (checkUpdateBtn) {
+        checkUpdateBtn.disabled = true;
+        checkUpdateBtn.textContent = 'Checking…';
+      }
+      if (updateCheckStatus) updateCheckStatus.textContent = 'Checking for updates…';
+    }
     checkInFlight = (async () => {
       try {
+        if (manual && !swRegistration && 'serviceWorker' in navigator) {
+          await ensureServiceWorkerRegistered();
+        }
         const [remoteInfo] = await Promise.all([
           fetchRemoteVersion(),
           swRegistration ? swRegistration.update().catch(() => null) : Promise.resolve(null),
@@ -20562,8 +22080,23 @@ GEMINI_SHELL_JS = r"""
         }
         const found = !!waitingWorker || isRemoteNewer(detectedRemoteVersion);
         presentUpdateProposition();
+        if (manual && updateCheckStatus) {
+          if (found) {
+            updateCheckStatus.textContent = 'Update available — install above.';
+          } else if (remoteInfo) {
+            updateCheckStatus.textContent = currentAppVersion
+              ? `Up to date (v${currentAppVersion}).`
+              : 'Up to date.';
+          } else {
+            updateCheckStatus.textContent = 'Could not reach update server. Check your connection and try again.';
+          }
+        }
         return found;
       } finally {
+        if (manual && checkUpdateBtn) {
+          checkUpdateBtn.disabled = false;
+          checkUpdateBtn.textContent = 'Check now';
+        }
         checkInFlight = null;
       }
     })();
@@ -20665,6 +22198,25 @@ GEMINI_SHELL_JS = r"""
         if (updateToast) updateToast.hidden = true;
       });
     }
+    if (autoUpdateOnBtn) {
+      autoUpdateOnBtn.addEventListener('click', () => {
+        applyAutoUpdateChecks(true);
+        if (updateCheckStatus) updateCheckStatus.textContent = '';
+        if (!swRegistration) ensureServiceWorkerRegistered();
+      });
+    }
+    if (autoUpdateOffBtn) {
+      autoUpdateOffBtn.addEventListener('click', () => {
+        applyAutoUpdateChecks(false);
+        if (updateCheckStatus) updateCheckStatus.textContent = '';
+      });
+    }
+    initAccessibleSegGroup(autoUpdateSegEl);
+    if (checkUpdateBtn) {
+      checkUpdateBtn.addEventListener('click', () => {
+        checkForAppUpdate({ manual: true });
+      });
+    }
 
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -20673,35 +22225,30 @@ GEMINI_SHELL_JS = r"""
           location.reload();
         }
       });
-      navigator.serviceWorker
-        .register('./sw.js', { scope: './', updateViaCache: 'none' })
-        .then((reg) => {
-          swRegistration = reg;
-          if (reg.waiting) {
-            waitingWorker = reg.waiting;
-            presentUpdateProposition();
-          }
-          if (reg.installing) {
-            trackInstallingWorker(reg.installing);
-          }
-          reg.addEventListener('updatefound', () => {
-            if (reg.installing) trackInstallingWorker(reg.installing);
-          });
-          checkForAppUpdate();
-        })
-        .catch(() => {
+      if (autoUpdateChecksEnabled) {
+        ensureServiceWorkerRegistered().then(() => {
           checkForAppUpdate();
         });
-    } else {
+      } else if (typeof navigator.serviceWorker.getRegistration === 'function') {
+        navigator.serviceWorker
+          .getRegistration('./')
+          .then((reg) => {
+            if (reg) attachServiceWorkerRegistration(reg);
+          })
+          .catch(() => {});
+      }
+    } else if (autoUpdateChecksEnabled) {
       checkForAppUpdate();
     }
 
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') checkForAppUpdate();
+      if (document.visibilityState === 'visible' && autoUpdateChecksEnabled) checkForAppUpdate();
     });
-    window.addEventListener('online', () => checkForAppUpdate());
+    window.addEventListener('online', () => {
+      if (autoUpdateChecksEnabled) checkForAppUpdate();
+    });
     setInterval(() => {
-      if (document.visibilityState === 'visible') checkForAppUpdate();
+      if (document.visibilityState === 'visible' && autoUpdateChecksEnabled) checkForAppUpdate();
     }, 15 * 60 * 1000);
   }
 
@@ -20793,6 +22340,7 @@ GEMINI_SHELL_JS = r"""
   if (modalInstallBtn) modalInstallBtn.addEventListener('click', triggerOneClickInstall);
 
   const THEME_KEY = 'sch_odb_viewer_theme_v1';
+  const SHORTCUT_MODE_KEY = window.__XPROBE_SHORTCUTS__?.STORAGE_KEY || 'sch_odb_viewer_shortcut_mode_v1';
 
   const esc = (s) => String(s ?? '')
     .replace(/&/g, '&amp;')
@@ -20835,7 +22383,7 @@ GEMINI_SHELL_JS = r"""
     const ua = navigator.userAgent || '';
     const plat = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '';
     const isMac = /mac/i.test(plat) || /macintosh|mac os x/i.test(ua);
-    return isMac ? 'Search items (Cmd+F)' : 'Search items (Ctrl+F)';
+    return isMac ? 'Search items (⌘F)' : 'Search items (Ctrl+F)';
   }
   const searchTipText = getSearchTooltipText();
   if (searchTipTop) searchTipTop.textContent = searchTipText;
@@ -21058,8 +22606,12 @@ GEMINI_SHELL_JS = r"""
       lastSplitDir = dir;
       cpSplitEl.setAttribute('data-split-dir', dir);
       if (cpLeftPane && currentViewMode === 'split') {
+        cpLeftPane.classList.add('resizing');
         cpLeftPane.style.flex = '0 0 50%';
+        void cpLeftPane.offsetWidth;
+        cpLeftPane.classList.remove('resizing');
       }
+      window.__CP_API__?.syncMainSplitter?.(dir, 50);
       if (forceResize) triggerResize();
     }
   }
@@ -21169,7 +22721,13 @@ GEMINI_SHELL_JS = r"""
     closePaneModePopups();
     if (cpSplitEl) {
       cpSplitEl.setAttribute('data-view-mode', m);
-      if (m === 'split' && cpLeftPane) cpLeftPane.style.flex = '0 0 50%';
+      if (m === 'split' && cpLeftPane) {
+        cpLeftPane.classList.add('resizing');
+        cpLeftPane.style.flex = '0 0 50%';
+        void cpLeftPane.offsetWidth;
+        cpLeftPane.classList.remove('resizing');
+        window.__CP_API__?.syncMainSplitter?.(cpSplitEl.getAttribute('data-split-dir') || lastSplitDir, 50);
+      }
     }
     mountViewsForState();
     [
@@ -21380,6 +22938,43 @@ GEMINI_SHELL_JS = r"""
     return (osDarkMql && osDarkMql.matches) ? 'dark' : 'light';
   }
 
+  function syncSegGroupRovingTabindex(groupEl) {
+    if (!groupEl) return;
+    const btns = Array.from(groupEl.querySelectorAll('.gem-seg-btn')).filter((b) => !b.disabled && !b.hidden);
+    if (!btns.length) return;
+    let activeIdx = btns.findIndex((b) => b.classList.contains('active'));
+    if (activeIdx < 0) activeIdx = 0;
+    btns.forEach((b, i) => b.setAttribute('tabindex', i === activeIdx ? '0' : '-1'));
+  }
+
+  function initAccessibleSegGroup(groupEl) {
+    if (!groupEl) return;
+    syncSegGroupRovingTabindex(groupEl);
+    groupEl.addEventListener('keydown', (e) => {
+      const btn = e.target && e.target.closest ? e.target.closest('.gem-seg-btn') : null;
+      if (!btn || !groupEl.contains(btn)) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      const btns = Array.from(groupEl.querySelectorAll('.gem-seg-btn')).filter((b) => !b.disabled && !b.hidden);
+      const curIdx = btns.indexOf(btn);
+      if (curIdx < 0 || !btns.length) return;
+      let nextIdx = -1;
+      if (e.key === 'ArrowRight') nextIdx = (curIdx + 1) % btns.length;
+      else if (e.key === 'ArrowLeft') nextIdx = (curIdx - 1 + btns.length) % btns.length;
+      else if (e.key === 'Home') nextIdx = 0;
+      else if (e.key === 'End') nextIdx = btns.length - 1;
+      else return;
+      e.preventDefault();
+      e.stopPropagation();
+      const target = btns[nextIdx];
+      target.click();
+      syncSegGroupRovingTabindex(groupEl);
+      target.focus();
+    });
+  }
+
+  const shortcutsSegEl = document.getElementById('gem-shortcuts-seg');
+  const themeSegEl = document.getElementById('gem-theme-seg');
+
   function applyTheme(mode, opts = {}) {
     const m = (mode === 'light' || mode === 'dark' || mode === 'auto') ? mode : 'auto';
     currentThemeMode = m;
@@ -21388,11 +22983,17 @@ GEMINI_SHELL_JS = r"""
     themeAutoBtn.classList.toggle('active', m === 'auto');
     themeLightBtn.classList.toggle('active', m === 'light');
     themeDarkBtn.classList.toggle('active', m === 'dark');
+    themeAutoBtn.setAttribute('aria-pressed', String(m === 'auto'));
+    themeLightBtn.setAttribute('aria-pressed', String(m === 'light'));
+    themeDarkBtn.setAttribute('aria-pressed', String(m === 'dark'));
+    syncSegGroupRovingTabindex(themeSegEl);
     if (!opts.skipPersist) {
       try { localStorage.setItem(THEME_KEY, m); } catch (_) {}
     }
     requestAnimationFrame(() => window.__CP_API__?.resizeAndRender());
   }
+
+  initAccessibleSegGroup(themeSegEl);
 
   let initialThemeMode = 'auto';
   try {
@@ -21516,13 +23117,110 @@ GEMINI_SHELL_JS = r"""
   const howtoModeTrack = document.getElementById('howto-mode-track');
   const howtoModeCards = howtoModeTrack ? Array.from(howtoModeTrack.querySelectorAll('.howto-mode-card')) : [];
   const isMacPlatform = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
-  const modLabel = isMacPlatform ? 'Cmd' : 'Ctrl';
+  const modLabel = isMacPlatform ? '⌘' : 'Ctrl';
+  const modPrefix = isMacPlatform ? '⌘' : 'Ctrl+';
+  const altShiftLabel = isMacPlatform ? '⌥⇧' : 'Alt+⇧';
+  const altShiftPrefix = isMacPlatform ? '⌥⇧' : 'Alt+⇧+';
+  const altShiftName = isMacPlatform ? 'Option+Shift' : 'Alt+Shift';
+  const howtoHotkeysIntro = document.getElementById('howto-hotkeys-intro');
   if (howtoModal) {
     howtoModal.querySelectorAll('.howto-mod-key').forEach((el) => {
       const suffix = el.getAttribute('data-mod-key') || '';
-      el.textContent = `${modLabel}+${suffix}`;
+      const formattedSuffix = isMacPlatform ? suffix : suffix.replace(/⇧([A-Z])/g, '⇧+$1');
+      el.textContent = `${modPrefix}${formattedSuffix}`;
     });
   }
+
+  function syncShortcutUi(mode) {
+    const m = (mode === 'alt-shift' || mode === 'off' || mode === 'standard') ? mode : 'standard';
+    if (shortcutsStandardBtn) {
+      shortcutsStandardBtn.classList.toggle('active', m === 'standard');
+      shortcutsStandardBtn.setAttribute('aria-pressed', String(m === 'standard'));
+    }
+    if (shortcutsAltShiftBtn) {
+      shortcutsAltShiftBtn.textContent = altShiftLabel;
+      shortcutsAltShiftBtn.setAttribute('title', altShiftName);
+      shortcutsAltShiftBtn.setAttribute('aria-label', altShiftName);
+      shortcutsAltShiftBtn.classList.toggle('active', m === 'alt-shift');
+      shortcutsAltShiftBtn.setAttribute('aria-pressed', String(m === 'alt-shift'));
+    }
+    if (shortcutsOffBtn) {
+      shortcutsOffBtn.classList.toggle('active', m === 'off');
+      shortcutsOffBtn.setAttribute('aria-pressed', String(m === 'off'));
+    }
+    syncSegGroupRovingTabindex(shortcutsSegEl);
+    if (window.__XPROBE_SHORTCUTS__?.syncHints) {
+      window.__XPROBE_SHORTCUTS__.syncHints(m);
+    }
+    try { window.__CP_API__?.syncDynamicShortcutTitles?.(); } catch (_) {}
+    if (howtoModal) {
+      howtoModal.querySelectorAll('.howto-single-key').forEach((el) => {
+        const baseKey = el.getAttribute('data-single-key') || '';
+        if (m === 'alt-shift') {
+          el.textContent = `${altShiftPrefix}${baseKey}`;
+          el.classList.remove('is-disabled');
+          el.removeAttribute('aria-disabled');
+          el.setAttribute('title', `${altShiftName}+${baseKey}`);
+        } else if (m === 'off') {
+          el.textContent = baseKey;
+          el.classList.add('is-disabled');
+          el.setAttribute('aria-disabled', 'true');
+          el.setAttribute('title', 'Single-key shortcuts are Off in Settings');
+        } else {
+          el.textContent = baseKey;
+          el.classList.remove('is-disabled');
+          el.removeAttribute('aria-disabled');
+          el.removeAttribute('title');
+        }
+      });
+    }
+    if (howtoHotkeysIntro) {
+      if (m === 'alt-shift') {
+        howtoHotkeysIntro.textContent = `Single-key shortcuts require ${altShiftLabel} (${altShiftName}). Change shortcut mode in Settings.`;
+      } else if (m === 'off') {
+        howtoHotkeysIntro.textContent = `Single-key shortcuts are Off in Settings. Non-character keys (Esc, F1, Home, PgUp/PgDn, ⇧+arrows) and ${modLabel} shortcuts remain active.`;
+      } else {
+        howtoHotkeysIntro.textContent = 'Pane-local single-key shortcuts act on the focused pane. Change shortcut mode in Settings.';
+      }
+    }
+    const isTouch = isTouchMobilePlatform();
+    const nextAddTip = isTouch || m === 'off'
+      ? 'Add files'
+      : (m === 'alt-shift' ? `Add files (${altShiftPrefix}A)` : 'Add files (A)');
+    if (addFilesTip) addFilesTip.textContent = nextAddTip;
+    if (addFilesBtn) {
+      addFilesBtn.setAttribute('aria-label', nextAddTip);
+      if (m === 'off') addFilesBtn.removeAttribute('aria-keyshortcuts');
+      else if (m === 'alt-shift') addFilesBtn.setAttribute('aria-keyshortcuts', 'Alt+Shift+a');
+      else addFilesBtn.setAttribute('aria-keyshortcuts', 'a');
+    }
+    if (topbarAddBtn) topbarAddBtn.setAttribute('title', nextAddTip);
+  }
+
+  function applyShortcutMode(mode, opts = {}) {
+    const m = (mode === 'alt-shift' || mode === 'off' || mode === 'standard') ? mode : 'standard';
+    if (window.__XPROBE_SHORTCUTS__) {
+      window.__XPROBE_SHORTCUTS__.setMode(m);
+    }
+    syncShortcutUi(m);
+    if (!opts.skipPersist) {
+      try { localStorage.setItem(SHORTCUT_MODE_KEY, m); } catch (_) {}
+    }
+  }
+
+  let initialShortcutMode = window.__XPROBE_SHORTCUTS__ ? window.__XPROBE_SHORTCUTS__.getMode() : 'standard';
+  try {
+    const savedShortcutMode = localStorage.getItem(SHORTCUT_MODE_KEY);
+    if (savedShortcutMode === 'standard' || savedShortcutMode === 'alt-shift' || savedShortcutMode === 'off') {
+      initialShortcutMode = savedShortcutMode;
+    }
+  } catch (_) {}
+  applyShortcutMode(initialShortcutMode, { skipPersist: true });
+
+  if (shortcutsStandardBtn) shortcutsStandardBtn.addEventListener('click', () => applyShortcutMode('standard'));
+  if (shortcutsAltShiftBtn) shortcutsAltShiftBtn.addEventListener('click', () => applyShortcutMode('alt-shift'));
+  if (shortcutsOffBtn) shortcutsOffBtn.addEventListener('click', () => applyShortcutMode('off'));
+  initAccessibleSegGroup(shortcutsSegEl);
 
   let howtoStep = 0;
 
@@ -21610,16 +23308,19 @@ GEMINI_SHELL_JS = r"""
   }
   window.addEventListener('keydown', e => {
     const howtoIsTop = modalManager ? modalManager.isTopmost(howtoModal) : Boolean(howtoModal && howtoModal.classList.contains('open'));
-    if (howtoIsTop && !(e.target && e.target.closest && e.target.closest('.howto-tabs'))) {
-      if (e.key === 'ArrowRight') {
-        e.preventDefault();
-        goToHowtoStep(howtoStep + 1);
-        return;
-      }
-      if (e.key === 'ArrowLeft') {
-        e.preventDefault();
-        goToHowtoStep(howtoStep - 1);
-        return;
+    if (howtoIsTop) {
+      const inHowtoTabs = e.target && e.target.closest && e.target.closest('.howto-tabs');
+      if (!inHowtoTabs && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          goToHowtoStep(howtoStep + 1);
+          return;
+        }
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          goToHowtoStep(howtoStep - 1);
+          return;
+        }
       }
     }
     if (e.key === 'Escape' && ((topbarModePopup && topbarModePopup.classList.contains('open')) || (topbarMorePopup && topbarMorePopup.classList.contains('open')))) {
@@ -21641,7 +23342,7 @@ GEMINI_SHELL_JS = r"""
       openSearch();
       return;
     }
-    if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key) {
+    if (e.key || e.code) {
       const ae = document.activeElement;
       if (ae && (['INPUT', 'SELECT', 'TEXTAREA'].includes(ae.tagName) || ae.isContentEditable)) return;
       const anyModalOpen = Boolean(
@@ -21655,8 +23356,19 @@ GEMINI_SHELL_JS = r"""
         document.getElementById('ds-lightbox')?.classList.contains('open')
       );
       if (anyModalOpen) return;
-      const k = e.key.toLowerCase();
-      if (k === 'a') {
+      // F1 is a non-character function key and stays active in all shortcut modes
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'F1') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeTopbarPopups();
+        collapseIfCompact();
+        openHowto();
+        return;
+      }
+      const shortcutsApi = window.__XPROBE_SHORTCUTS__;
+      const sk = shortcutsApi ? shortcutsApi.resolveSingleKey(e) : '';
+      if (!sk) return;
+      if (sk === 'a') {
         e.preventDefault();
         e.stopPropagation();
         closeTopbarPopups();
@@ -21664,7 +23376,7 @@ GEMINI_SHELL_JS = r"""
         openAddFiles();
         return;
       }
-      if (e.key === '?' || e.key === 'F1') {
+      if (sk === '?') {
         e.preventDefault();
         e.stopPropagation();
         closeTopbarPopups();
@@ -21673,11 +23385,11 @@ GEMINI_SHELL_JS = r"""
         return;
       }
       const modeMap = { '1': 'split', '2': 'sch', '3': 'pcb', '4': '3d', '5': 'ar' };
-      if (modeMap[e.key]) {
+      if (modeMap[sk]) {
         e.preventDefault();
         e.stopPropagation();
         closeTopbarPopups();
-        setViewMode(modeMap[e.key]);
+        setViewMode(modeMap[sk]);
       }
     }
   }, true);
@@ -21810,7 +23522,13 @@ GEMINI_SHELL_JS = r"""
     );
   }
 
-  function renderStagedStatus(extraAlertHtml = '') {
+  function buildCceWarningText(cceFiles) {
+    if (!cceFiles || !cceFiles.length) return '';
+    const names = cceFiles.map((f) => f.name).join(', ');
+    return `Encrypted VisECAD file detected (${names}): .cce files are encrypted and cannot be read directly. Load unencrypted *_SCH.ccz or *_PCB.ccz files instead.`;
+  }
+
+  function renderStagedStatus(extraAlertHtml = '', opts = {}) {
     const summary = getStagedSummary(stagedFiles);
     let readyTitle = '';
     if (summary.fullReady) {
@@ -21835,10 +23553,10 @@ GEMINI_SHELL_JS = r"""
 
     if (summary.mode === 'empty') {
       folderStatus.classList.remove('is-actionable');
-      folderStatus.removeAttribute('role');
-      folderStatus.removeAttribute('tabindex');
-      folderStatus.removeAttribute('title');
       folderStatus.innerHTML = DEFAULT_DROP_HINT + extraAlertHtml;
+      if (!opts.skipAnnounce && opts.announceEmpty) {
+        window.announceStatus?.(opts.announceEmpty, { politeness: 'polite', dedupeKey: 'add-files-stage' });
+      }
       return;
     }
 
@@ -21847,40 +23565,52 @@ GEMINI_SHELL_JS = r"""
     const canProcess = Boolean(summary.fullReady || summary.singleReady);
 
     let headerHtml = '';
+    let stageAnnouncement = '';
     if (summary.fullReady) {
-      headerHtml = `<strong style="color:var(--gem-ink);">Ready to load</strong> &mdash; click this panel to start processing:`;
+      headerHtml = `<strong style="color:var(--gem-ink);">Ready to load</strong> &mdash; select Load files to start processing:`;
+      stageAnnouncement = `Ready to load: ${readyTitle}. Use the Load files button to start processing.`;
     } else if (summary.singleReady === 'visecad-sch') {
-      headerHtml = `<strong style="color:var(--gem-ink);">Schematic-only ready</strong> &mdash; click here to load, or drop <code>*_PCB.ccz</code> above for Cross-Probe:`;
+      headerHtml = `<strong style="color:var(--gem-ink);">Schematic-only ready</strong> &mdash; select Load files, or drop <code>*_PCB.ccz</code> above for Cross-Probe:`;
+      stageAnnouncement = `Schematic-only ready: ${readyTitle}. Use the Load files button to load, or add a PCB CCZ file for Cross-Probe.`;
     } else if (summary.singleReady === 'visecad-pcb') {
-      headerHtml = `<strong style="color:var(--gem-ink);">PCB-only ready</strong> &mdash; click here to load, or drop <code>*_SCH.ccz</code> above for Cross-Probe:`;
+      headerHtml = `<strong style="color:var(--gem-ink);">PCB-only ready</strong> &mdash; select Load files, or drop <code>*_SCH.ccz</code> above for Cross-Probe:`;
+      stageAnnouncement = `PCB-only ready: ${readyTitle}. Use the Load files button to load, or add a schematic CCZ file for Cross-Probe.`;
     } else if (summary.singleReady === 'original-sch' || summary.singleReady === 'original-sch-visual') {
-      headerHtml = `<strong style="color:var(--gem-ink);">Schematic-only ready</strong> &mdash; click here to load, or drop optional files above:`;
+      headerHtml = `<strong style="color:var(--gem-ink);">Schematic-only ready</strong> &mdash; select Load files, or drop optional files above:`;
+      stageAnnouncement = `Schematic-only ready: ${readyTitle}. Use the Load files button to load, or add optional files.`;
     } else if (summary.singleReady === 'original-pcb') {
-      headerHtml = `<strong style="color:var(--gem-ink);">PCB-only ready</strong> &mdash; click here to load, or drop <code>SCH .pdf</code> above for Cross-Probe:`;
+      headerHtml = `<strong style="color:var(--gem-ink);">PCB-only ready</strong> &mdash; select Load files, or drop <code>SCH .pdf</code> above for Cross-Probe:`;
+      stageAnnouncement = `PCB-only ready: ${readyTitle}. Use the Load files button to load, or add a schematic PDF for Cross-Probe.`;
     } else if (summary.singleReady === 'original-partial-cross') {
-      headerHtml = `<strong style="color:var(--gem-ink);">Cross-Probe ready</strong> &mdash; click here to load, or add optional files above:`;
+      headerHtml = `<strong style="color:var(--gem-ink);">Cross-Probe ready</strong> &mdash; select Load files, or add optional files above:`;
+      stageAnnouncement = `Cross-Probe ready: ${readyTitle}. Use the Load files button to load, or add optional files.`;
     } else if (summary.singleReady === 'model-3d') {
-      headerHtml = `<strong style="color:var(--gem-ink);">3D Model ready</strong> &mdash; click here to load, or drop <code>SCH</code> / <code>PCB</code> above for Cross-Probe:`;
+      headerHtml = `<strong style="color:var(--gem-ink);">3D Model ready</strong> &mdash; select Load files, or drop <code>SCH</code> / <code>PCB</code> above for Cross-Probe:`;
+      stageAnnouncement = `3D Model ready: ${readyTitle}. Use the Load files button to load, or add schematic or PCB files.`;
     } else {
       headerHtml = `<strong>${summary.count} of ${summary.total} ${summary.mode === 'visecad' ? 'VisECAD' : 'design'} files staged</strong>` +
         (remaining > 0 ? ` &mdash; add ${remaining} more to enable loading:` : ':');
+      stageAnnouncement = `${summary.count} of ${summary.total} ${summary.mode === 'visecad' ? 'VisECAD' : 'design'} files staged.` +
+        (remaining > 0 ? ` Add ${remaining} more to enable loading.` : '');
     }
 
     folderStatus.classList.toggle('is-actionable', canProcess);
-    if (canProcess) {
-      folderStatus.setAttribute('role', 'button');
-      folderStatus.setAttribute('tabindex', '0');
-      folderStatus.setAttribute('title', 'Click to process and load staged design files');
-    } else {
-      folderStatus.removeAttribute('role');
-      folderStatus.removeAttribute('tabindex');
-      folderStatus.removeAttribute('title');
-    }
+
+    const loadBtnHtml = canProcess
+      ? `<button type="button" class="gem-btn gem-btn-primary gem-btn-sm gem-load-staged-btn" id="gem-load-staged-btn">Load files</button>`
+      : '';
+    const headBlockHtml = canProcess
+      ? `<div class="gem-folder-status-head"><div class="gem-folder-status-msg">${headerHtml}</div>${loadBtnHtml}</div>`
+      : headerHtml;
 
     folderStatus.innerHTML =
-      headerHtml +
+      headBlockHtml +
       checklistHtml +
       extraAlertHtml;
+
+    if (!opts.skipAnnounce && stageAnnouncement) {
+      window.announceStatus?.(stageAnnouncement, { politeness: 'polite', dedupeKey: 'add-files-stage' });
+    }
   }
 
   if (folderStatus) {
@@ -21898,18 +23628,12 @@ GEMINI_SHELL_JS = r"""
         const slot = rmBtn.getAttribute('data-slot');
         if (slot && Object.prototype.hasOwnProperty.call(stagedFiles, slot)) {
           stagedFiles[slot] = null;
-          renderStagedStatus();
+          renderStagedStatus('', { announceEmpty: 'Staged file removed. No design files staged.' });
         }
         return;
       }
-      if (folderStatus.classList.contains('is-actionable')) {
-        triggerProcessIfReady();
-      }
-    });
-    folderStatus.addEventListener('keydown', (e) => {
-      if (!folderStatus.classList.contains('is-actionable')) return;
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
+      const loadBtn = e.target.closest('.gem-load-staged-btn');
+      if (loadBtn) {
         triggerProcessIfReady();
       }
     });
@@ -22040,7 +23764,9 @@ GEMINI_SHELL_JS = r"""
   async function processStagedFiles(summary) {
     if (isProcessingFolder) return;
     const proc = await loadOfflineProcessor().catch((err) => {
-      folderStatus.innerHTML = `<div class="gem-alert-err">Offline processor module could not be loaded: ${esc(err?.message || err)}</div>`;
+      const errMsg = `Offline processor module could not be loaded: ${err?.message || err}`;
+      folderStatus.innerHTML = `<div class="gem-alert-err">${esc(errMsg)}</div>`;
+      window.announceStatus?.(errMsg, { politeness: 'assertive', dedupeKey: 'add-files-error' });
       return null;
     });
     if (!proc) return;
@@ -22052,9 +23778,6 @@ GEMINI_SHELL_JS = r"""
     isProcessingFolder = true;
     if (folderStatus) {
       folderStatus.classList.remove('is-actionable');
-      folderStatus.removeAttribute('role');
-      folderStatus.removeAttribute('tabindex');
-      folderStatus.removeAttribute('title');
     }
     if (dropzone) {
       dropzone.classList.add('is-disabled');
@@ -22066,6 +23789,7 @@ GEMINI_SHELL_JS = r"""
         `Processing ${modeTitle}:` +
         checklistHtml +
         `<div class="gem-progress-wrap"><span class="gem-spinner"></span><span>${esc(msg)}</span></div>`;
+      window.announceStatus?.(`Processing ${modeTitle}: ${msg}`, { politeness: 'polite', dedupeKey: 'add-files-progress', minIntervalMs: 300 });
     };
     setProgress('Starting offline design processor...');
 
@@ -22099,12 +23823,18 @@ GEMINI_SHELL_JS = r"""
         `<strong style="color:var(--gem-ink);">Processed &amp; loaded <code>${esc(dataset.design_id)}</code> (${scopeLbl})</strong> ` +
         `(${compCnt} components, ${netCnt} nets, ${pgCnt} schematic sheet(s)${modelNote})${derivedNote}.` +
         renderChecklistHtml(filesToProcess, false);
+      window.announceStatus?.(
+        `Processed and loaded ${dataset.design_id} (${scopeLbl}): ${compCnt} components, ${netCnt} nets, ${pgCnt} schematic sheets.`,
+        { politeness: 'polite', dedupeKey: 'add-files-success' }
+      );
       setTimeout(() => closeAddFiles(), 350);
     } catch (err) {
+      const errMsg = `Processing error: ${err?.message || err}`;
       folderStatus.innerHTML =
         `Failed while processing files:` +
         renderChecklistHtml(stagedFiles, true) +
         `<div class="gem-alert-err"><strong>Processing error:</strong> ${esc(err?.message || err)}</div>`;
+      window.announceStatus?.(errMsg, { politeness: 'assertive', dedupeKey: 'add-files-error' });
     } finally {
       isProcessingFolder = false;
       if (dropzone) {
@@ -22120,7 +23850,9 @@ GEMINI_SHELL_JS = r"""
     if (!allFiles.length) return;
 
     const proc = await loadOfflineProcessor().catch((err) => {
-      folderStatus.innerHTML = `<div class="gem-alert-err">Offline processor module could not be loaded: ${esc(err?.message || err)}</div>`;
+      const errMsg = `Offline processor module could not be loaded: ${err?.message || err}`;
+      folderStatus.innerHTML = `<div class="gem-alert-err">${esc(errMsg)}</div>`;
+      window.announceStatus?.(errMsg, { politeness: 'assertive', dedupeKey: 'add-files-error' });
       return null;
     });
     if (!proc) return;
@@ -22196,13 +23928,20 @@ GEMINI_SHELL_JS = r"""
     }
 
     const cceWarnHtml = buildCceWarningHtml(found.cceFiles);
+    const cceWarnText = buildCceWarningText(found.cceFiles);
 
     if (addedCount === 0) {
       if (cceWarnHtml) {
-        renderStagedStatus(cceWarnHtml);
+        renderStagedStatus(cceWarnHtml, { skipAnnounce: true });
+        window.announceStatus?.(cceWarnText, { politeness: 'assertive', dedupeKey: 'add-files-cce-warn' });
       } else {
         renderStagedStatus(
-          `<div class="gem-alert-err">No recognized design file (VisECAD <code>.ccz</code>, SCH PDF, Fabrication output file, BOM <code>.xlsx</code>, or Netlist) found in the selected/dropped file(s).</div>`
+          `<div class="gem-alert-err">No recognized design file (VisECAD <code>.ccz</code>, SCH PDF, Fabrication output file, BOM <code>.xlsx</code>, or Netlist) found in the selected/dropped file(s).</div>`,
+          { skipAnnounce: true }
+        );
+        window.announceStatus?.(
+          'No recognized design file (VisECAD .ccz, SCH PDF, Fabrication output file, BOM .xlsx, or Netlist) found in the selected or dropped files.',
+          { politeness: 'assertive', dedupeKey: 'add-files-error' }
         );
       }
       return;
@@ -22211,9 +23950,15 @@ GEMINI_SHELL_JS = r"""
     const summary = getStagedSummary(stagedFiles);
     if (!summary.fullReady) {
       renderStagedStatus(cceWarnHtml);
+      if (cceWarnText) {
+        window.announceStatus?.(cceWarnText, { politeness: 'assertive', dedupeKey: 'add-files-cce-warn' });
+      }
       return;
     }
 
+    if (cceWarnText) {
+      window.announceStatus?.(cceWarnText, { politeness: 'assertive', dedupeKey: 'add-files-cce-warn' });
+    }
     await processStagedFiles(summary);
   }
 
@@ -22274,6 +24019,8 @@ GEMINI_SHELL_JS = r"""
     try {
       localStorage.removeItem(LEGACY_FOLDER_KEY);
       localStorage.removeItem(THEME_KEY);
+      localStorage.removeItem(SHORTCUT_MODE_KEY);
+      localStorage.removeItem(AUTO_UPDATE_KEY);
       AR_SETTINGS_LS_KEYS.forEach((k) => localStorage.removeItem(k));
     } catch (_) {}
     clearStorageByPrefixes(localStorage, ENGINEERING_LS_PREFIXES.concat(AR_SETTINGS_LS_PREFIXES));
@@ -22307,6 +24054,9 @@ GEMINI_SHELL_JS = r"""
         }
       } catch (_) {}
       applyTheme('auto', { skipPersist: true });
+      applyShortcutMode('standard', { skipPersist: true });
+      applyAutoUpdateChecks(true, { skipPersist: true });
+      if (updateCheckStatus) updateCheckStatus.textContent = '';
       try { window.__CP_API__?.clearArSettingsState?.(); } catch (_) {}
       stagedFiles = { sch: null, odb: null, bom: null, netlist: null, schCcz: null, pcbCcz: null, model3d: null, model3dLib: null };
       setDropzoneReady(false);
@@ -22317,12 +24067,9 @@ GEMINI_SHELL_JS = r"""
       renderSearchResults();
       if (folderStatus) {
         folderStatus.classList.remove('is-actionable');
-        folderStatus.removeAttribute('role');
-        folderStatus.removeAttribute('tabindex');
-        folderStatus.removeAttribute('title');
       }
       const clearedSummaryHtml =
-        'Cleared staged files, session design data, AR reference rasters, active Live AR camera streams, <code>localStorage</code>, <code>sessionStorage</code>, OPFS (<code>derived/</code>), Cache Storage, and registered Service Workers. On Windows and Linux desktop builds, reset the local Chromium profile outside the web sandbox via <strong>xprobe (Reset Profile)</strong> (<code>%LOCALAPPDATA%\\xprobe\\profile</code>) or <code>~/.local/share/xprobe/launch.sh --reset-profile</code> (<code>~/.local/share/xprobe/profile</code>).';
+        'Cleared staged files, session design data, AR reference rasters, active Live AR camera streams, <code>localStorage</code>, <code>sessionStorage</code>, OPFS (<code>derived/</code>), Cache Storage, and registered Service Workers. On desktop builds, reset persistent storage outside the web sandbox via Windows <strong>xprobe (Reset Profile)</strong> (<code>%LOCALAPPDATA%\\xprobe\\profile</code>), Linux <code>~/.local/share/xprobe/launch.sh --reset-profile</code> (<code>~/.local/share/xprobe/profile</code>), or macOS <code>~/Applications/xprobe.app/Contents/Resources/reset-profile.sh</code> (<code>~/Library/WebKit/top.jackdojade.xprobe</code>, <code>~/Library/Caches/top.jackdojade.xprobe</code>, and <code>~/Library/HTTPStorages/top.jackdojade.xprobe</code>).';
       if (folderStatus) folderStatus.innerHTML = clearedSummaryHtml;
       if (clearDataStatus) clearDataStatus.innerHTML = clearedSummaryHtml;
       clearDataBtn.textContent = 'Local Data Cleared';

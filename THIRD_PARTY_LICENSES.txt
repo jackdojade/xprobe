@@ -16,7 +16,7 @@ Files:
   - fonts/space-grotesk-500.woff2 (source/vendor/fonts/space-grotesk-500.woff2)
   - fonts/space-grotesk-700.woff2 (source/vendor/fonts/space-grotesk-700.woff2)
 
-Copyright 2018 The Space Grotesk Project Authors (https://github.com/floriankarsten/space-grotesk)
+Copyright 2020 The Space Grotesk Project Authors (https://github.com/floriankarsten/space-grotesk)
 Copyright Florian Karsten (Florian Karsten Typefaces)
 With Reserved Font Name "Space Grotesk".
 
@@ -200,7 +200,7 @@ SOFTWARE.
 
 
 ================================================================================
-5. Roboto and Roboto Mono Fonts — Apache License, Version 2.0
+5. Roboto and Roboto Mono Fonts — SIL Open Font License, Version 1.1 (OFL-1.1)
 ================================================================================
 
 Files:
@@ -210,10 +210,16 @@ Files:
   - fonts/roboto-mono-600.woff2 (source/vendor/fonts/roboto-mono-600.woff2)
   - fonts/roboto-mono-700.woff2 (source/vendor/fonts/roboto-mono-700.woff2)
 
-Copyright Google LLC.
-Licensed under the Apache License, Version 2.0.
-The full text of the Apache License, Version 2.0 is provided in the
-accompanying LICENSE file.
+Roboto (v3.015):
+  Copyright 2011 The Roboto Project Authors (https://github.com/googlefonts/roboto-classic)
+
+Roboto Mono (v3.001):
+  Copyright 2015 The Roboto Mono Project Authors (https://github.com/googlefonts/robotomono)
+
+This Font Software is licensed under the SIL Open Font License, Version 1.1.
+The full text of the SIL Open Font License, Version 1.1 is provided in Section 1
+above, and is also available with a FAQ at:
+https://openfontlicense.org
 
 
 ================================================================================
