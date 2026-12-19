@@ -1947,11 +1947,11 @@ CROSSPROBE_PANEL_HTML = r"""
                 <span class="cp-page-badge" id="cp-sch-page-lbl">Page —</span>
               </div>
               <div class="cp-controls">
-                <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-sch-prev-page" title="Previous Schematic Page (←)" aria-label="Previous Schematic Page" disabled>
+                <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-sch-prev-page" title="Previous Schematic Page (Shift+←)" aria-label="Previous Schematic Page" disabled>
                   <!-- Google Material Icons: arrow_back -->
                   <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z" /></svg>
                 </button>
-                <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-sch-next-page" title="Next Schematic Page (→)" aria-label="Next Schematic Page" disabled>
+                <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-sch-next-page" title="Next Schematic Page (Shift+→)" aria-label="Next Schematic Page" disabled>
                   <!-- Google Material Icons: arrow_forward -->
                   <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 4l-1.41 1.41L16.17 11H4v2h12.17l-5.58 5.59L12 20l8-8z" /></svg>
                 </button>
@@ -2042,11 +2042,11 @@ CROSSPROBE_PANEL_HTML = r"""
                   <!-- Google Material Icons: straighten -->
                   <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M21 6H3c-1.1 0-2 .9-2 2v8c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm0 10H3V8h2v4h2V8h2v4h2V8h2v4h2V8h2v4h2V8h2v8z"/></svg>
                 </button>
-                <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-pcb-prev-layer" title="Previous PCB Layer (↑)" aria-label="Previous PCB Layer" disabled>
+                <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-pcb-prev-layer" title="Previous PCB Layer (Shift+↑)" aria-label="Previous PCB Layer" disabled>
                   <!-- Google Material Icons: arrow_upward -->
                   <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4 12l1.41 1.41L11 7.83V20h2V7.83l5.58 5.59L20 12l-8-8-8 8z" /></svg>
                 </button>
-                <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-pcb-next-layer" title="Next PCB Layer (↓)" aria-label="Next PCB Layer" disabled>
+                <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-pcb-next-layer" title="Next PCB Layer (Shift+↓)" aria-label="Next PCB Layer" disabled>
                   <!-- Google Material Icons: arrow_downward -->
                   <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20 12l-1.41-1.41L13 16.17V4h-2v12.17l-5.58-5.59L4 12l8 8 8-8z" /></svg>
                 </button>
@@ -2647,7 +2647,7 @@ function initAccessibleTablist(tablistEl, options) {
   tablistEl.addEventListener('keydown', (e) => {
     const tab = e.target && e.target.closest ? e.target.closest('[role="tab"]') : null;
     if (!tab || !tablistEl.contains(tab)) return;
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
     const tabs = getTabs().filter((t) => !t.disabled && !t.hidden);
     const currentIdx = tabs.indexOf(tab);
     if (currentIdx < 0) return;
@@ -8676,7 +8676,8 @@ window.initAccessibleTablist = initAccessibleTablist;
       }
     }
 
-    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    if (e.shiftKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      if (!isSchMounted) return;
       const dsLb = document.getElementById('ds-lightbox');
       const navPanel = document.getElementById('nav-menu-panel');
       if (dsLb && dsLb.classList.contains('open')) return;
@@ -8687,11 +8688,13 @@ window.initAccessibleTablist = initAccessibleTablist;
       stepSchematicPage(e.key === 'ArrowRight' ? 1 : -1);
       return;
     }
-    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+    if (e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+      if (!isPcbMounted) return;
       const ordered = getOrderedLayers();
       if (!ordered.length) return;
       e.preventDefault();
       stepPcbLayer(e.key === 'ArrowDown' ? 1 : -1);
+      return;
     }
   });
 
@@ -19540,7 +19543,7 @@ __CROSSPROBE_PANEL_HTML__
                   <span class="howto-mode-title">Schematic</span>
                   <span class="howto-mode-tag">SCH</span>
                 </div>
-                <p>Shows schematic sheets from VisECAD (<code>*_SCH.ccz</code>) or PDF files. Includes the Properties panel, hierarchical sheet tree, and Selection filter (Symbols and Wires). Press <code>&larr;</code>/<code>&rarr;</code> or <code>PageUp</code>/<code>PageDown</code> to change sheets.</p>
+                <p>Shows schematic sheets from VisECAD (<code>*_SCH.ccz</code>) or PDF files. Includes the Properties panel, hierarchical sheet tree, and Selection filter (Symbols and Wires). Press <code>Shift+&larr;</code>/<code>&rarr;</code> or <code>PageUp</code>/<code>PageDown</code> to change sheets.</p>
               </div>
             </div>
             <div class="howto-mode-card">
@@ -19552,7 +19555,7 @@ __CROSSPROBE_PANEL_HTML__
                   <span class="howto-mode-title">PCB layout</span>
                   <span class="howto-mode-tag">PCB</span>
                 </div>
-                <p>Shows 2D copper, silkscreen, soldermask, and drill layers from VisECAD (<code>*_PCB.ccz</code>), ODB++, IPC-2581, GenCAD, or Gerber/Excellon files. Includes the Appearance panel (Layers, Objects, Nets, Props), layer presets, board flip (<code>V</code>), saved viewports, and Selection filter. Press <code>&uarr;</code>/<code>&darr;</code> or <code>PageUp</code>/<code>PageDown</code> to step through layers, and press <code>H</code> to cycle inactive layer visibility (Normal, Dim, Hide).</p>
+                <p>Shows 2D copper, silkscreen, soldermask, and drill layers from VisECAD (<code>*_PCB.ccz</code>), ODB++, IPC-2581, GenCAD, or Gerber/Excellon files. Includes the Appearance panel (Layers, Objects, Nets, Props), layer presets, board flip (<code>V</code>), saved viewports, and Selection filter. Press <code>Shift+&uarr;</code>/<code>&darr;</code> or <code>PageUp</code>/<code>PageDown</code> to step through layers, and press <code>H</code> to cycle inactive layer visibility (Normal, Dim, Hide).</p>
               </div>
             </div>
             <div class="howto-mode-card">
@@ -19728,14 +19731,24 @@ __CROSSPROBE_PANEL_HTML__
                 <td>Zoom in or zoom out the active pane.</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">&larr;</span> / <span class="howto-kbd">&rarr;</span> or <span class="howto-kbd">PgUp</span> / <span class="howto-kbd">PgDn</span></td>
-                <td>Schematic / How to use</td>
-                <td>Previous or next schematic sheet (or How to use tab).</td>
+                <td><span class="howto-kbd">Shift</span> + <span class="howto-kbd">&larr;</span> / <span class="howto-kbd">&rarr;</span> or <span class="howto-kbd">PgUp</span> / <span class="howto-kbd">PgDn</span></td>
+                <td>Schematic</td>
+                <td>Previous or next schematic sheet.</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">&uarr;</span> / <span class="howto-kbd">&darr;</span> or <span class="howto-kbd">PgUp</span> / <span class="howto-kbd">PgDn</span></td>
-                <td>PCB / Search</td>
-                <td>Previous or next PCB layer (or Search result).</td>
+                <td><span class="howto-kbd">Shift</span> + <span class="howto-kbd">&uarr;</span> / <span class="howto-kbd">&darr;</span> or <span class="howto-kbd">PgUp</span> / <span class="howto-kbd">PgDn</span></td>
+                <td>PCB</td>
+                <td>Previous or next PCB layer.</td>
+              </tr>
+              <tr>
+                <td><span class="howto-kbd">&larr;</span> / <span class="howto-kbd">&rarr;</span> / <span class="howto-kbd">Home</span> / <span class="howto-kbd">End</span></td>
+                <td>Tabs / How to use</td>
+                <td>Switch focused Appearance tabs or How to use tabs.</td>
+              </tr>
+              <tr>
+                <td><span class="howto-kbd">&uarr;</span> / <span class="howto-kbd">&darr;</span></td>
+                <td>Search</td>
+                <td>Previous or next Search result.</td>
               </tr>
               <tr>
                 <td><span class="howto-kbd">H</span></td>
@@ -21020,16 +21033,18 @@ GEMINI_SHELL_JS = r"""
   }
   window.addEventListener('keydown', e => {
     if (howtoModal && howtoModal.classList.contains('open')) {
-      if (e.target && e.target.closest && e.target.closest('.howto-tabs')) return;
-      if (e.key === 'ArrowRight') {
-        e.preventDefault();
-        goToHowtoStep(howtoStep + 1);
-        return;
-      }
-      if (e.key === 'ArrowLeft') {
-        e.preventDefault();
-        goToHowtoStep(howtoStep - 1);
-        return;
+      const inHowtoTabs = e.target && e.target.closest && e.target.closest('.howto-tabs');
+      if (!inHowtoTabs && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          goToHowtoStep(howtoStep + 1);
+          return;
+        }
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          goToHowtoStep(howtoStep - 1);
+          return;
+        }
       }
     }
     if (e.key === 'Escape' && searchModal && searchModal.classList.contains('open')) {
