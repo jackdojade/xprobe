@@ -78,6 +78,7 @@ body.cp-fullwidth #panel-cross-probe {
   color: #E6EDF3;
 }
 .cp-view {
+  position: relative;
   display: flex;
   flex-direction: column;
   width: 100%;
@@ -85,6 +86,18 @@ body.cp-fullwidth #panel-cross-probe {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+}
+.cp-view:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+.cp-view:focus-visible::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--primary);
+  pointer-events: none;
+  z-index: 50;
 }
 .cp-view-sch {
   background: var(--surface);
@@ -2106,7 +2119,7 @@ CROSSPROBE_PANEL_HTML = r"""
         <!-- MAIN SLOT (LEFT in vertical split, TOP in horizontal split) -->
         <div class="cp-pane cp-pane-left" id="cp-pane-left">
           <!-- SCHEMATIC VIEW -->
-          <div class="cp-view cp-view-sch" id="cp-view-sch" data-cp-view="sch">
+          <div class="cp-view cp-view-sch" id="cp-view-sch" data-cp-view="sch" tabindex="0" role="region" aria-label="Schematic viewport">
             <div class="cp-pane-head">
               <div class="cp-controls">
                 <div class="cp-pane-mode-wrap" data-view-owner="sch">
@@ -2126,11 +2139,11 @@ CROSSPROBE_PANEL_HTML = r"""
                 <span class="cp-page-badge" id="cp-sch-page-lbl">Page —</span>
               </div>
               <div class="cp-controls">
-                <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-sch-prev-page" title="Previous Schematic Page (Shift+←)" aria-label="Previous Schematic Page" disabled>
+                <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-sch-prev-page" title="Previous Schematic Page (⇧←)" aria-label="Previous Schematic Page" disabled>
                   <!-- Google Material Icons: arrow_back -->
                   <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z" /></svg>
                 </button>
-                <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-sch-next-page" title="Next Schematic Page (Shift+→)" aria-label="Next Schematic Page" disabled>
+                <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-sch-next-page" title="Next Schematic Page (⇧→)" aria-label="Next Schematic Page" disabled>
                   <!-- Google Material Icons: arrow_forward -->
                   <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 4l-1.41 1.41L16.17 11H4v2h12.17l-5.58 5.59L12 20l8-8z" /></svg>
                 </button>
@@ -2194,7 +2207,7 @@ CROSSPROBE_PANEL_HTML = r"""
         <!-- SECONDARY SLOT (RIGHT in vertical split, BOTTOM in horizontal split) -->
         <div class="cp-pane cp-pane-right" id="cp-pane-right">
           <!-- PCB LAYOUT VIEW -->
-          <div class="cp-view cp-view-pcb" id="cp-view-pcb" data-cp-view="pcb">
+          <div class="cp-view cp-view-pcb" id="cp-view-pcb" data-cp-view="pcb" tabindex="0" role="region" aria-label="PCB layout viewport">
             <div class="cp-pane-head">
               <div class="cp-controls">
                 <div class="cp-pane-mode-wrap" data-view-owner="pcb">
@@ -2217,15 +2230,15 @@ CROSSPROBE_PANEL_HTML = r"""
                 </span>
               </div>
               <div class="cp-controls">
-                <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-pcb-ruler" title="Measure distance (Ctrl+Shift+M)" aria-label="Measure distance" aria-pressed="false">
+                <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-pcb-ruler" title="Measure distance (Ctrl+⇧+M)" aria-label="Measure distance" aria-pressed="false">
                   <!-- Google Material Icons: straighten -->
                   <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M21 6H3c-1.1 0-2 .9-2 2v8c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm0 10H3V8h2v4h2V8h2v4h2V8h2v4h2V8h2v4h2V8h2v8z"/></svg>
                 </button>
-                <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-pcb-prev-layer" title="Previous PCB Layer (Shift+↑)" aria-label="Previous PCB Layer" disabled>
+                <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-pcb-prev-layer" title="Previous PCB Layer (⇧↑)" aria-label="Previous PCB Layer" disabled>
                   <!-- Google Material Icons: arrow_upward -->
                   <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4 12l1.41 1.41L11 7.83V20h2V7.83l5.58 5.59L20 12l-8-8-8 8z" /></svg>
                 </button>
-                <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-pcb-next-layer" title="Next PCB Layer (Shift+↓)" aria-label="Next PCB Layer" disabled>
+                <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-pcb-next-layer" title="Next PCB Layer (⇧↓)" aria-label="Next PCB Layer" disabled>
                   <!-- Google Material Icons: arrow_downward -->
                   <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20 12l-1.41-1.41L13 16.17V4h-2v12.17l-5.58-5.59L4 12l8 8 8-8z" /></svg>
                 </button>
@@ -2273,14 +2286,14 @@ CROSSPROBE_PANEL_HTML = r"""
 
                   <details class="cp-kc-sec" open>
                     <summary>Layer Display Options</summary>
-                    <div class="cp-kc-opt-lbl">Inactive layers (H):</div>
+                    <div class="cp-kc-opt-lbl" id="cp-dim-lbl" data-hk-text="Inactive layers{hk:H}:">Inactive layers (H):</div>
                     <div class="cp-kc-radios" id="cp-dim-radios">
                       <label><input type="radio" name="cp-dim" value="normal" checked /> Normal</label>
                       <label><input type="radio" name="cp-dim" value="dim" /> Dim</label>
                       <label><input type="radio" name="cp-dim" value="hide" /> Hide</label>
                     </div>
                     <label class="cp-kc-chk" style="margin-bottom:6px;">
-                      <input type="checkbox" id="cp-flip-board" /> Flip board view (V)
+                      <input type="checkbox" id="cp-flip-board" /> <span id="cp-flip-board-lbl" data-hk-text="Flip board view{hk:V}">Flip board view (V)</span>
                     </label>
                     <div class="cp-kc-opt-lbl">Presets:</div>
                     <select id="cp-pcb-presets" class="cp-kc-sel-dark" aria-label="Layer presets">
@@ -2366,7 +2379,7 @@ CROSSPROBE_PANEL_HTML = r"""
       <!-- HIDDEN POOL FOR UNMOUNTED VIEWS (3D MODEL & LIVE AR VIEW) -->
       <div class="cp-view-pool" id="cp-view-pool" aria-hidden="true">
         <!-- 3D MODEL VIEW (Dummy Blank Working Area) -->
-        <div class="cp-view cp-view-3d" id="cp-view-3d" data-cp-view="3d">
+        <div class="cp-view cp-view-3d" id="cp-view-3d" data-cp-view="3d" tabindex="0" role="region" aria-label="3D model viewport">
           <div class="cp-pane-head">
             <div class="cp-controls">
               <div class="cp-pane-mode-wrap" data-view-owner="3d">
@@ -2384,42 +2397,42 @@ CROSSPROBE_PANEL_HTML = r"""
                 <div class="cp-pane-mode-popup" role="menu" aria-label="Pane mode"></div>
               </div>
               <div class="cp-controls" id="cp-3d-view-seg" role="group" aria-label="3D camera &amp; spatial controls">
-                <button type="button" class="cp-mini-btn cp-icon-btn active" data-3d-view="top" title="Top model view (T)" aria-label="Top model view (T)">
+                <button type="button" class="cp-mini-btn cp-icon-btn active" data-3d-view="top" title="Top model view (T)" aria-label="Top model view (T)" data-hk-title="Top model view{hk:T}" data-hk-aria="Top model view{hk:T}">
                   <!-- Google Material Icons: vertical_align_top -->
                   <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 11h3v10h2V11h3l-4-4-4 4zM4 3v2h16V3H4z" /></svg>
                 </button>
-                <button type="button" class="cp-mini-btn cp-icon-btn" data-3d-view="bottom" title="Bottom model view (B)" aria-label="Bottom model view (B)">
+                <button type="button" class="cp-mini-btn cp-icon-btn" data-3d-view="bottom" title="Bottom model view (B)" aria-label="Bottom model view (B)" data-hk-title="Bottom model view{hk:B}" data-hk-aria="Bottom model view{hk:B}">
                   <!-- Google Material Icons: vertical_align_bottom -->
                   <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16 13h-3V3h-2v10H8l4 4 4-4zM4 19v2h16v-2H4z" /></svg>
                 </button>
-                <button type="button" class="cp-mini-btn cp-icon-btn active" id="cp-3d-mode-orbit" data-3d-tool="orbit" aria-pressed="true" title="Orbit mode (O) · Left-drag / 1-finger drag" aria-label="Orbit mode (O)">
+                <button type="button" class="cp-mini-btn cp-icon-btn active" id="cp-3d-mode-orbit" data-3d-tool="orbit" aria-pressed="true" title="Orbit mode (O) · Left-drag / 1-finger drag" aria-label="Orbit mode (O)" data-hk-title="Orbit mode{hk:O} · Left-drag / 1-finger drag" data-hk-aria="Orbit mode{hk:O}">
                   <!-- Google Material Icons: 3d_rotation -->
                   <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7.52 21.48C4.25 19.94 1.91 16.76 1.55 13H.05C.56 19.16 5.71 24 12 24l.66-.03-3.81-3.81-1.33 1.32zm.89-6.52c-.19 0-.37-.03-.52-.08-.16-.06-.29-.13-.4-.24-.11-.1-.2-.22-.26-.37-.06-.14-.09-.3-.09-.47h-1.3c0 .36.07.68.21.95.14.27.33.5.56.69.24.18.51.32.82.41.3.1.62.15.96.15.37 0 .72-.05 1.03-.15.32-.1.6-.25.83-.44s.42-.43.55-.72c.13-.29.2-.61.2-.97 0-.19-.02-.38-.07-.56-.05-.18-.12-.35-.23-.51-.1-.16-.24-.3-.4-.43-.17-.13-.37-.23-.61-.31.2-.09.37-.2.52-.33.15-.13.27-.27.37-.42.1-.15.17-.3.22-.46.05-.16.07-.32.07-.48 0-.36-.06-.68-.18-.96-.12-.28-.29-.51-.51-.69-.2-.19-.47-.33-.77-.43C9.1 8.05 8.76 8 8.39 8c-.36 0-.69.05-1 .16-.3.11-.57.26-.79.45-.21.19-.38.41-.51.67-.12.26-.18.54-.18.85h1.3c0-.17.03-.32.09-.45s.14-.25.25-.34c.11-.09.23-.17.38-.22.15-.05.3-.08.48-.08.4 0 .7.1.89.31.19.2.29.49.29.86 0 .18-.03.34-.08.49-.05.15-.14.27-.25.37-.11.1-.25.18-.41.24-.16.06-.36.09-.58.09H7.5v1.03h.77c.22 0 .42.02.6.07s.33.13.45.23c.12.11.22.24.29.4.07.16.1.35.1.57 0 .41-.12.72-.35.93-.23.23-.55.33-.95.33zm8.55-5.92c-.32-.33-.7-.59-1.14-.77-.43-.18-.92-.27-1.46-.27H12v8h2.3c.55 0 1.06-.09 1.51-.27.45-.18.84-.43 1.16-.76.32-.33.57-.73.74-1.19.17-.47.26-.99.26-1.57v-.4c0-.58-.09-1.1-.26-1.57-.18-.47-.43-.87-.75-1.2zm-.39 3.16c0 .42-.05.79-.14 1.13-.1.33-.24.62-.43.85-.19.23-.43.41-.71.53-.29.12-.62.18-.99.18h-.91V9.12h.97c.72 0 1.27.23 1.64.69.38.46.57 1.12.57 1.99v.4zM12 0l-.66.03 3.81 3.81 1.33-1.33c3.27 1.55 5.61 4.72 5.96 8.48h1.5C23.44 4.84 18.29 0 12 0z" /></svg>
                 </button>
-                <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-3d-mode-pan" data-3d-tool="pan" aria-pressed="false" title="Pan mode (H) · Right-drag / 2-finger drag" aria-label="Pan mode (H)">
+                <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-3d-mode-pan" data-3d-tool="pan" aria-pressed="false" title="Pan mode (H) · Right-drag / 2-finger drag" aria-label="Pan mode (H)" data-hk-title="Pan mode{hk:H} · Right-drag / 2-finger drag" data-hk-aria="Pan mode{hk:H}">
                   <!-- Google Material Icons: open_with -->
                   <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M10 9h4V6h3l-5-5-5 5h3v3zm-1 1H6V7l-5 5 5 5v-3h3v-4zm14 2l-5-5v3h-3v4h3v3l5-5zm-9 3h-4v3H7l5 5 5-5h-3v-3z" /></svg>
                 </button>
               </div>
             </div>
             <div class="cp-controls">
-              <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-3d-ruler" title="Measure distance (Ctrl+Shift+M)" aria-label="Measure distance" aria-pressed="false">
+              <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-3d-ruler" title="Measure distance (Ctrl+⇧+M)" aria-label="Measure distance" aria-pressed="false">
                 <!-- Google Material Icons: straighten -->
                 <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M21 6H3c-1.1 0-2 .9-2 2v8c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm0 10H3V8h2v4h2V8h2v4h2V8h2v4h2V8h2v4h2V8h2v8z"/></svg>
               </button>
-              <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-3d-xray" title="Set X-Ray mode ON or OFF (X)" aria-label="Set X-Ray mode ON or OFF (X)" aria-pressed="false">
+              <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-3d-xray" title="Set X-Ray mode ON or OFF (X)" aria-label="Set X-Ray mode ON or OFF (X)" data-hk-title="Set X-Ray mode ON or OFF{hk:X}" data-hk-aria="Set X-Ray mode ON or OFF{hk:X}" aria-pressed="false">
                 <!-- Google Material Icons: visibility -->
                 <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z" /></svg>
               </button>
-              <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-3d-zoom-in" title="Zoom In (+)" aria-label="Zoom In">
+              <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-3d-zoom-in" title="Zoom In (+)" aria-label="Zoom In" data-hk-title="Zoom In{hk:+}">
                 <!-- Google Material Icons: zoom_in -->
                 <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14zm2.5-4h-2v2H9v-2H7V9h2V7h1v2h2v1z" /></svg>
               </button>
-              <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-3d-zoom-out" title="Zoom Out (-)" aria-label="Zoom Out">
+              <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-3d-zoom-out" title="Zoom Out (-)" aria-label="Zoom Out" data-hk-title="Zoom Out{hk:-}">
                 <!-- Google Material Icons: zoom_out -->
                 <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14zM7 9h5v1H7V9z" /></svg>
               </button>
-              <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-3d-fit" title="Fit Model (F / Home)" aria-label="Fit Model">
+              <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-3d-fit" title="Fit Model (F / Home)" aria-label="Fit Model" data-hk-title="Fit Model{hk:F / =Home}">
                 <!-- Google Material Icons: fit_screen -->
                 <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M17 4h3c1.1 0 2 .9 2 2v2h-2V6h-3V4zM4 8V6h3V4H4c-1.1 0-2 .9-2 2v2h2zm16 8v2h-3v2h3c1.1 0 2-.9 2-2v-2h-2zM7 18H4v-2H2v2c0 1.1.9 2 2 2h3v-2zM18 8H6v8h12V8z" /></svg>
               </button>
@@ -2432,10 +2445,10 @@ CROSSPROBE_PANEL_HTML = r"""
               <canvas id="cp-3d-canvas"></canvas>
               <canvas id="cp-3d-ruler-canvas"></canvas>
               <div class="cp-3d-viewcube-wrap" id="cp-3d-viewcube" aria-label="3D ViewCube navigation">
-                <button type="button" class="cp-vc-home" id="cp-3d-vc-home" title="Set default Top view (Space)" aria-label="Set default Top view">
+                <button type="button" class="cp-vc-home" id="cp-3d-vc-home" title="Set default Top view (Space)" aria-label="Set default Top view" data-hk-title="Set default Top view{hk:Space}">
                   <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/></svg>
                 </button>
-                <button type="button" class="cp-vc-iso active" id="cp-3d-vc-iso" title="Isometric view is active (I / P). Click to change to Perspective view." aria-label="Change projection (I / P)" aria-pressed="true">
+                <button type="button" class="cp-vc-iso active" id="cp-3d-vc-iso" title="Isometric view is active (I / P). Click to change to Perspective view." aria-label="Change projection (I / P)" data-hk-aria="Change projection{hk:I / P}" aria-pressed="true">
                   <!-- Google Material Symbols: deployed_code -->
                   <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M11 21.73 4.5 18a2 2 0 0 1-1-1.73V7.73a2 2 0 0 1 1-1.73L11 2.27a2 2 0 0 1 2 0L19.5 6a2 2 0 0 1 1 1.73v8.54a2 2 0 0 1-1 1.73L13 21.73a2 2 0 0 1-2 0zm0-2.31v-6.84L5.5 9.4v6.85L11 19.42zm2 0 5.5-3.17V9.4L13 12.58v6.84zm-1-8.57 5.45-3.15L12 4.55 6.55 7.7 12 10.85z" /></svg>
                 </button>
@@ -2476,7 +2489,7 @@ CROSSPROBE_PANEL_HTML = r"""
                 <details class="cp-kc-sec" id="cp-3d-layers-opts" open>
                   <summary>Layer Display Options</summary>
                   <label class="cp-kc-chk" style="margin:4px 0 4px;">
-                    <input type="checkbox" id="cp-3d-xray-chk" /> X-Ray view (X)
+                    <input type="checkbox" id="cp-3d-xray-chk" /> <span id="cp-3d-xray-lbl" data-hk-text="X-Ray view{hk:X}">X-Ray view (X)</span>
                   </label>
                   <label class="cp-kc-chk" id="cp-3d-show-model-wrap" style="margin:2px 0 6px;" hidden>
                     <input type="checkbox" id="cp-3d-show-model" checked /> Show 3D model
@@ -2520,7 +2533,7 @@ CROSSPROBE_PANEL_HTML = r"""
         </div>
 
         <!-- LIVE AR VIEW (Dummy Blank Working Area) -->
-        <div class="cp-view cp-view-ar" id="cp-view-ar" data-cp-view="ar">
+        <div class="cp-view cp-view-ar" id="cp-view-ar" data-cp-view="ar" tabindex="0" role="region" aria-label="Live AR viewport">
           <div class="cp-pane-head">
             <div class="cp-controls">
               <div class="cp-pane-mode-wrap" data-view-owner="ar">
@@ -2537,11 +2550,11 @@ CROSSPROBE_PANEL_HTML = r"""
                 </button>
                 <div class="cp-pane-mode-popup" role="menu" aria-label="Pane mode"></div>
               </div>
-              <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-ar-freeze" title="Start Live AR (F)" aria-label="Start or stop Live AR (F)" aria-pressed="false">
+              <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-ar-freeze" title="Start Live AR (F)" aria-label="Start or stop Live AR (F)" data-hk-aria="Start or stop Live AR{hk:F}" aria-pressed="false">
                 <!-- Google Material Icons: play_arrow (idle/stopped state -> click to start) -->
                 <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
               </button>
-              <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-ar-torch" title="Camera light is OFF (T)" aria-label="Set camera light ON or OFF (T)" aria-pressed="false">
+              <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-ar-torch" title="Camera light is OFF (T)" aria-label="Set camera light ON or OFF (T)" data-hk-aria="Set camera light ON or OFF{hk:T}" aria-pressed="false">
                 <!-- Google Material Icons: flashlight_off (disabled state) -->
                 <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18 5V2H6v1.17L7.83 5H18zm-2 6 2-3V7H9.83L16 13.17V11zM2.81 2.81 1.39 4.22 8 10.83V22h8v-3.17l3.78 3.78 1.41-1.41L2.81 2.81z"/></svg>
               </button>
@@ -2552,7 +2565,7 @@ CROSSPROBE_PANEL_HTML = r"""
               <span class="ar-fps-badge" id="cp-ar-status">Idle</span>
             </div>
             <div class="cp-controls">
-              <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-ar-ruler" title="Measure distance (Ctrl+Shift+M)" aria-label="Measure distance" aria-pressed="false">
+              <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-ar-ruler" title="Measure distance (Ctrl+⇧+M)" aria-label="Measure distance" aria-pressed="false">
                 <!-- Google Material Icons: straighten -->
                 <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M21 6H3c-1.1 0-2 .9-2 2v8c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm0 10H3V8h2v4h2V8h2v4h2V8h2v4h2V8h2v4h2V8h2v8z"/></svg>
               </button>
@@ -2682,7 +2695,7 @@ CROSSPROBE_PANEL_HTML = r"""
                         <button type="button" class="ar-sb-btn" id="ar-btn-align-shape" aria-pressed="false" title="Drag the PCB contour onto the board. Scroll or pinch to scale (0.5%). Hold Shift and scroll to turn (0.5°).">PCB shape</button>
                         <button type="button" class="ar-sb-btn" id="ar-btn-recheck-side" title="Do visual top/bottom side detection again.">Detect side</button>
                       </div>
-                      <button type="button" class="ar-sb-btn ar-sb-btn-full" id="ar-btn-align-reset">Clear alignment (R)</button>
+                      <button type="button" class="ar-sb-btn ar-sb-btn-full" id="ar-btn-align-reset" data-hk-text="Clear alignment{hk:R}">Clear alignment (R)</button>
                       <label class="cp-kc-chk" style="margin-top:8px;"><input type="checkbox" id="ar-opt-follow" checked /> Follow PCB movement on the mat</label>
                       <div class="ar-sb-row" style="margin-top:6px;">
                         <label for="ar-bot-start-id" title="Optional Start ID for a dedicated bottom-side mat. Set to -1 for visual detection only.">Bottom Mat Start ID</label>
@@ -2715,7 +2728,7 @@ CROSSPROBE_PANEL_HTML = r"""
                         <span id="ar-calib-count" style="font-family:var(--font-mono);font-size:11px;">0 / 10</span>
                       </div>
                       <div class="ar-sb-btn-grid">
-                        <button type="button" class="ar-sb-btn primary" id="ar-calib-capture" disabled>Capture frame (C)</button>
+                        <button type="button" class="ar-sb-btn primary" id="ar-calib-capture" data-hk-text="Capture frame{hk:C}" disabled>Capture frame (C)</button>
                         <button type="button" class="ar-sb-btn" id="ar-calib-compute" disabled>Calibrate</button>
                         <button type="button" class="ar-sb-btn" id="ar-calib-clear-samples">Clear samples</button>
                         <button type="button" class="ar-sb-btn" id="ar-calib-reset-saved">Clear calibration</button>
@@ -2764,6 +2777,108 @@ CROSSPROBE_PANEL_HTML = r"""
 """
 
 CROSSPROBE_JS = r"""
+(function initXprobeShortcuts() {
+  if (window.__XPROBE_SHORTCUTS__) return;
+  const STORAGE_KEY = 'sch_odb_viewer_shortcut_mode_v1';
+  const VALID_MODES = new Set(['standard', 'alt-shift', 'off']);
+  let currentMode = 'standard';
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY);
+    if (VALID_MODES.has(saved)) currentMode = saved;
+  } catch (_) {}
+
+  const SHIFT_DIGIT_FALLBACK = { '!': '1', '@': '2', '#': '3', '$': '4', '%': '5' };
+
+  function normalizeCodeKey(e) {
+    const code = typeof e.code === 'string' ? e.code : '';
+    if (code) {
+      const letterMatch = /^Key([A-Z])$/.exec(code);
+      if (letterMatch) return letterMatch[1].toLowerCase();
+      const digitMatch = /^(?:Digit|Numpad)([1-5])$/.exec(code);
+      if (digitMatch) return digitMatch[1];
+      if (code === 'Equal' || code === 'NumpadAdd') return '+';
+      if (code === 'Minus' || code === 'NumpadSubtract') return '-';
+      if (code === 'Slash') return '?';
+      if (code === 'Space') return ' ';
+    }
+    const key = typeof e.key === 'string' ? e.key : '';
+    if (!key) return '';
+    if (key === ' ' || key === '\u00a0') return ' ';
+    if (key === '+' || key === '=') return '+';
+    if (key === '-' || key === '_') return '-';
+    if (key === '?' || key === '/' || key === '\u00bf') return '?';
+    if (key === '\u00c5' || key === '\u00e5') return 'a';
+    if (/^[1-5]$/.test(key)) return key;
+    if (SHIFT_DIGIT_FALLBACK[key]) return SHIFT_DIGIT_FALLBACK[key];
+    if (/^[a-zA-Z]$/.test(key)) return key.toLowerCase();
+    return '';
+  }
+
+  function resolveSingleKey(e) {
+    if (!e || currentMode === 'off') return '';
+    if (currentMode === 'alt-shift') {
+      if (!(e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey)) return '';
+      return normalizeCodeKey(e);
+    }
+    if (e.ctrlKey || e.metaKey || e.altKey) return '';
+    const key = typeof e.key === 'string' ? e.key : '';
+    if (!key) return '';
+    if (key === ' ') return ' ';
+    if (key === '+' || key === '=') return '+';
+    if (key === '-') return '-';
+    if (key === '?') return '?';
+    if (/^[1-5]$/.test(key)) return key;
+    if (/^[a-zA-Z]$/.test(key)) return key.toLowerCase();
+    return '';
+  }
+
+  const isMacShortcuts = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+  const remapPrefix = isMacShortcuts ? '⌥⇧' : 'Alt+⇧+';
+
+  function formatKey(baseKey, mode = currentMode) {
+    if (!baseKey) return '';
+    if (baseKey.startsWith('=')) return baseKey.slice(1);
+    if (mode === 'off') return '';
+    if (mode === 'alt-shift') return `${remapPrefix}${baseKey}`;
+    return baseKey;
+  }
+
+  function formatHint(expr, mode = currentMode) {
+    if (!expr) return '';
+    const parts = String(expr).split(/\s*\/\s*/).map((p) => formatKey(p.trim(), mode)).filter(Boolean);
+    return parts.length ? ` (${parts.join(' / ')})` : '';
+  }
+
+  function resolveHkTemplate(tpl, mode = currentMode) {
+    return String(tpl || '').replace(/\{hk:([^}]+)\}/g, (_, expr) => formatHint(expr, mode));
+  }
+
+  function syncHints(mode = currentMode) {
+    document.querySelectorAll('[data-hk-text]').forEach((el) => {
+      el.textContent = resolveHkTemplate(el.getAttribute('data-hk-text'), mode);
+    });
+    document.querySelectorAll('[data-hk-title]').forEach((el) => {
+      el.setAttribute('title', resolveHkTemplate(el.getAttribute('data-hk-title'), mode));
+    });
+    document.querySelectorAll('[data-hk-aria]').forEach((el) => {
+      el.setAttribute('aria-label', resolveHkTemplate(el.getAttribute('data-hk-aria'), mode));
+    });
+  }
+
+  window.__XPROBE_SHORTCUTS__ = {
+    STORAGE_KEY,
+    getMode: () => currentMode,
+    setMode: (mode) => {
+      currentMode = VALID_MODES.has(mode) ? mode : 'standard';
+      return currentMode;
+    },
+    resolveSingleKey,
+    formatKey,
+    formatHint,
+    syncHints,
+  };
+})();
+
 (function initXprobeModalManager() {
   if (window.__XPROBE_MODAL_MANAGER__) return;
 
@@ -2912,8 +3027,19 @@ CROSSPROBE_JS = r"""
     }
     for (let i = 0; i < candidates.length; i++) {
       const el = candidates[i];
-      if (isElementFocusable(el) && focusElement(el, true)) {
-        return true;
+      if (isElementFocusable(el)) {
+        el.setAttribute('data-tip-suppressed', '1');
+        const clearSuppressed = () => {
+          el.removeAttribute('data-tip-suppressed');
+          el.removeEventListener('blur', clearSuppressed);
+          el.removeEventListener('pointerenter', clearSuppressed);
+        };
+        el.addEventListener('blur', clearSuppressed);
+        el.addEventListener('pointerenter', clearSuppressed);
+        if (focusElement(el, true)) {
+          return true;
+        }
+        clearSuppressed();
       }
     }
     return false;
@@ -3753,7 +3879,7 @@ window.initAccessibleTablist = initAccessibleTablist;
 
   function syncRulerButtons() {
     const isMac = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
-    const hk = isMac ? 'Cmd+Shift+M' : 'Ctrl+Shift+M';
+    const hk = isMac ? '⌘⇧M' : 'Ctrl+⇧+M';
     const map = [
       ['cp-pcb-ruler', rulerState.pcb.active],
       ['cp-3d-ruler', rulerState.v3d.active],
@@ -4909,7 +5035,7 @@ window.initAccessibleTablist = initAccessibleTablist;
         </details>
         <div class="cp-helper-text">
           Click a symbol, pin, wire trace, or net label to ${hasPcb ? 'cross-probe' : 'inspect'}.<br/>
-          <strong>Shift + Click</strong>: multi-select.<br/>
+          <strong>⇧ + Click</strong>: multi-select.<br/>
           <strong>Esc</strong> or empty click: clear selection.
         </div>` : `<div class="cp-empty-state" style="font-size:11.5px;">No schematic loaded (PCB-only mode).</div>`;
 
@@ -4929,7 +5055,7 @@ window.initAccessibleTablist = initAccessibleTablist;
         </details>
         <div class="cp-helper-text">
           Click a footprint, pad, track, or copper zone to inspect properties.<br/>
-          <strong>Shift + Click</strong>: multi-select.<br/>
+          <strong>⇧ + Click</strong>: multi-select.<br/>
           <strong>Esc</strong> or empty click: clear selection.
         </div>` : `<div class="cp-empty-state" style="font-size:11.5px;">No PCB file loaded (Schematic-only mode).</div>`;
 
@@ -8938,7 +9064,16 @@ window.initAccessibleTablist = initAccessibleTablist;
   const trackPaneActivity = (paneId, el) => {
     if (!el) return;
     el.addEventListener('pointerenter', () => { lastActivePane = paneId; });
-    el.addEventListener('pointerdown', () => { lastActivePane = paneId; });
+    el.addEventListener('pointerdown', (ev) => {
+      lastActivePane = paneId;
+      const interactive = ev.target && ev.target.closest && ev.target.closest(
+        'button, a[href], input, select, textarea, summary, [tabindex]:not(.cp-view)'
+      );
+      if (!interactive && typeof el.focus === 'function') {
+        el.focus({ preventScroll: true });
+      }
+    });
+    el.addEventListener('focusin', () => { lastActivePane = paneId; });
   };
   trackPaneActivity('sch', document.getElementById('cp-view-sch'));
   trackPaneActivity('pcb', document.getElementById('cp-view-pcb'));
@@ -8965,7 +9100,8 @@ window.initAccessibleTablist = initAccessibleTablist;
       clearSelection();
       return;
     }
-    if (['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName || '')) return;
+    const ae = document.activeElement;
+    if (ae && (['INPUT', 'SELECT', 'TEXTAREA'].includes(ae.tagName || '') || ae.isContentEditable)) return;
     const gemSettingsOpen = document.getElementById('gem-settings-modal')?.classList.contains('open');
     const gemAddFilesOpen = document.getElementById('gem-add-files-modal')?.classList.contains('open');
     const gemSearchOpen = document.getElementById('gem-search-modal')?.classList.contains('open');
@@ -8982,7 +9118,22 @@ window.initAccessibleTablist = initAccessibleTablist;
     const isMac = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
     const primaryMod = isMac ? (e.metaKey && !e.ctrlKey) : (e.ctrlKey && !e.metaKey);
 
+    const resolveFocusedPane = () => {
+      if (!ae) return '';
+      const schEl = document.getElementById('cp-view-sch');
+      const pcbEl = document.getElementById('cp-view-pcb');
+      const v3dEl = document.getElementById('cp-view-3d');
+      const arEl = document.getElementById('cp-view-ar');
+      if (isSchMounted && schEl && schEl.contains(ae)) return 'sch';
+      if (isPcbMounted && pcbEl && pcbEl.contains(ae)) return 'pcb';
+      if (is3dMounted && v3dEl && v3dEl.contains(ae)) return '3d';
+      if (isArMounted && arEl && arEl.contains(ae)) return 'ar';
+      return '';
+    };
+
     const resolveActivePane = () => {
+      const focused = resolveFocusedPane();
+      if (focused) return focused;
       if (lastActivePane === 'sch' && isSchMounted) return 'sch';
       if (lastActivePane === 'pcb' && isPcbMounted) return 'pcb';
       if (lastActivePane === '3d' && is3dMounted) return '3d';
@@ -9032,38 +9183,89 @@ window.initAccessibleTablist = initAccessibleTablist;
       }
     }
 
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.ctrlKey || e.metaKey) return;
 
+    const focusedPane = resolveFocusedPane();
     const activePane = resolveActivePane();
-    const k = e.key.toLowerCase();
 
-    // Active-pane Fit (Home) and Zoom (+ / -)
-    if (e.key === 'Home') {
-      const fitMap = { sch: 'cp-sch-fit', pcb: 'cp-pcb-fit', '3d': 'cp-3d-fit', ar: 'cp-ar-fit' };
-      const btn = document.getElementById(fitMap[activePane]);
-      if (btn) { e.preventDefault(); btn.click(); return; }
+    // Non-character navigation keys stay active in all shortcut modes
+    if (!e.altKey) {
+      if (e.key === 'Home') {
+        const fitMap = { sch: 'cp-sch-fit', pcb: 'cp-pcb-fit', '3d': 'cp-3d-fit', ar: 'cp-ar-fit' };
+        const btn = document.getElementById(fitMap[activePane]);
+        if (btn) { e.preventDefault(); btn.click(); return; }
+      }
+
+      // PageUp / PageDown (both SCH sheet and PCB layer supported depending on active pane)
+      if (e.key === 'PageUp' || e.key === 'PageDown') {
+        const dsLb = document.getElementById('ds-lightbox');
+        const navPanel = document.getElementById('nav-menu-panel');
+        if (dsLb && dsLb.classList.contains('open')) return;
+        if (navPanel && !navPanel.hidden) return;
+        const delta = e.key === 'PageDown' ? 1 : -1;
+        if (isPcbMounted && (activePane === 'pcb' || !isSchMounted)) {
+          const ordered = getOrderedLayers();
+          if (ordered.length) { e.preventDefault(); stepPcbLayer(delta); return; }
+        }
+        if (isSchMounted) {
+          const pages = CP_DATA?.schematic?.pages || [];
+          if (pages.length) { e.preventDefault(); stepSchematicPage(delta); return; }
+        }
+      }
+
+      if (e.shiftKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+        if (!isSchMounted) return;
+        const dsLb = document.getElementById('ds-lightbox');
+        const navPanel = document.getElementById('nav-menu-panel');
+        if (dsLb && dsLb.classList.contains('open')) return;
+        if (navPanel && !navPanel.hidden) return;
+        const pages = CP_DATA?.schematic?.pages || [];
+        if (!pages.length) return;
+        e.preventDefault();
+        stepSchematicPage(e.key === 'ArrowRight' ? 1 : -1);
+        return;
+      }
+      if (e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+        if (!isPcbMounted) return;
+        const ordered = getOrderedLayers();
+        if (!ordered.length) return;
+        e.preventDefault();
+        stepPcbLayer(e.key === 'ArrowDown' ? 1 : -1);
+        return;
+      }
     }
-    if (e.key === '+' || e.key === '=' || e.key === '-') {
-      const isIn = e.key !== '-';
+
+    const shortcutsApi = window.__XPROBE_SHORTCUTS__;
+    const shortcutMode = shortcutsApi ? shortcutsApi.getMode() : 'standard';
+    const sk = shortcutsApi ? shortcutsApi.resolveSingleKey(e) : '';
+    if (!sk) return;
+
+    // In Standard mode, pane-local single-key shortcuts are strictly scoped to the focused pane.
+    const isStandardMode = shortcutMode === 'standard';
+    const paneTarget = isStandardMode ? focusedPane : activePane;
+
+    // Zoom (+ / = / -)
+    if (sk === '+' || sk === '-') {
+      const isIn = sk !== '-';
       const zoomMap = {
         sch: isIn ? 'cp-sch-zoom-in' : 'cp-sch-zoom-out',
         pcb: isIn ? 'cp-pcb-zoom-in' : 'cp-pcb-zoom-out',
         '3d': isIn ? 'cp-3d-zoom-in' : 'cp-3d-zoom-out',
         ar: isIn ? 'cp-ar-zoom-in' : 'cp-ar-zoom-out',
       };
-      const btn = document.getElementById(zoomMap[activePane]);
+      const btn = document.getElementById(zoomMap[paneTarget]);
       if (btn) { e.preventDefault(); btn.click(); return; }
     }
 
     // Pane-scoped conflict resolution for H (3D Pan vs PCB Inactive Layers)
-    if (k === 'h') {
-      if (is3dMounted && (activePane === '3d' || !isPcbMounted)) {
+    if (sk === 'h') {
+      if (is3dMounted && (paneTarget === '3d' || (!isStandardMode && !isPcbMounted))) {
         e.preventDefault();
         v3d.spatialTool = 'pan';
         update3dModeButtons();
         return;
       }
-      if (isPcbMounted) {
+      if (isPcbMounted && (paneTarget === 'pcb' || !isStandardMode)) {
         e.preventDefault();
         const order = ['normal', 'dim', 'hide'];
         setDimMode(order[(order.indexOf(state.dimMode) + 1) % order.length]);
@@ -9072,13 +9274,13 @@ window.initAccessibleTablist = initAccessibleTablist;
     }
 
     // Pane-scoped conflict resolution for F (Live AR Start/Stop vs 3D Fit)
-    if (k === 'f') {
-      if (isArMounted && (activePane === 'ar' || !is3dMounted) && arFreezeBtn) {
+    if (sk === 'f') {
+      if (isArMounted && (paneTarget === 'ar' || (!isStandardMode && !is3dMounted)) && arFreezeBtn) {
         e.preventDefault();
         arFreezeBtn.click();
         return;
       }
-      if (is3dMounted) {
+      if (is3dMounted && (paneTarget === '3d' || !isStandardMode)) {
         e.preventDefault();
         document.getElementById('cp-3d-fit')?.click();
         return;
@@ -9086,13 +9288,13 @@ window.initAccessibleTablist = initAccessibleTablist;
     }
 
     // Pane-scoped conflict resolution for T (Live AR Light vs 3D Top View)
-    if (k === 't') {
-      if (isArMounted && (activePane === 'ar' || !is3dMounted) && arTorchBtn) {
+    if (sk === 't') {
+      if (isArMounted && (paneTarget === 'ar' || (!isStandardMode && !is3dMounted)) && arTorchBtn) {
         e.preventDefault();
         arTorchBtn.click();
         return;
       }
-      if (is3dMounted) {
+      if (is3dMounted && (paneTarget === '3d' || !isStandardMode)) {
         e.preventDefault();
         set3dViewPreset('top');
         return;
@@ -9100,11 +9302,11 @@ window.initAccessibleTablist = initAccessibleTablist;
     }
 
     // 3D-specific hotkeys
-    if (is3dMounted) {
-      if (k === 'i' || k === 'p') { e.preventDefault(); set3dViewPreset('iso'); return; }
-      if (k === 'b') { e.preventDefault(); set3dViewPreset('bottom'); return; }
-      if (k === 'o') { e.preventDefault(); v3d.spatialTool = 'orbit'; update3dModeButtons(); return; }
-      if (k === 'x') {
+    if (is3dMounted && (!isStandardMode || focusedPane === '3d')) {
+      if (sk === 'i' || sk === 'p') { e.preventDefault(); set3dViewPreset('iso'); return; }
+      if (sk === 'b') { e.preventDefault(); set3dViewPreset('bottom'); return; }
+      if (sk === 'o') { e.preventDefault(); v3d.spatialTool = 'orbit'; update3dModeButtons(); return; }
+      if (sk === 'x') {
         e.preventDefault();
         v3d.xrayActive = !v3d.xrayActive;
         v3d.tgt.xray = v3d.xrayActive ? 1 : 0;
@@ -9112,70 +9314,37 @@ window.initAccessibleTablist = initAccessibleTablist;
         request3dRender();
         return;
       }
-      if (e.key === ' ' && (activePane === '3d' || (!isSchMounted && !isPcbMounted && !isArMounted))) {
-        e.preventDefault();
-        set3dViewPreset('top', true);
-        return;
+      if (sk === ' ') {
+        if (isStandardMode && ae && ae !== document.getElementById('cp-view-3d') && ae.matches && ae.matches('button, a[href], summary, [role="button"], [role="tab"], [role="menuitem"], [role="menuitemradio"], [role="checkbox"], [role="switch"]')) {
+          return;
+        }
+        if (paneTarget === '3d' || (!isStandardMode && !isSchMounted && !isPcbMounted && !isArMounted)) {
+          e.preventDefault();
+          set3dViewPreset('top', true);
+          return;
+        }
       }
     }
 
     // Live AR-specific hotkeys
-    if (isArMounted) {
-      if (k === 'c') {
+    if (isArMounted && (!isStandardMode || focusedPane === 'ar')) {
+      if (sk === 'c') {
         const capBtn = document.getElementById('ar-calib-capture');
         if (capBtn && !capBtn.disabled) { e.preventDefault(); capBtn.click(); return; }
       }
-      if (k === 'r') {
+      if (sk === 'r') {
         const rstBtn = document.getElementById('ar-btn-align-reset');
         if (rstBtn) { e.preventDefault(); rstBtn.click(); return; }
       }
     }
 
     // PCB-specific hotkeys
-    if (isPcbMounted && k === 'v') {
+    if (isPcbMounted && (!isStandardMode || focusedPane === 'pcb') && sk === 'v') {
       e.preventDefault();
       if (flipBoardChk) {
         flipBoardChk.checked = !flipBoardChk.checked;
         flipBoardChk.dispatchEvent(new Event('change'));
       }
-      return;
-    }
-
-    // PageUp / PageDown (both SCH sheet and PCB layer supported depending on active pane)
-    if (e.key === 'PageUp' || e.key === 'PageDown') {
-      const dsLb = document.getElementById('ds-lightbox');
-      const navPanel = document.getElementById('nav-menu-panel');
-      if (dsLb && dsLb.classList.contains('open')) return;
-      if (navPanel && !navPanel.hidden) return;
-      const delta = e.key === 'PageDown' ? 1 : -1;
-      if (isPcbMounted && (activePane === 'pcb' || !isSchMounted)) {
-        const ordered = getOrderedLayers();
-        if (ordered.length) { e.preventDefault(); stepPcbLayer(delta); return; }
-      }
-      if (isSchMounted) {
-        const pages = CP_DATA?.schematic?.pages || [];
-        if (pages.length) { e.preventDefault(); stepSchematicPage(delta); return; }
-      }
-    }
-
-    if (e.shiftKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
-      if (!isSchMounted) return;
-      const dsLb = document.getElementById('ds-lightbox');
-      const navPanel = document.getElementById('nav-menu-panel');
-      if (dsLb && dsLb.classList.contains('open')) return;
-      if (navPanel && !navPanel.hidden) return;
-      const pages = CP_DATA?.schematic?.pages || [];
-      if (!pages.length) return;
-      e.preventDefault();
-      stepSchematicPage(e.key === 'ArrowRight' ? 1 : -1);
-      return;
-    }
-    if (e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
-      if (!isPcbMounted) return;
-      const ordered = getOrderedLayers();
-      if (!ordered.length) return;
-      e.preventDefault();
-      stepPcbLayer(e.key === 'ArrowDown' ? 1 : -1);
       return;
     }
   });
@@ -11333,9 +11502,10 @@ window.initAccessibleTablist = initAccessibleTablist;
     if (view3dVcIso) {
       view3dVcIso.classList.toggle('active', v3d.isoActive);
       view3dVcIso.setAttribute('aria-pressed', v3d.isoActive ? 'true' : 'false');
+      const projHint = window.__XPROBE_SHORTCUTS__ ? window.__XPROBE_SHORTCUTS__.formatHint('I') : ' (I)';
       view3dVcIso.title = v3d.isoActive
-        ? 'Isometric render active (I) — click for Perspective'
-        : 'Perspective render active (I) — click for Isometric';
+        ? `Isometric render active${projHint} — click for Perspective`
+        : `Perspective render active${projHint} — click for Isometric`;
     }
     if (view3dOrbitBtn) {
       const isOrbit = v3d.spatialTool === 'orbit';
@@ -14160,13 +14330,15 @@ window.initAccessibleTablist = initAccessibleTablist;
       arFreezeBtn.classList.toggle('active', arState.running);
       arFreezeBtn.setAttribute('aria-pressed', arState.running ? 'true' : 'false');
       arFreezeBtn.innerHTML = arState.running ? AR_PAUSE_SVG : AR_PLAY_SVG;
-      arFreezeBtn.title = arState.running ? 'Stop Live AR (F)' : 'Start Live AR (F)';
+      const freezeHint = window.__XPROBE_SHORTCUTS__ ? window.__XPROBE_SHORTCUTS__.formatHint('F') : ' (F)';
+      arFreezeBtn.title = arState.running ? `Stop Live AR${freezeHint}` : `Start Live AR${freezeHint}`;
     }
     if (arTorchBtn) {
       arTorchBtn.classList.toggle('active', arState.torchOn);
       arTorchBtn.setAttribute('aria-pressed', arState.torchOn ? 'true' : 'false');
       arTorchBtn.innerHTML = arState.torchOn ? AR_FLASHLIGHT_ON_SVG : AR_FLASHLIGHT_OFF_SVG;
-      arTorchBtn.title = arState.torchOn ? 'Camera torch on — click to disable (T)' : 'Camera torch off — click to enable (T)';
+      const torchHint = window.__XPROBE_SHORTCUTS__ ? window.__XPROBE_SHORTCUTS__.formatHint('T') : ' (T)';
+      arTorchBtn.title = arState.torchOn ? `Camera torch on — click to disable${torchHint}` : `Camera torch off — click to enable${torchHint}`;
     }
     if (arWatermark) arWatermark.style.display = '';
     if (arHud) arHud.hidden = !arState.running;
@@ -17005,6 +17177,10 @@ window.initAccessibleTablist = initAccessibleTablist;
       pcbHint.innerHTML = '';
       renderAll();
     },
+    syncDynamicShortcutTitles: () => {
+      try { update3dModeButtons(); } catch (_) {}
+      try { arUpdateToolbarVisuals(); } catch (_) {}
+    },
   };
 
   if (location.hash === '#original-schematic' && typeof activateTab === 'function') {
@@ -17457,9 +17633,9 @@ __PWA_HEAD_TAGS__
       transform: none;
     }
     .gem-sidebar:not(.expanded) .gem-search-collapsed-btn:hover .gem-tip,
-    .gem-sidebar:not(.expanded) .gem-search-collapsed-btn:focus-visible .gem-tip,
+    .gem-sidebar:not(.expanded) .gem-search-collapsed-btn:focus-visible:not([data-tip-suppressed]) .gem-tip,
     .gem-sidebar:not(.expanded) .gem-nav-row:hover .gem-tip,
-    .gem-sidebar:not(.expanded) .gem-nav-row:focus-visible .gem-tip {
+    .gem-sidebar:not(.expanded) .gem-nav-row:focus-visible:not([data-tip-suppressed]) .gem-tip {
       opacity: 1;
     }
     .gem-sidebar.expanded .gem-nav-row .gem-tip,
@@ -17991,6 +18167,10 @@ __PWA_HEAD_TAGS__
       border: 1px solid var(--gem-border);
       color: var(--gem-ink);
       white-space: nowrap;
+    }
+    .howto-kbd.is-disabled {
+      opacity: 0.45;
+      text-decoration: line-through;
     }
     .howto-col-comb { width: 24%; }
     .howto-col-modes { width: 18%; }
@@ -18849,9 +19029,14 @@ __PWA_HEAD_TAGS__
       background: var(--primary);
       color: var(--primary-ink);
     }
+    .gem-seg-btn:focus-visible,
     .howto-tabs .gem-seg-btn:focus-visible {
       outline: 2px solid var(--gem-ring, var(--primary));
       outline-offset: 2px;
+    }
+    .gem-shortcuts-group {
+      width: 100%;
+      min-width: 0;
     }
     @media (max-width: 440px) {
       .gem-controls-row {
@@ -20150,13 +20335,22 @@ __CROSSPROBE_PANEL_HTML__
         </button>
       </div>
 
+      <div class="gem-shortcuts-group">
+        <span class="gem-field-lbl" id="gem-shortcuts-lbl">Single-key shortcuts</span>
+        <div class="gem-seg" id="gem-shortcuts-seg" role="group" aria-labelledby="gem-shortcuts-lbl">
+          <button type="button" class="gem-seg-btn active" id="gem-shortcuts-standard" data-gem-shortcuts="standard" aria-pressed="true">Standard</button>
+          <button type="button" class="gem-seg-btn" id="gem-shortcuts-altshift" data-gem-shortcuts="alt-shift" aria-pressed="false" tabindex="-1">Alt+Shift</button>
+          <button type="button" class="gem-seg-btn" id="gem-shortcuts-off" data-gem-shortcuts="off" aria-pressed="false" tabindex="-1">Off</button>
+        </div>
+      </div>
+
       <div class="gem-controls-row">
         <div class="gem-theme-group">
           <span class="gem-field-lbl">Theme</span>
-          <div class="gem-seg" role="group" aria-label="Theme mode">
-            <button type="button" class="gem-seg-btn active" id="gem-theme-auto" data-gem-theme="auto">◐ Auto</button>
-            <button type="button" class="gem-seg-btn" id="gem-theme-light" data-gem-theme="light">☀ Light</button>
-            <button type="button" class="gem-seg-btn" id="gem-theme-dark" data-gem-theme="dark">☾ Dark</button>
+          <div class="gem-seg" id="gem-theme-seg" role="group" aria-label="Theme mode">
+            <button type="button" class="gem-seg-btn active" id="gem-theme-auto" data-gem-theme="auto" aria-pressed="true">◐ Auto</button>
+            <button type="button" class="gem-seg-btn" id="gem-theme-light" data-gem-theme="light" aria-pressed="false" tabindex="-1">☀ Light</button>
+            <button type="button" class="gem-seg-btn" id="gem-theme-dark" data-gem-theme="dark" aria-pressed="false" tabindex="-1">☾ Dark</button>
           </div>
         </div>
 
@@ -20392,7 +20586,7 @@ __CROSSPROBE_PANEL_HTML__
                   <span class="howto-mode-title">Schematic</span>
                   <span class="howto-mode-tag">SCH</span>
                 </div>
-                <p>Shows schematic sheets from VisECAD (<code>*_SCH.ccz</code>) or PDF files. Includes the Properties panel, hierarchical sheet tree, and Selection filter (Symbols and Wires). Press <code>Shift+&larr;</code>/<code>&rarr;</code> or <code>PageUp</code>/<code>PageDown</code> to change sheets.</p>
+                <p>Shows schematic sheets from VisECAD (<code>*_SCH.ccz</code>) or PDF files. Includes the Properties panel, hierarchical sheet tree, and Selection filter (Symbols and Wires). Press <code>⇧&larr;</code>/<code>&rarr;</code> or <code>PgUp</code>/<code>PgDn</code> to change sheets.</p>
               </div>
             </div>
             <div class="howto-mode-card">
@@ -20404,7 +20598,7 @@ __CROSSPROBE_PANEL_HTML__
                   <span class="howto-mode-title">PCB layout</span>
                   <span class="howto-mode-tag">PCB</span>
                 </div>
-                <p>Shows 2D copper, silkscreen, soldermask, and drill layers from VisECAD (<code>*_PCB.ccz</code>), ODB++, IPC-2581, GenCAD, or Gerber/Excellon files. Includes the Appearance panel (Layers, Objects, Nets, Props), layer presets, board flip (<code>V</code>), saved viewports, and Selection filter. Press <code>Shift+&uarr;</code>/<code>&darr;</code> or <code>PageUp</code>/<code>PageDown</code> to step through layers, and press <code>H</code> to cycle inactive layer visibility (Normal, Dim, Hide).</p>
+                <p>Shows 2D copper, silkscreen, soldermask, and drill layers from VisECAD (<code>*_PCB.ccz</code>), ODB++, IPC-2581, GenCAD, or Gerber/Excellon files. Includes the Appearance panel (Layers, Objects, Nets, Props), layer presets, board flip (<code class="howto-single-key" data-single-key="V">V</code>), saved viewports, and Selection filter. Press <code>⇧&uarr;</code>/<code>&darr;</code> or <code>PgUp</code>/<code>PgDn</code> to step through layers, and press <code class="howto-single-key" data-single-key="H">H</code> to cycle inactive layer visibility (Normal, Dim, Hide).</p>
               </div>
             </div>
             <div class="howto-mode-card">
@@ -20519,7 +20713,7 @@ __CROSSPROBE_PANEL_HTML__
 
         <!-- Tab 2: Hotkeys -->
         <div class="howto-panel" id="howto-panel-2" data-howto-panel="2" role="tabpanel" aria-labelledby="howto-tab-2">
-          <p class="howto-intro">Single-key shortcuts for overlapping keys (<code>H</code>, <code>F</code>, <code>T</code>, <code>Home</code>, <code>+</code>/<code>-</code>, <code>PageUp</code>/<code>PageDown</code>) act on the hovered or active pane.</p>
+          <p class="howto-intro" id="howto-hotkeys-intro">Pane-local single-key shortcuts act on the focused pane. Change shortcut mode in Settings.</p>
           <table class="howto-table">
             <colgroup>
               <col class="howto-col-key" />
@@ -20540,17 +20734,17 @@ __CROSSPROBE_PANEL_HTML__
                 <td>Open Search overlay (RefDes, MPN, value, net).</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">A</span></td>
+                <td><span class="howto-kbd howto-single-key" data-single-key="A">A</span></td>
                 <td>Global</td>
                 <td>Open Add files window.</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">?</span> / <span class="howto-kbd">F1</span></td>
+                <td><span class="howto-kbd howto-single-key" data-single-key="?">?</span> / <span class="howto-kbd">F1</span></td>
                 <td>Global</td>
                 <td>Open How to use window.</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">1</span> &ndash; <span class="howto-kbd">5</span></td>
+                <td><span class="howto-kbd howto-single-key" data-single-key="1">1</span> &ndash; <span class="howto-kbd howto-single-key" data-single-key="5">5</span></td>
                 <td>Global</td>
                 <td>Switch view mode: <code>1</code> Cross-probe, <code>2</code> SCH, <code>3</code> PCB, <code>4</code> 3D, <code>5</code> Live AR.</td>
               </tr>
@@ -20560,12 +20754,12 @@ __CROSSPROBE_PANEL_HTML__
                 <td>Close active window or menu, cancel AR alignment, deactivate ruler, or clear selection.</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd howto-mod-key" data-mod-key="Shift+M">Ctrl+Shift+M</span></td>
+                <td><span class="howto-kbd howto-mod-key" data-mod-key="⇧M">Ctrl+⇧+M</span></td>
                 <td>PCB / 3D / Live AR</td>
                 <td>Activate or deactivate the ruler to measure distance between two points.</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">Shift + Click</span></td>
+                <td><span class="howto-kbd">⇧+Click</span></td>
                 <td>All views / Search</td>
                 <td>Add or remove items in multi-selection.</td>
               </tr>
@@ -20575,17 +20769,17 @@ __CROSSPROBE_PANEL_HTML__
                 <td>Fit active view (page, board, 3D model, or AR).</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">+</span> / <span class="howto-kbd">-</span></td>
-                <td>Active pane</td>
-                <td>Zoom in or zoom out the active pane.</td>
+                <td><span class="howto-kbd howto-single-key" data-single-key="+">+</span> / <span class="howto-kbd howto-single-key" data-single-key="-">-</span></td>
+                <td>Focused pane</td>
+                <td>Zoom in or zoom out the focused pane.</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">Shift</span> + <span class="howto-kbd">&larr;</span> / <span class="howto-kbd">&rarr;</span> or <span class="howto-kbd">PgUp</span> / <span class="howto-kbd">PgDn</span></td>
+                <td><span class="howto-kbd">⇧&larr;</span> / <span class="howto-kbd">⇧&rarr;</span> or <span class="howto-kbd">PgUp</span> / <span class="howto-kbd">PgDn</span></td>
                 <td>Schematic</td>
                 <td>Previous or next schematic sheet.</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">Shift</span> + <span class="howto-kbd">&uarr;</span> / <span class="howto-kbd">&darr;</span> or <span class="howto-kbd">PgUp</span> / <span class="howto-kbd">PgDn</span></td>
+                <td><span class="howto-kbd">⇧&uarr;</span> / <span class="howto-kbd">⇧&darr;</span> or <span class="howto-kbd">PgUp</span> / <span class="howto-kbd">PgDn</span></td>
                 <td>PCB</td>
                 <td>Previous or next PCB layer.</td>
               </tr>
@@ -20600,12 +20794,12 @@ __CROSSPROBE_PANEL_HTML__
                 <td>Previous or next Search result.</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">H</span></td>
+                <td><span class="howto-kbd howto-single-key" data-single-key="H">H</span></td>
                 <td>PCB</td>
                 <td>Cycle inactive layer display: Normal, Dim, Hide.</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">V</span></td>
+                <td><span class="howto-kbd howto-single-key" data-single-key="V">V</span></td>
                 <td>PCB</td>
                 <td>Flip board view (top or bottom mirror).</td>
               </tr>
@@ -20615,37 +20809,37 @@ __CROSSPROBE_PANEL_HTML__
                 <td>Standard 3D views: <code>1</code> Front, <code>2</code> Back, <code>3</code> Left, <code>4</code> Right, <code>5</code> Top, <code>6</code> Bottom, <code>7</code> Isometric.</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">T</span> / <span class="howto-kbd">B</span></td>
+                <td><span class="howto-kbd howto-single-key" data-single-key="T">T</span> / <span class="howto-kbd howto-single-key" data-single-key="B">B</span></td>
                 <td>3D</td>
                 <td>Set 3D camera to Top or Bottom view.</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">I</span> / <span class="howto-kbd">P</span></td>
+                <td><span class="howto-kbd howto-single-key" data-single-key="I">I</span> / <span class="howto-kbd howto-single-key" data-single-key="P">P</span></td>
                 <td>3D</td>
                 <td>Change between Isometric (Orthographic) and Perspective projection.</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">O</span> / <span class="howto-kbd">H</span></td>
+                <td><span class="howto-kbd howto-single-key" data-single-key="O">O</span> / <span class="howto-kbd howto-single-key" data-single-key="H">H</span></td>
                 <td>3D</td>
                 <td>Activate 3D Orbit or Pan tool.</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">F</span> / <span class="howto-kbd">Space</span></td>
+                <td><span class="howto-kbd howto-single-key" data-single-key="F">F</span> / <span class="howto-kbd howto-single-key" data-single-key="Space">Space</span></td>
                 <td>3D</td>
                 <td><code>F</code> fits the 3D model. <code>Space</code> sets default Top view and fits.</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">X</span></td>
+                <td><span class="howto-kbd howto-single-key" data-single-key="X">X</span></td>
                 <td>3D</td>
                 <td>Set 3D X-Ray mode ON or OFF.</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">F</span> / <span class="howto-kbd">T</span></td>
+                <td><span class="howto-kbd howto-single-key" data-single-key="F">F</span> / <span class="howto-kbd howto-single-key" data-single-key="T">T</span></td>
                 <td>Live AR</td>
                 <td><code>F</code> starts or stops Live AR. <code>T</code> sets camera light ON or OFF.</td>
               </tr>
               <tr>
-                <td><span class="howto-kbd">C</span> / <span class="howto-kbd">R</span> / <span class="howto-kbd">Enter</span></td>
+                <td><span class="howto-kbd howto-single-key" data-single-key="C">C</span> / <span class="howto-kbd howto-single-key" data-single-key="R">R</span> / <span class="howto-kbd">Enter</span></td>
                 <td>Live AR</td>
                 <td><code>C</code> captures calibration frame. <code>R</code> clears alignment. <code>Enter</code> confirms PCB contour.</td>
               </tr>
@@ -20721,6 +20915,9 @@ GEMINI_SHELL_JS = r"""
   const themeAutoBtn = document.getElementById('gem-theme-auto');
   const themeLightBtn = document.getElementById('gem-theme-light');
   const themeDarkBtn = document.getElementById('gem-theme-dark');
+  const shortcutsStandardBtn = document.getElementById('gem-shortcuts-standard');
+  const shortcutsAltShiftBtn = document.getElementById('gem-shortcuts-altshift');
+  const shortcutsOffBtn = document.getElementById('gem-shortcuts-off');
   const dropzone = document.getElementById('gem-dropzone');
   const dropzoneIconUpload = document.getElementById('gem-dropzone-icon-upload');
   const dropzoneIconReady = document.getElementById('gem-dropzone-icon-ready');
@@ -21157,6 +21354,7 @@ GEMINI_SHELL_JS = r"""
   if (modalInstallBtn) modalInstallBtn.addEventListener('click', triggerOneClickInstall);
 
   const THEME_KEY = 'sch_odb_viewer_theme_v1';
+  const SHORTCUT_MODE_KEY = window.__XPROBE_SHORTCUTS__?.STORAGE_KEY || 'sch_odb_viewer_shortcut_mode_v1';
 
   const esc = (s) => String(s ?? '')
     .replace(/&/g, '&amp;')
@@ -21199,7 +21397,7 @@ GEMINI_SHELL_JS = r"""
     const ua = navigator.userAgent || '';
     const plat = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '';
     const isMac = /mac/i.test(plat) || /macintosh|mac os x/i.test(ua);
-    return isMac ? 'Search items (Cmd+F)' : 'Search items (Ctrl+F)';
+    return isMac ? 'Search items (⌘F)' : 'Search items (Ctrl+F)';
   }
   const searchTipText = getSearchTooltipText();
   if (searchTipTop) searchTipTop.textContent = searchTipText;
@@ -21754,6 +21952,43 @@ GEMINI_SHELL_JS = r"""
     return (osDarkMql && osDarkMql.matches) ? 'dark' : 'light';
   }
 
+  function syncSegGroupRovingTabindex(groupEl) {
+    if (!groupEl) return;
+    const btns = Array.from(groupEl.querySelectorAll('.gem-seg-btn')).filter((b) => !b.disabled && !b.hidden);
+    if (!btns.length) return;
+    let activeIdx = btns.findIndex((b) => b.classList.contains('active'));
+    if (activeIdx < 0) activeIdx = 0;
+    btns.forEach((b, i) => b.setAttribute('tabindex', i === activeIdx ? '0' : '-1'));
+  }
+
+  function initAccessibleSegGroup(groupEl) {
+    if (!groupEl) return;
+    syncSegGroupRovingTabindex(groupEl);
+    groupEl.addEventListener('keydown', (e) => {
+      const btn = e.target && e.target.closest ? e.target.closest('.gem-seg-btn') : null;
+      if (!btn || !groupEl.contains(btn)) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      const btns = Array.from(groupEl.querySelectorAll('.gem-seg-btn')).filter((b) => !b.disabled && !b.hidden);
+      const curIdx = btns.indexOf(btn);
+      if (curIdx < 0 || !btns.length) return;
+      let nextIdx = -1;
+      if (e.key === 'ArrowRight') nextIdx = (curIdx + 1) % btns.length;
+      else if (e.key === 'ArrowLeft') nextIdx = (curIdx - 1 + btns.length) % btns.length;
+      else if (e.key === 'Home') nextIdx = 0;
+      else if (e.key === 'End') nextIdx = btns.length - 1;
+      else return;
+      e.preventDefault();
+      e.stopPropagation();
+      const target = btns[nextIdx];
+      target.click();
+      syncSegGroupRovingTabindex(groupEl);
+      target.focus();
+    });
+  }
+
+  const shortcutsSegEl = document.getElementById('gem-shortcuts-seg');
+  const themeSegEl = document.getElementById('gem-theme-seg');
+
   function applyTheme(mode, opts = {}) {
     const m = (mode === 'light' || mode === 'dark' || mode === 'auto') ? mode : 'auto';
     currentThemeMode = m;
@@ -21762,11 +21997,17 @@ GEMINI_SHELL_JS = r"""
     themeAutoBtn.classList.toggle('active', m === 'auto');
     themeLightBtn.classList.toggle('active', m === 'light');
     themeDarkBtn.classList.toggle('active', m === 'dark');
+    themeAutoBtn.setAttribute('aria-pressed', String(m === 'auto'));
+    themeLightBtn.setAttribute('aria-pressed', String(m === 'light'));
+    themeDarkBtn.setAttribute('aria-pressed', String(m === 'dark'));
+    syncSegGroupRovingTabindex(themeSegEl);
     if (!opts.skipPersist) {
       try { localStorage.setItem(THEME_KEY, m); } catch (_) {}
     }
     requestAnimationFrame(() => window.__CP_API__?.resizeAndRender());
   }
+
+  initAccessibleSegGroup(themeSegEl);
 
   let initialThemeMode = 'auto';
   try {
@@ -21890,13 +22131,110 @@ GEMINI_SHELL_JS = r"""
   const howtoModeTrack = document.getElementById('howto-mode-track');
   const howtoModeCards = howtoModeTrack ? Array.from(howtoModeTrack.querySelectorAll('.howto-mode-card')) : [];
   const isMacPlatform = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
-  const modLabel = isMacPlatform ? 'Cmd' : 'Ctrl';
+  const modLabel = isMacPlatform ? '⌘' : 'Ctrl';
+  const modPrefix = isMacPlatform ? '⌘' : 'Ctrl+';
+  const altShiftLabel = isMacPlatform ? '⌥⇧' : 'Alt+⇧';
+  const altShiftPrefix = isMacPlatform ? '⌥⇧' : 'Alt+⇧+';
+  const altShiftName = isMacPlatform ? 'Option+Shift' : 'Alt+Shift';
+  const howtoHotkeysIntro = document.getElementById('howto-hotkeys-intro');
   if (howtoModal) {
     howtoModal.querySelectorAll('.howto-mod-key').forEach((el) => {
       const suffix = el.getAttribute('data-mod-key') || '';
-      el.textContent = `${modLabel}+${suffix}`;
+      const formattedSuffix = isMacPlatform ? suffix : suffix.replace(/⇧([A-Z])/g, '⇧+$1');
+      el.textContent = `${modPrefix}${formattedSuffix}`;
     });
   }
+
+  function syncShortcutUi(mode) {
+    const m = (mode === 'alt-shift' || mode === 'off' || mode === 'standard') ? mode : 'standard';
+    if (shortcutsStandardBtn) {
+      shortcutsStandardBtn.classList.toggle('active', m === 'standard');
+      shortcutsStandardBtn.setAttribute('aria-pressed', String(m === 'standard'));
+    }
+    if (shortcutsAltShiftBtn) {
+      shortcutsAltShiftBtn.textContent = altShiftLabel;
+      shortcutsAltShiftBtn.setAttribute('title', altShiftName);
+      shortcutsAltShiftBtn.setAttribute('aria-label', altShiftName);
+      shortcutsAltShiftBtn.classList.toggle('active', m === 'alt-shift');
+      shortcutsAltShiftBtn.setAttribute('aria-pressed', String(m === 'alt-shift'));
+    }
+    if (shortcutsOffBtn) {
+      shortcutsOffBtn.classList.toggle('active', m === 'off');
+      shortcutsOffBtn.setAttribute('aria-pressed', String(m === 'off'));
+    }
+    syncSegGroupRovingTabindex(shortcutsSegEl);
+    if (window.__XPROBE_SHORTCUTS__?.syncHints) {
+      window.__XPROBE_SHORTCUTS__.syncHints(m);
+    }
+    try { window.__CP_API__?.syncDynamicShortcutTitles?.(); } catch (_) {}
+    if (howtoModal) {
+      howtoModal.querySelectorAll('.howto-single-key').forEach((el) => {
+        const baseKey = el.getAttribute('data-single-key') || '';
+        if (m === 'alt-shift') {
+          el.textContent = `${altShiftPrefix}${baseKey}`;
+          el.classList.remove('is-disabled');
+          el.removeAttribute('aria-disabled');
+          el.setAttribute('title', `${altShiftName}+${baseKey}`);
+        } else if (m === 'off') {
+          el.textContent = baseKey;
+          el.classList.add('is-disabled');
+          el.setAttribute('aria-disabled', 'true');
+          el.setAttribute('title', 'Single-key shortcuts are Off in Settings');
+        } else {
+          el.textContent = baseKey;
+          el.classList.remove('is-disabled');
+          el.removeAttribute('aria-disabled');
+          el.removeAttribute('title');
+        }
+      });
+    }
+    if (howtoHotkeysIntro) {
+      if (m === 'alt-shift') {
+        howtoHotkeysIntro.textContent = `Single-key shortcuts require ${altShiftLabel} (${altShiftName}). Change shortcut mode in Settings.`;
+      } else if (m === 'off') {
+        howtoHotkeysIntro.textContent = `Single-key shortcuts are Off in Settings. Non-character keys (Esc, F1, Home, PgUp/PgDn, ⇧+arrows) and ${modLabel} shortcuts remain active.`;
+      } else {
+        howtoHotkeysIntro.textContent = 'Pane-local single-key shortcuts act on the focused pane. Change shortcut mode in Settings.';
+      }
+    }
+    const isTouch = isTouchMobilePlatform();
+    const nextAddTip = isTouch || m === 'off'
+      ? 'Add files'
+      : (m === 'alt-shift' ? `Add files (${altShiftPrefix}A)` : 'Add files (A)');
+    if (addFilesTip) addFilesTip.textContent = nextAddTip;
+    if (addFilesBtn) {
+      addFilesBtn.setAttribute('aria-label', nextAddTip);
+      if (m === 'off') addFilesBtn.removeAttribute('aria-keyshortcuts');
+      else if (m === 'alt-shift') addFilesBtn.setAttribute('aria-keyshortcuts', 'Alt+Shift+a');
+      else addFilesBtn.setAttribute('aria-keyshortcuts', 'a');
+    }
+    if (topbarAddBtn) topbarAddBtn.setAttribute('title', nextAddTip);
+  }
+
+  function applyShortcutMode(mode, opts = {}) {
+    const m = (mode === 'alt-shift' || mode === 'off' || mode === 'standard') ? mode : 'standard';
+    if (window.__XPROBE_SHORTCUTS__) {
+      window.__XPROBE_SHORTCUTS__.setMode(m);
+    }
+    syncShortcutUi(m);
+    if (!opts.skipPersist) {
+      try { localStorage.setItem(SHORTCUT_MODE_KEY, m); } catch (_) {}
+    }
+  }
+
+  let initialShortcutMode = window.__XPROBE_SHORTCUTS__ ? window.__XPROBE_SHORTCUTS__.getMode() : 'standard';
+  try {
+    const savedShortcutMode = localStorage.getItem(SHORTCUT_MODE_KEY);
+    if (savedShortcutMode === 'standard' || savedShortcutMode === 'alt-shift' || savedShortcutMode === 'off') {
+      initialShortcutMode = savedShortcutMode;
+    }
+  } catch (_) {}
+  applyShortcutMode(initialShortcutMode, { skipPersist: true });
+
+  if (shortcutsStandardBtn) shortcutsStandardBtn.addEventListener('click', () => applyShortcutMode('standard'));
+  if (shortcutsAltShiftBtn) shortcutsAltShiftBtn.addEventListener('click', () => applyShortcutMode('alt-shift'));
+  if (shortcutsOffBtn) shortcutsOffBtn.addEventListener('click', () => applyShortcutMode('off'));
+  initAccessibleSegGroup(shortcutsSegEl);
 
   let howtoStep = 0;
 
@@ -22018,7 +22356,7 @@ GEMINI_SHELL_JS = r"""
       openSearch();
       return;
     }
-    if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key) {
+    if (e.key || e.code) {
       const ae = document.activeElement;
       if (ae && (['INPUT', 'SELECT', 'TEXTAREA'].includes(ae.tagName) || ae.isContentEditable)) return;
       const anyModalOpen = Boolean(
@@ -22032,8 +22370,19 @@ GEMINI_SHELL_JS = r"""
         document.getElementById('ds-lightbox')?.classList.contains('open')
       );
       if (anyModalOpen) return;
-      const k = e.key.toLowerCase();
-      if (k === 'a') {
+      // F1 is a non-character function key and stays active in all shortcut modes
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'F1') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeTopbarPopups();
+        collapseIfCompact();
+        openHowto();
+        return;
+      }
+      const shortcutsApi = window.__XPROBE_SHORTCUTS__;
+      const sk = shortcutsApi ? shortcutsApi.resolveSingleKey(e) : '';
+      if (!sk) return;
+      if (sk === 'a') {
         e.preventDefault();
         e.stopPropagation();
         closeTopbarPopups();
@@ -22041,7 +22390,7 @@ GEMINI_SHELL_JS = r"""
         openAddFiles();
         return;
       }
-      if (e.key === '?' || e.key === 'F1') {
+      if (sk === '?') {
         e.preventDefault();
         e.stopPropagation();
         closeTopbarPopups();
@@ -22050,11 +22399,11 @@ GEMINI_SHELL_JS = r"""
         return;
       }
       const modeMap = { '1': 'split', '2': 'sch', '3': 'pcb', '4': '3d', '5': 'ar' };
-      if (modeMap[e.key]) {
+      if (modeMap[sk]) {
         e.preventDefault();
         e.stopPropagation();
         closeTopbarPopups();
-        setViewMode(modeMap[e.key]);
+        setViewMode(modeMap[sk]);
       }
     }
   }, true);
@@ -22651,6 +23000,7 @@ GEMINI_SHELL_JS = r"""
     try {
       localStorage.removeItem(LEGACY_FOLDER_KEY);
       localStorage.removeItem(THEME_KEY);
+      localStorage.removeItem(SHORTCUT_MODE_KEY);
       AR_SETTINGS_LS_KEYS.forEach((k) => localStorage.removeItem(k));
     } catch (_) {}
     clearStorageByPrefixes(localStorage, ENGINEERING_LS_PREFIXES.concat(AR_SETTINGS_LS_PREFIXES));
@@ -22684,6 +23034,7 @@ GEMINI_SHELL_JS = r"""
         }
       } catch (_) {}
       applyTheme('auto', { skipPersist: true });
+      applyShortcutMode('standard', { skipPersist: true });
       try { window.__CP_API__?.clearArSettingsState?.(); } catch (_) {}
       stagedFiles = { sch: null, odb: null, bom: null, netlist: null, schCcz: null, pcbCcz: null, model3d: null, model3dLib: null };
       setDropzoneReady(false);
