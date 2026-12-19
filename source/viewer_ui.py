@@ -17747,12 +17747,13 @@ __PWA_HEAD_TAGS__
       flex: 1;
       min-width: 0;
       border: none;
+      border-radius: 10px;
       background: transparent;
       color: var(--gem-ink);
       font-family: var(--font-sans);
       font-size: 16px;
       line-height: 1.4;
-      padding: 4px 0;
+      padding: 6px 10px;
     }
     .gem-search-modal-head input::placeholder {
       color: var(--gem-muted);
