@@ -432,7 +432,7 @@ body.cp-fullwidth #panel-cross-probe {
   --vc-home-hover-fg: #FFFFFF;
   --vc-ring-bg: rgba(255, 255, 255, 0.08);
   --vc-ring-stroke: rgba(148, 163, 184, 0.28);
-  --vc-ring-txt: #9CA3AF;
+  --vc-ring-txt: var(--ink-muted);
   --vc-wire: rgba(226, 232, 240, 0.56);
   --vc-txt: #F1F5F9;
   --vc-hover-fill: #3B82F6;
@@ -944,7 +944,7 @@ body.cp-fullwidth #panel-cross-probe {
 .cp-kc-sec-summary::before {
   content: "▸";
   font-size: 10px;
-  color: #9CA3AF;
+  color: var(--ink-muted);
 }
 .cp-kc-sec[open] summary::before,
 .cp-kc-sec.open > .cp-kc-sec-summary::before {
@@ -1035,7 +1035,7 @@ body.cp-fullwidth #panel-cross-probe {
 .cp-subhead-toggle::before {
   content: "▸";
   font-size: 10px;
-  color: #9CA3AF;
+  color: var(--ink-muted);
 }
 .cp-subhead-toggle.open::before {
   content: "▾";
@@ -1057,7 +1057,7 @@ body.cp-fullwidth #panel-cross-probe {
   user-select: none;
 }
 .cp-prop-grp summary::-webkit-details-marker { display: none; }
-.cp-prop-grp summary::before { content: "▸"; font-size: 10px; color: #9CA3AF; }
+.cp-prop-grp summary::before { content: "▸"; font-size: 10px; color: var(--ink-muted); }
 .cp-prop-grp[open] summary::before { content: "▾"; }
 .cp-prop-row {
   display: flex;
@@ -1083,6 +1083,20 @@ body.cp-fullwidth #panel-cross-probe {
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
+}
+.cp-empty-state {
+  padding: 12px;
+  color: var(--ink-muted);
+  line-height: 1.5;
+}
+.cp-helper-text {
+  padding: 8px;
+  color: var(--ink-muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+.cp-meta-muted {
+  color: var(--ink-muted);
 }
 .cp-prop-tbl {
   width: 100%;
@@ -3939,7 +3953,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       CP_DATA = window.__CROSSPROBE_DATA__;
       setupFromData();
     } else {
-      schProps.innerHTML = '<div style="padding:12px;color:#9CA3AF;line-height:1.5;">No design files loaded.<br/>Open <strong>Add new files</strong> to drop or select VisECAD (<code>.ccz</code>) or Generic (SCH PDF, Fabrication output file, BOM, Netlist) files.</div>';
+      schProps.innerHTML = '<div class="cp-empty-state">No design files loaded.<br/>Open <strong>Add new files</strong> to drop or select VisECAD (<code>.ccz</code>) or Generic (SCH PDF, Fabrication output file, BOM, Netlist) files.</div>';
     }
   }
 
@@ -4033,7 +4047,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       activeLayerLbl.textContent = '—';
       activeLayerLbl.title = '';
       activeLayerLbl.classList.remove('cp-layer-sm');
-      kcLayersList.innerHTML = '<div style="padding:10px;color:#9CA3AF;font-size:11.5px;">No PCB file loaded.</div>';
+      kcLayersList.innerHTML = '<div class="cp-empty-state" style="padding:10px;font-size:11.5px;">No PCB file loaded.</div>';
       buildKcObjectsPanel();
       kcNetsList.innerHTML = '';
       kcNetClasses.innerHTML = '';
@@ -4425,11 +4439,11 @@ window.initAccessibleTablist = initAccessibleTablist;
             ${np ? propRow('Symbol Pins', String(np)) : ''}
           </table>
         </details>
-        <div style="padding:8px;color:#9CA3AF;font-size:11px;line-height:1.45;">
+        <div class="cp-helper-text">
           Click a symbol, pin, wire trace, or net label to ${hasPcb ? 'cross-probe' : 'inspect'}.<br/>
           <strong>Shift + Click</strong>: multi-select.<br/>
           <strong>Esc</strong> or empty click: clear selection.
-        </div>` : `<div style="padding:12px;color:#9CA3AF;font-size:11.5px;line-height:1.5;">No schematic loaded (PCB-only mode).</div>`;
+        </div>` : `<div class="cp-empty-state" style="font-size:11.5px;">No schematic loaded (PCB-only mode).</div>`;
 
       const pcbNetCount = (CP_DATA.pcb?.nets || []).filter(n => n && n !== '$NONE$').length;
       const pcbCompCount = (CP_DATA.pcb?.components || []).length;
@@ -4445,11 +4459,11 @@ window.initAccessibleTablist = initAccessibleTablist;
             ${propRow('Layers', String(pcbLayerCount))}
           </table>
         </details>
-        <div style="padding:8px;color:#9CA3AF;font-size:11px;line-height:1.45;">
+        <div class="cp-helper-text">
           Click a footprint, pad, track, or copper zone to inspect properties.<br/>
           <strong>Shift + Click</strong>: multi-select.<br/>
           <strong>Esc</strong> or empty click: clear selection.
-        </div>` : `<div style="padding:12px;color:#9CA3AF;font-size:11.5px;line-height:1.5;">No PCB file loaded (Schematic-only mode).</div>`;
+        </div>` : `<div class="cp-empty-state" style="font-size:11.5px;">No PCB file loaded (Schematic-only mode).</div>`;
 
       setPropsOutputs(
         hasSch ? 'Schematic Sheet' : 'Board Info',
@@ -4608,7 +4622,7 @@ window.initAccessibleTablist = initAccessibleTablist;
           <div style="padding:6px 8px;display:flex;flex-wrap:wrap;gap:4px;">
             ${comps.slice(0, 36).map(r => `<button type="button" class="cp-kc-link-btn" data-jump-comp="${escHtml(r)}">${escHtml(r)}</button>`).join('')}
           </div>
-          ${edifPins.length ? `<div style="padding:2px 8px 8px;font-size:10.5px;color:#9CA3AF;font-family:var(--font-mono);">Pins (${edifPins.length}): ${escHtml(edifPins.slice(0, 14).join(', '))}${edifPins.length > 14 ? '…' : ''}</div>` : ''}
+          ${edifPins.length ? `<div class="cp-meta-muted" style="padding:2px 8px 8px;font-size:10.5px;font-family:var(--font-mono);">Pins (${edifPins.length}): ${escHtml(edifPins.slice(0, 14).join(', '))}${edifPins.length > 14 ? '…' : ''}</div>` : ''}
         </details>`;
       setPropsOutputs(typeLbl, html);
     }
@@ -9786,7 +9800,7 @@ window.initAccessibleTablist = initAccessibleTablist;
     if (!view3dLayersList) return;
     const entries = get3dOrderedPcbLayerEntries();
     if (!entries.length) {
-      view3dLayersList.innerHTML = '<div style="padding:10px;color:#9CA3AF;font-size:11.5px;">No PCB file loaded.</div>';
+      view3dLayersList.innerHTML = '<div class="cp-empty-state" style="padding:10px;font-size:11.5px;">No PCB file loaded.</div>';
       if (view3dResetColorsBtn) view3dResetColorsBtn.hidden = true;
       return;
     }
@@ -11189,7 +11203,7 @@ window.initAccessibleTablist = initAccessibleTablist;
     if (!view3dNetsList) return;
     const nets = (CP_DATA?.pcb?.nets || []).filter(n => n && n !== '$NONE$');
     if (!nets.length) {
-      view3dNetsList.innerHTML = '<div style="padding:8px;color:#9CA3AF;font-size:11px;">No PCB nets loaded.</div>';
+      view3dNetsList.innerHTML = '<div class="cp-empty-state" style="padding:8px;font-size:11px;">No PCB nets loaded.</div>';
       return;
     }
     const q = (view3dNetFilter?.value || '').trim().toLowerCase();
@@ -11262,7 +11276,7 @@ window.initAccessibleTablist = initAccessibleTablist;
     const sc = v3d.pcbScene;
     if (!m && !sc) {
       view3dPropsType.textContent = '3D Model';
-      view3dProps.innerHTML = '<div style="padding:12px;color:#9CA3AF;line-height:1.5;">No PCB or 3D model loaded.<br/>Open <strong>Add new files</strong> to load PCB fabrication files or an optional 3D model file.</div>';
+      view3dProps.innerHTML = '<div class="cp-empty-state">No PCB or 3D model loaded.<br/>Open <strong>Add new files</strong> to load PCB fabrication files or an optional 3D model file.</div>';
       return;
     }
 
@@ -11396,7 +11410,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       ? m.components.map((c) => ({ refdes: c.refdes, side: c.side, pkg: c.packageName || (c.native ? '3D' : 'XY') }))
       : (CP_DATA?.pcb?.components || []).map((c) => ({ refdes: c.refdes, side: String(c.side || '').toLowerCase().startsWith('b') ? 'bottom' : 'top', pkg: c.pkg || 'PCB' }));
     if (!rawList.length) {
-      listEl.innerHTML = '<div style="padding:8px;color:#9CA3AF;font-size:11px;">No named or mapped components loaded.</div>';
+      listEl.innerHTML = '<div class="cp-empty-state" style="padding:8px;font-size:11px;">No named or mapped components loaded.</div>';
       return;
     }
     const q = (filterEl?.value || '').trim().toLowerCase();
@@ -11409,7 +11423,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       return `<div class="cp-kc-layer-row${active ? ' active' : ''}" ${dataAttr}="${escHtml(c.refdes)}" title="${escHtml(c.refdes)}${c.pkg ? ' · ' + escHtml(c.pkg) : ''}">` +
         `<span class="cp-kc-arrow">${sideBadge}</span>` +
         `<span class="cp-kc-lname">${escHtml(c.refdes)}</span>` +
-        `<span style="font-size:10px;color:#9CA3AF;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:96px;">${escHtml(c.pkg)}</span>` +
+        `<span class="cp-meta-muted" style="font-size:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:96px;">${escHtml(c.pkg)}</span>` +
         `</div>`;
     }).join('');
   }
@@ -16210,7 +16224,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       if (arCompList) arCompList.innerHTML = '';
       if (arNetsList) arNetsList.innerHTML = '';
       schHierarchy.innerHTML = '';
-      const emptyMsg = '<div style="padding:12px;color:#9CA3AF;line-height:1.5;">No design files loaded.<br/>Open <strong>Add new files</strong> to drop or select VisECAD (<code>.ccz</code>) or Generic (SCH PDF, Fabrication output file, BOM, Netlist) files.</div>';
+      const emptyMsg = '<div class="cp-empty-state">No design files loaded.<br/>Open <strong>Add new files</strong> to drop or select VisECAD (<code>.ccz</code>) or Generic (SCH PDF, Fabrication output file, BOM, Netlist) files.</div>';
       schPropsType.textContent = 'Schematic Sheet';
       schProps.innerHTML = emptyMsg;
       if (pcbPropsType) pcbPropsType.textContent = 'Board Info';
@@ -16873,9 +16887,9 @@ __PWA_HEAD_TAGS__
       line-height: 1.2;
     }
     :root[data-theme="light"] .gem-ver-badge {
-      border-color: rgba(5, 150, 105, 0.45);
+      border-color: rgba(4, 108, 78, 0.45);
       background: rgba(5, 150, 105, 0.08);
-      color: #059669;
+      color: #046C4E;
     }
     :root[data-theme="papal"] .gem-ver-badge {
       border-color: rgba(180, 83, 9, 0.45);
