@@ -19819,8 +19819,42 @@ __PWA_HEAD_TAGS__
       width: 100%;
       min-width: 0;
     }
+    .gem-updates-group {
+      width: 100%;
+      min-width: 0;
+    }
+    .gem-updates-group[hidden] {
+      display: none !important;
+    }
+    .gem-updates-row {
+      display: flex;
+      align-items: stretch;
+      gap: 10px;
+      width: 100%;
+    }
+    .gem-updates-row .gem-seg {
+      flex: 1;
+      min-width: 0;
+    }
+    .gem-btn.gem-update-check-btn {
+      flex-shrink: 0;
+      height: var(--ui-btn-height, 36px);
+      padding: 0 14px;
+      font-size: 12.5px;
+      white-space: nowrap;
+    }
+    .gem-update-check-status {
+      margin-top: 6px;
+      font-size: 11.5px;
+      line-height: 1.4;
+      color: var(--gem-muted);
+    }
+    .gem-update-check-status:empty {
+      display: none;
+    }
     @media (max-width: 440px) {
-      .gem-controls-row {
+      .gem-controls-row,
+      .gem-updates-row {
         flex-direction: column;
         align-items: stretch;
       }
@@ -19938,6 +19972,10 @@ __PWA_HEAD_TAGS__
     }
     .gem-btn:hover {
       background: var(--gem-hover);
+    }
+    .gem-btn:focus-visible {
+      outline: 2px solid var(--gem-ring, var(--primary));
+      outline-offset: 2px;
     }
     .gem-btn:disabled {
       opacity: 0.42;
@@ -21132,6 +21170,18 @@ __CROSSPROBE_PANEL_HTML__
         </div>
       </div>
 
+      <div class="gem-updates-group" id="gem-updates-group" hidden>
+        <span class="gem-field-lbl" id="gem-auto-update-lbl">Automatic update checks</span>
+        <div class="gem-updates-row">
+          <div class="gem-seg" id="gem-auto-update-seg" role="group" aria-labelledby="gem-auto-update-lbl">
+            <button type="button" class="gem-seg-btn active" id="gem-auto-update-on" data-gem-auto-update="on" aria-pressed="true">On</button>
+            <button type="button" class="gem-seg-btn" id="gem-auto-update-off" data-gem-auto-update="off" aria-pressed="false" tabindex="-1">Off</button>
+          </div>
+          <button type="button" class="gem-btn gem-update-check-btn" id="gem-check-update-btn" aria-label="Check for app updates now">Check now</button>
+        </div>
+        <div class="gem-update-check-status" id="gem-update-check-status" role="status" aria-live="polite"></div>
+      </div>
+
       <div class="gem-controls-row">
         <div class="gem-theme-group">
           <span class="gem-field-lbl">Theme</span>
@@ -21274,7 +21324,7 @@ __CROSSPROBE_PANEL_HTML__
       <h3>1. Operator and Jurisdiction</h3>
       <p><strong>Viktar Hryhoryeu</strong> (an independent private individual in Poland, with no registered business entity) develops and operates <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> on a non-commercial basis. This non-commercial operation applies only to the author&apos;s hosting and maintenance of the project and does not restrict your rights to use, modify, or redistribute the software&mdash;including for commercial purposes&mdash;under the Apache License, Version 2.0 (see Section 6). The laws of Poland and applicable European Union regulations govern these terms.</p>
       <h3>2. Local Processing, Storage, and Privacy</h3>
-      <p><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> processes all loaded files (schematics, PCB files, BOM files, netlists, and 3D models) only in the temporary memory (RAM) on your device. <strong>The app does not send or upload your files to any remote server.</strong> Live AR camera frames stay in local memory and are not recorded or transmitted. When necessary for speed, <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> can save processed data in isolated local storage (Origin Private File System, OPFS), which is cleared on exit or when loading a new design. For returning-user convenience, the app stores only the following preferences in browser <code>localStorage</code> on your device: UI theme preference (retained until you change it or clear local data), Live AR camera selection (retained for up to 30 days), and Live AR ArUco/ChArUco target configurations and per-camera lens calibration (retained for up to 90 days); expired AR entries are removed automatically on startup or read. Temporary engineering session state (saved PCB viewports and Live AR board alignment) is stored only in tab-scoped browser <code>sessionStorage</code> and is discarded automatically when the tab closes. You can erase all local browser data at any time through <strong>Settings &rarr; Clear Local Data</strong>, which stops active Live AR camera streams, clears loaded design data and AR reference rasters from memory, deletes OPFS (<code>derived/</code>), clears <code>localStorage</code> and <code>sessionStorage</code>, deletes all Cache Storage entries, and unregisters active Service Workers. On Windows and Linux desktop installations, the standalone launcher also keeps a local Chromium profile folder outside the web sandbox (<code>%LOCALAPPDATA%\xprobe\profile</code> on Windows and <code>~/.local/share/xprobe/profile</code> on Linux) that is preserved across normal reinstalls; you can remove it cleanly with the Windows <strong>xprobe (Reset Profile)</strong> shortcut or <code>--reset-profile</code> installer flag, or by running <code>~/.local/share/xprobe/launch.sh --reset-profile</code> on Linux. On macOS, the standalone <code>WKWebView</code> app stores persistent data outside <code>~/Applications/xprobe.app</code> in <code>~/Library/WebKit/top.jackdojade.xprobe</code>, <code>~/Library/Caches/top.jackdojade.xprobe</code>, and <code>~/Library/HTTPStorages/top.jackdojade.xprobe</code> across normal reinstalls; you can erase these directories cleanly by running <code>~/Applications/xprobe.app/Contents/Resources/reset-profile.sh</code> or passing <code>--reset-profile</code> to the installer <code>run.sh</code>. When you open the web version over HTTPS, the hosting service or CDN can temporarily record standard connection data (for example, IP address and browser type) for security and delivery.</p>
+      <p><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> processes all loaded files (schematics, PCB files, BOM files, netlists, and 3D models) only in the temporary memory (RAM) on your device. <strong>The app does not send or upload your files to any remote server.</strong> Live AR camera frames stay in local memory and are not recorded or transmitted. When necessary for speed, <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> can save processed data in isolated local storage (Origin Private File System, OPFS), which is cleared on exit or when loading a new design. For returning-user convenience, the app stores only the following preferences in browser <code>localStorage</code> on your device: UI theme preference (<code>sch_odb_viewer_theme_v1</code>), keyboard shortcut mode preference (<code>sch_odb_viewer_shortcut_mode_v1</code>), and hosted-PWA automatic update check preference (<code>sch_odb_viewer_auto_update_v1</code>) (each retained until you change it or clear local data), Live AR camera selection (<code>xprobe_ar_camera_id_v1</code>, retained for up to 30 days), and Live AR ArUco/ChArUco target configurations (<code>xprobe_ar_cfg_aruco_v1</code>, <code>xprobe_ar_cfg_charuco_v1</code>) and per-camera lens calibration (<code>xprobe_ar_calib_v1_*</code>) (retained for up to 90 days); expired AR entries are removed automatically on startup or read. Temporary engineering session state (saved PCB viewports and Live AR board alignment) is stored only in tab-scoped browser <code>sessionStorage</code> and is discarded automatically when the tab closes. You can erase all local browser data at any time through <strong>Settings &rarr; Clear Local Data</strong>, which stops active Live AR camera streams, clears loaded design data and AR reference rasters from memory, deletes OPFS (<code>derived/</code>), clears <code>localStorage</code> and <code>sessionStorage</code>, deletes all Cache Storage entries, and unregisters active Service Workers. On Windows and Linux desktop installations, the standalone launcher also keeps a local Chromium profile folder outside the web sandbox (<code>%LOCALAPPDATA%\xprobe\profile</code> on Windows and <code>~/.local/share/xprobe/profile</code> on Linux) that is preserved across normal reinstalls; you can remove it cleanly with the Windows <strong>xprobe (Reset Profile)</strong> shortcut or <code>--reset-profile</code> installer flag, or by running <code>~/.local/share/xprobe/launch.sh --reset-profile</code> on Linux. On macOS, the standalone <code>WKWebView</code> app stores persistent data outside <code>~/Applications/xprobe.app</code> in <code>~/Library/WebKit/top.jackdojade.xprobe</code>, <code>~/Library/Caches/top.jackdojade.xprobe</code>, and <code>~/Library/HTTPStorages/top.jackdojade.xprobe</code> across normal reinstalls; you can erase these directories cleanly by running <code>~/Applications/xprobe.app/Contents/Resources/reset-profile.sh</code> or passing <code>--reset-profile</code> to the installer <code>run.sh</code>. When you open the web version over HTTPS, the hosting service or CDN can temporarily record standard connection data (for example, IP address and browser type) for security and delivery. In hosted web and installed PWA sessions, automatic update checks are enabled by default and request <code>./version.json</code> and <code>./sw.js</code> on startup, tab focus, network reconnect, and every 15 minutes while the tab is visible; each check sends standard HTTP connection metadata (such as IP address and browser User-Agent) to the origin host. You can disable automatic background update checks at any time in <strong>Settings &rarr; Automatic update checks</strong> and still run a manual update check on demand.</p>
       <h3>3. Cookies</h3>
       <p><strong><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> does not use cookies.</strong> The app does not store or read tracking, analytics, advertising, or session cookies.</p>
       <h3>4. Voluntary Support (buycoffee.to)</h3>
@@ -21726,6 +21776,12 @@ GEMINI_SHELL_JS = r"""
   const modalUpdateTitle = document.getElementById('gem-modal-update-title');
   const modalUpdateSub = document.getElementById('gem-modal-update-sub');
   const modalUpdateBtn = document.getElementById('gem-modal-update-btn');
+  const updatesGroup = document.getElementById('gem-updates-group');
+  const autoUpdateSegEl = document.getElementById('gem-auto-update-seg');
+  const autoUpdateOnBtn = document.getElementById('gem-auto-update-on');
+  const autoUpdateOffBtn = document.getElementById('gem-auto-update-off');
+  const checkUpdateBtn = document.getElementById('gem-check-update-btn');
+  const updateCheckStatus = document.getElementById('gem-update-check-status');
   const updateToast = document.getElementById('gem-update-toast');
   const updateToastTitle = document.getElementById('gem-update-toast-title');
   const updateToastSub = document.getElementById('gem-update-toast-sub');
@@ -21776,6 +21832,43 @@ GEMINI_SHELL_JS = r"""
   }
 
   syncInstallUiState();
+
+  const AUTO_UPDATE_KEY = 'sch_odb_viewer_auto_update_v1';
+
+  function readAutoUpdateEnabled() {
+    try {
+      return localStorage.getItem(AUTO_UPDATE_KEY) !== 'off';
+    } catch (_) {
+      return true;
+    }
+  }
+
+  let autoUpdateChecksEnabled = readAutoUpdateEnabled();
+
+  function syncAutoUpdateUi() {
+    if (updatesGroup) updatesGroup.hidden = !isHostedPwa;
+    if (autoUpdateOnBtn) {
+      autoUpdateOnBtn.classList.toggle('active', autoUpdateChecksEnabled);
+      autoUpdateOnBtn.setAttribute('aria-pressed', String(autoUpdateChecksEnabled));
+    }
+    if (autoUpdateOffBtn) {
+      autoUpdateOffBtn.classList.toggle('active', !autoUpdateChecksEnabled);
+      autoUpdateOffBtn.setAttribute('aria-pressed', String(!autoUpdateChecksEnabled));
+    }
+    syncSegGroupRovingTabindex(autoUpdateSegEl);
+  }
+
+  function applyAutoUpdateChecks(enabled, opts = {}) {
+    autoUpdateChecksEnabled = enabled !== false;
+    syncAutoUpdateUi();
+    if (!opts.skipPersist) {
+      try {
+        localStorage.setItem(AUTO_UPDATE_KEY, autoUpdateChecksEnabled ? 'on' : 'off');
+      } catch (_) {}
+    }
+  }
+
+  syncAutoUpdateUi();
 
   const currentAppVersion = String(window.__APP_VERSION__ || '').trim();
   const currentAppBuild = String(window.__APP_BUILD__ || '').trim();
@@ -21891,15 +21984,58 @@ GEMINI_SHELL_JS = r"""
     });
   }
 
-  async function checkForAppUpdate() {
+  function attachServiceWorkerRegistration(reg) {
+    if (!reg) return;
+    const isNewReg = swRegistration !== reg;
+    swRegistration = reg;
+    if (reg.waiting) {
+      waitingWorker = reg.waiting;
+      presentUpdateProposition();
+    }
+    if (reg.installing) {
+      trackInstallingWorker(reg.installing);
+    }
+    if (isNewReg && typeof reg.addEventListener === 'function') {
+      reg.addEventListener('updatefound', () => {
+        if (reg.installing) trackInstallingWorker(reg.installing);
+      });
+    }
+  }
+
+  async function ensureServiceWorkerRegistered() {
+    if (!isHostedPwa || !('serviceWorker' in navigator)) return null;
+    if (swRegistration) return swRegistration;
+    try {
+      const reg = await navigator.serviceWorker.register('./sw.js', { scope: './', updateViaCache: 'none' });
+      attachServiceWorkerRegistration(reg);
+      return reg;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function checkForAppUpdate(opts = {}) {
     if (!isHostedPwa) return false;
+    const manual = !!opts.manual;
+    if (!manual && !autoUpdateChecksEnabled) return false;
     const now = Date.now();
-    if ((now - lastUpdateCheckAt) < 30000) return false;
+    if (!manual && (now - lastUpdateCheckAt) < 30000) return false;
     if (checkInFlight) return checkInFlight;
 
     lastUpdateCheckAt = now;
+    if (manual) {
+      dismissedVersionKey = '';
+      if (checkUpdateBtn) {
+        checkUpdateBtn.disabled = true;
+        checkUpdateBtn.textContent = 'Checking…';
+      }
+      if (updateCheckStatus) updateCheckStatus.textContent = 'Checking for updates…';
+    }
     checkInFlight = (async () => {
       try {
+        if (manual && !swRegistration && 'serviceWorker' in navigator) {
+          await ensureServiceWorkerRegistered();
+        }
         const [remoteInfo] = await Promise.all([
           fetchRemoteVersion(),
           swRegistration ? swRegistration.update().catch(() => null) : Promise.resolve(null),
@@ -21915,8 +22051,23 @@ GEMINI_SHELL_JS = r"""
         }
         const found = !!waitingWorker || isRemoteNewer(detectedRemoteVersion);
         presentUpdateProposition();
+        if (manual && updateCheckStatus) {
+          if (found) {
+            updateCheckStatus.textContent = 'Update available — install above.';
+          } else if (remoteInfo) {
+            updateCheckStatus.textContent = currentAppVersion
+              ? `Up to date (v${currentAppVersion}).`
+              : 'Up to date.';
+          } else {
+            updateCheckStatus.textContent = 'Could not reach update server. Check your connection and try again.';
+          }
+        }
         return found;
       } finally {
+        if (manual && checkUpdateBtn) {
+          checkUpdateBtn.disabled = false;
+          checkUpdateBtn.textContent = 'Check now';
+        }
         checkInFlight = null;
       }
     })();
@@ -22018,6 +22169,25 @@ GEMINI_SHELL_JS = r"""
         if (updateToast) updateToast.hidden = true;
       });
     }
+    if (autoUpdateOnBtn) {
+      autoUpdateOnBtn.addEventListener('click', () => {
+        applyAutoUpdateChecks(true);
+        if (updateCheckStatus) updateCheckStatus.textContent = '';
+        if (!swRegistration) ensureServiceWorkerRegistered();
+      });
+    }
+    if (autoUpdateOffBtn) {
+      autoUpdateOffBtn.addEventListener('click', () => {
+        applyAutoUpdateChecks(false);
+        if (updateCheckStatus) updateCheckStatus.textContent = '';
+      });
+    }
+    initAccessibleSegGroup(autoUpdateSegEl);
+    if (checkUpdateBtn) {
+      checkUpdateBtn.addEventListener('click', () => {
+        checkForAppUpdate({ manual: true });
+      });
+    }
 
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -22026,35 +22196,30 @@ GEMINI_SHELL_JS = r"""
           location.reload();
         }
       });
-      navigator.serviceWorker
-        .register('./sw.js', { scope: './', updateViaCache: 'none' })
-        .then((reg) => {
-          swRegistration = reg;
-          if (reg.waiting) {
-            waitingWorker = reg.waiting;
-            presentUpdateProposition();
-          }
-          if (reg.installing) {
-            trackInstallingWorker(reg.installing);
-          }
-          reg.addEventListener('updatefound', () => {
-            if (reg.installing) trackInstallingWorker(reg.installing);
-          });
-          checkForAppUpdate();
-        })
-        .catch(() => {
+      if (autoUpdateChecksEnabled) {
+        ensureServiceWorkerRegistered().then(() => {
           checkForAppUpdate();
         });
-    } else {
+      } else if (typeof navigator.serviceWorker.getRegistration === 'function') {
+        navigator.serviceWorker
+          .getRegistration('./')
+          .then((reg) => {
+            if (reg) attachServiceWorkerRegistration(reg);
+          })
+          .catch(() => {});
+      }
+    } else if (autoUpdateChecksEnabled) {
       checkForAppUpdate();
     }
 
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') checkForAppUpdate();
+      if (document.visibilityState === 'visible' && autoUpdateChecksEnabled) checkForAppUpdate();
     });
-    window.addEventListener('online', () => checkForAppUpdate());
+    window.addEventListener('online', () => {
+      if (autoUpdateChecksEnabled) checkForAppUpdate();
+    });
     setInterval(() => {
-      if (document.visibilityState === 'visible') checkForAppUpdate();
+      if (document.visibilityState === 'visible' && autoUpdateChecksEnabled) checkForAppUpdate();
     }, 15 * 60 * 1000);
   }
 
@@ -23826,6 +23991,7 @@ GEMINI_SHELL_JS = r"""
       localStorage.removeItem(LEGACY_FOLDER_KEY);
       localStorage.removeItem(THEME_KEY);
       localStorage.removeItem(SHORTCUT_MODE_KEY);
+      localStorage.removeItem(AUTO_UPDATE_KEY);
       AR_SETTINGS_LS_KEYS.forEach((k) => localStorage.removeItem(k));
     } catch (_) {}
     clearStorageByPrefixes(localStorage, ENGINEERING_LS_PREFIXES.concat(AR_SETTINGS_LS_PREFIXES));
@@ -23860,6 +24026,8 @@ GEMINI_SHELL_JS = r"""
       } catch (_) {}
       applyTheme('auto', { skipPersist: true });
       applyShortcutMode('standard', { skipPersist: true });
+      applyAutoUpdateChecks(true, { skipPersist: true });
+      if (updateCheckStatus) updateCheckStatus.textContent = '';
       try { window.__CP_API__?.clearArSettingsState?.(); } catch (_) {}
       stagedFiles = { sch: null, odb: null, bom: null, netlist: null, schCcz: null, pcbCcz: null, model3d: null, model3dLib: null };
       setDropzoneReady(false);
