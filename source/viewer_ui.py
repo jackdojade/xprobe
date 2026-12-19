@@ -353,7 +353,6 @@ body.cp-fullwidth #panel-cross-probe {
 .cp-pane-mode-opt:hover,
 .cp-pane-mode-opt:focus-visible {
   background: var(--gem-hover, rgba(255, 255, 255, 0.08));
-  outline: none;
 }
 .cp-pane-mode-opt.selected {
   font-weight: 600;
@@ -490,7 +489,6 @@ body.cp-fullwidth #panel-cross-probe {
   background: var(--vc-home-hover-bg);
   color: var(--vc-home-hover-fg);
   border-color: var(--vc-hover-fill);
-  outline: none;
 }
 .cp-vc-iso.active {
   background: var(--vc-active-fill);
@@ -522,7 +520,6 @@ body.cp-fullwidth #panel-cross-probe {
 }
 .cp-vc-btn {
   cursor: pointer;
-  outline: none;
 }
 .cp-vc-poly {
   stroke: none;
@@ -1826,7 +1823,6 @@ body.cp-fullwidth #panel-cross-probe {
 .ar-info-tip:focus-visible {
   border-color: var(--primary);
   color: var(--primary);
-  outline: none;
 }
 .ar-floating-tip {
   position: fixed;
@@ -16317,6 +16313,7 @@ __PWA_HEAD_TAGS__
       --gem-ink: #E3E3E3;
       --gem-muted: #C4C7C5;
       --gem-ring: #A8C7FA;
+      --focus-ring: var(--gem-ring);
       --gem-tooltip-bg: #E3E3E3;
       --gem-tooltip-ink: #1F1F1F;
 
@@ -16356,6 +16353,7 @@ __PWA_HEAD_TAGS__
       --gem-ink: #1F1F1F;
       --gem-muted: #444746;
       --gem-ring: #0B57D0;
+      --focus-ring: var(--gem-ring);
       --gem-tooltip-bg: #1F1F1F;
       --gem-tooltip-ink: #FFFFFF;
 
@@ -16384,6 +16382,7 @@ __PWA_HEAD_TAGS__
       --gem-ink: #2B1D00;
       --gem-muted: #714E00;
       --gem-ring: #B45309;
+      --focus-ring: var(--gem-ring);
       --gem-tooltip-bg: #3B2600;
       --gem-tooltip-ink: #FFFDF5;
 
@@ -16411,6 +16410,21 @@ __PWA_HEAD_TAGS__
     }
     button, input, select, textarea {
       font-family: inherit;
+    }
+    button:focus-visible,
+    a:focus-visible,
+    input:focus-visible,
+    select:focus-visible,
+    textarea:focus-visible,
+    [tabindex]:focus-visible,
+    [role="button"]:focus-visible {
+      outline: 2px solid var(--focus-ring);
+      outline-offset: 2px;
+    }
+    .gem-search-modal :is(button, a, input, select, textarea, [tabindex], [role="button"]):focus-visible,
+    .gem-sidebar :is(button, a, input, select, textarea, [tabindex], [role="button"]):focus-visible,
+    .gem-topbar :is(button, a, input, select, textarea, [tabindex], [role="button"]):focus-visible {
+      outline-offset: -2px;
     }
 
     .gem-shell {
@@ -16589,7 +16603,6 @@ __PWA_HEAD_TAGS__
     .gem-top-btn:focus-visible {
       background: var(--gem-hover);
       color: var(--gem-ink);
-      outline: none;
     }
     .gem-top-btn svg {
       width: 20px;
@@ -16714,7 +16727,6 @@ __PWA_HEAD_TAGS__
     .gem-nav-row:focus-visible {
       background: var(--gem-hover);
       color: var(--gem-ink);
-      outline: none;
     }
     .gem-nav-row.active {
       background: var(--gem-hover);
@@ -16778,7 +16790,6 @@ __PWA_HEAD_TAGS__
     .gem-search-collapsed-btn:focus-visible {
       background: var(--gem-hover);
       color: var(--gem-ink);
-      outline: none;
     }
     .gem-search-collapsed-btn svg {
       width: 20px;
@@ -17338,7 +17349,6 @@ __PWA_HEAD_TAGS__
       flex: 1;
       min-width: 0;
       border: none;
-      outline: none;
       background: transparent;
       color: var(--gem-ink);
       font-family: var(--font-sans);
@@ -17372,7 +17382,6 @@ __PWA_HEAD_TAGS__
     .gem-search-clear-btn:hover,
     .gem-search-clear-btn:focus-visible {
       background: var(--gem-hover);
-      outline: none;
     }
     .gem-search-close-btn {
       width: 36px;
@@ -17393,7 +17402,6 @@ __PWA_HEAD_TAGS__
     .gem-search-close-btn:focus-visible {
       background: var(--gem-hover);
       color: var(--gem-ink);
-      outline: none;
     }
     .gem-search-close-btn svg {
       width: 20px;
@@ -17561,7 +17569,6 @@ __PWA_HEAD_TAGS__
     .gem-topbar-menu-btn:focus-visible {
       background: var(--gem-hover);
       border-color: color-mix(in srgb, var(--gem-ring) 42%, transparent);
-      outline: none;
     }
     .gem-topbar-menu-btn .gem-logo-svg {
       width: 24px;
@@ -17594,7 +17601,6 @@ __PWA_HEAD_TAGS__
     .gem-topbar-mode-btn[aria-expanded="true"] {
       background: var(--gem-hover);
       border-color: color-mix(in srgb, var(--gem-ring) 42%, transparent);
-      outline: none;
     }
     .gem-topbar-title {
       font-family: 'Space Grotesk', var(--font-sans);
@@ -17666,7 +17672,6 @@ __PWA_HEAD_TAGS__
       background: var(--gem-hover);
       color: var(--gem-ink);
       border-color: color-mix(in srgb, var(--gem-ring) 42%, transparent);
-      outline: none;
     }
     .gem-topbar-add-btn svg,
     .gem-topbar-more-btn svg {
@@ -17736,7 +17741,6 @@ __PWA_HEAD_TAGS__
     .gem-topbar-popup-item:hover,
     .gem-topbar-popup-item:focus-visible {
       background: var(--gem-hover);
-      outline: none;
     }
     .gem-topbar-popup-item:disabled {
       opacity: 0.35;
@@ -18096,7 +18100,6 @@ __PWA_HEAD_TAGS__
     .gem-dropzone:focus-visible {
       border-color: var(--gem-ring);
       background: var(--gem-hover);
-      outline: none;
       box-shadow: 0 0 0 2px rgba(138, 180, 248, 0.2);
     }
     .gem-dropzone.is-dragover {
@@ -18245,7 +18248,6 @@ __PWA_HEAD_TAGS__
     }
     .gem-folder-status.is-actionable:hover,
     .gem-folder-status.is-actionable:focus-visible {
-      outline: none;
       border-color: var(--gem-ring);
       background: color-mix(in srgb, var(--gem-ring) 14%, var(--gem-surface));
       box-shadow: 0 0 0 2px color-mix(in srgb, var(--gem-ring) 24%, transparent);
