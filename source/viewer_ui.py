@@ -65,6 +65,12 @@ body.cp-fullwidth #panel-cross-probe {
 .cp-pane-left {
   flex: 0 0 50%;
   background: var(--surface);
+  transition: flex-basis 0.28s cubic-bezier(0.2, 0, 0, 1);
+}
+.cp-pane-left.resizing,
+.cp-split[data-split-dir="horizontal"] .cp-pane-left,
+.cp-split:not([data-view-mode="split"]) .cp-pane-left {
+  transition: none !important;
 }
 .cp-pane-right {
   flex: 1 1 50%;
@@ -170,10 +176,14 @@ body.cp-fullwidth #panel-cross-probe {
   touch-action: manipulation;
   transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
 }
-.cp-splitter-step-btn:hover {
+.cp-splitter-step-btn:hover:not(:disabled) {
   background: var(--primary);
   color: var(--primary-ink, #062E6F);
   border-color: var(--primary);
+}
+.cp-splitter-step-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
 }
 .cp-splitter-step-btn:focus-visible {
   outline: 2px solid var(--gem-ring, var(--primary));
@@ -9398,7 +9408,28 @@ window.initAccessibleTablist = initAccessibleTablist;
       incBtn = btns[1] || null;
     }
 
-    function syncAria(valOverride) {
+    function syncStepButtons(clamped, bounds, handleDisabled) {
+      const atMin = handleDisabled || clamped <= bounds.min + 0.05;
+      const atMax = handleDisabled || clamped >= bounds.max - 0.05;
+      if (decBtn) {
+        if (atMin && !handleDisabled && document.activeElement === decBtn) {
+          handle.focus();
+        }
+        decBtn.disabled = atMin;
+        if (handleDisabled) decBtn.tabIndex = -1;
+        else decBtn.removeAttribute('tabindex');
+      }
+      if (incBtn) {
+        if (atMax && !handleDisabled && document.activeElement === incBtn) {
+          handle.focus();
+        }
+        incBtn.disabled = atMax;
+        if (handleDisabled) incBtn.tabIndex = -1;
+        else incBtn.removeAttribute('tabindex');
+      }
+    }
+
+    function syncAria(valOverride, disabledOverride) {
       const bounds = cfg.getBounds();
       const rawVal = typeof valOverride === 'number' && Number.isFinite(valOverride)
         ? valOverride
@@ -9409,6 +9440,10 @@ window.initAccessibleTablist = initAccessibleTablist;
       handle.setAttribute('aria-valuemax', String(Math.round(bounds.max)));
       handle.setAttribute('aria-valuenow', String(rounded));
       handle.setAttribute('aria-valuetext', formatValueText(rounded));
+      const handleDisabled = typeof disabledOverride === 'boolean'
+        ? disabledOverride
+        : (isDisabled() || handle.getAttribute('aria-disabled') === 'true');
+      syncStepButtons(clamped, bounds, handleDisabled);
       return clamped;
     }
 
@@ -9425,8 +9460,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       } else {
         handle.setAttribute('tabindex', '0');
         handle.removeAttribute('aria-disabled');
-        if (decBtn) { decBtn.disabled = false; decBtn.removeAttribute('tabindex'); }
-        if (incBtn) { incBtn.disabled = false; incBtn.removeAttribute('tabindex'); }
+        syncAria(undefined, false);
       }
     }
 
@@ -9439,6 +9473,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       markPcbInteracting();
       resizeCanvases();
       scheduleRenderAll();
+      if (!fromDrag) schedulePanelResize();
     }
 
     function cyclePresets() {
@@ -9555,6 +9590,7 @@ window.initAccessibleTablist = initAccessibleTablist;
 
     syncDisabledState();
     syncAria();
+    window.addEventListener('resize', () => syncAria());
 
     return {
       syncAria,
@@ -9566,7 +9602,6 @@ window.initAccessibleTablist = initAccessibleTablist;
   function wireSidebarResizer(handle, sidebarEl, panelName) {
     if (!handle || !sidebarEl) return null;
     const labelName = panelName || 'sidebar panel';
-    let isDraggingSidebar = false;
     return initAccessibleSplitter({
       handle,
       ariaLabel: `Resize ${labelName}`,
@@ -9589,16 +9624,10 @@ window.initAccessibleTablist = initAccessibleTablist;
         if (rectW > 0) return Math.round(rectW);
         return bounds.defaultValue;
       },
-      setValue: (nextW, { fromDrag }) => {
+      setValue: (nextW) => {
         const rounded = Math.round(nextW);
-        if (!fromDrag) sidebarEl.classList.add('resizing');
         sidebarEl.style.width = `${rounded}px`;
         sidebarEl.style.flex = `0 0 ${rounded}px`;
-        if (!fromDrag) {
-          requestAnimationFrame(() => {
-            if (!isDraggingSidebar) sidebarEl.classList.remove('resizing');
-          });
-        }
         return rounded;
       },
       valueFromPointer: (e) => {
@@ -9615,11 +9644,9 @@ window.initAccessibleTablist = initAccessibleTablist;
       },
       formatValueText: (val) => `${val} pixels`,
       onDragStart: () => {
-        isDraggingSidebar = true;
         sidebarEl.classList.add('resizing');
       },
       onDragEnd: () => {
-        isDraggingSidebar = false;
         sidebarEl.classList.remove('resizing');
       },
     });
@@ -16766,7 +16793,21 @@ window.initAccessibleTablist = initAccessibleTablist;
     },
     getPresets: () => [30, 50, 70],
     formatValueText: (val) => `${val} percent`,
+    onDragStart: () => {
+      if (leftPane) leftPane.classList.add('resizing');
+    },
+    onDragEnd: () => {
+      if (leftPane) leftPane.classList.remove('resizing');
+    },
   });
+  if (leftPane) {
+    leftPane.addEventListener('transitionend', e => {
+      if (e.target === leftPane && e.propertyName === 'flex-basis') {
+        resizeCanvases();
+        renderAll();
+      }
+    });
+  }
 
   function syncTabState() {
     const isActive = panel.classList.contains('active');
@@ -21381,7 +21422,10 @@ GEMINI_SHELL_JS = r"""
       lastSplitDir = dir;
       cpSplitEl.setAttribute('data-split-dir', dir);
       if (cpLeftPane && currentViewMode === 'split') {
+        cpLeftPane.classList.add('resizing');
         cpLeftPane.style.flex = '0 0 50%';
+        void cpLeftPane.offsetWidth;
+        cpLeftPane.classList.remove('resizing');
       }
       window.__CP_API__?.syncMainSplitter?.(dir, 50);
       if (forceResize) triggerResize();
@@ -21494,7 +21538,10 @@ GEMINI_SHELL_JS = r"""
     if (cpSplitEl) {
       cpSplitEl.setAttribute('data-view-mode', m);
       if (m === 'split' && cpLeftPane) {
+        cpLeftPane.classList.add('resizing');
         cpLeftPane.style.flex = '0 0 50%';
+        void cpLeftPane.offsetWidth;
+        cpLeftPane.classList.remove('resizing');
         window.__CP_API__?.syncMainSplitter?.(cpSplitEl.getAttribute('data-split-dir') || lastSplitDir, 50);
       }
     }
