@@ -808,6 +808,13 @@ def _write_macos_all_in_one_installer(
             run_sh.write_text(txt, encoding="utf-8")
             os.chmod(run_sh, 0o755)
 
+        reset_sh = dst_contents / "Resources" / "reset-profile.sh"
+        if reset_sh.is_file():
+            reset_txt = reset_sh.read_text(encoding="utf-8")
+            reset_txt = re.sub(r"v\d+\.\d+\.\d+", f"v{version}", reset_txt)
+            reset_sh.write_text(reset_txt, encoding="utf-8")
+            os.chmod(reset_sh, 0o755)
+
         # Embed viewer/ (plus file://-only pdf.filemode.js) and AppIcon.icns
         embedded_viewer = dst_contents / "Resources" / "viewer"
         if embedded_viewer.exists():

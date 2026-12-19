@@ -7,7 +7,21 @@
 # its own Dock logo, Menu Bar, and Desktop icon (zero Terminal, zero server, zero browser chrome).
 set -euo pipefail
 
-INSTALLER_APP="${1:-}"
+INSTALLER_APP=""
+RESET_PROFILE=0
+for arg in "$@"; do
+  case "$arg" in
+    --reset-profile)
+      RESET_PROFILE=1
+      ;;
+    *)
+      if [ -z "$INSTALLER_APP" ]; then
+        INSTALLER_APP="$arg"
+      fi
+      ;;
+  esac
+done
+
 if [ -z "$INSTALLER_APP" ]; then
   RES_DIR="$(cd "$(dirname "$0")" && pwd)"
   INSTALLER_APP="$(cd "$RES_DIR/../.." && pwd)"
@@ -15,6 +29,7 @@ fi
 INSTALLER_APP="${INSTALLER_APP%/}"
 ROOT_DIR="$(cd "$INSTALLER_APP/.." && pwd)"
 APP_BIN="$INSTALLER_APP/Contents/Resources/SCH-PCB Viewer"
+RESET_SCRIPT_SRC="$INSTALLER_APP/Contents/Resources/reset-profile.sh"
 
 # Prefer embedded viewer/ inside this all-in-one .app bundle; fall back to sibling viewer/
 if [ -f "$INSTALLER_APP/Contents/Resources/viewer/index.html" ]; then
@@ -39,10 +54,15 @@ APP_VIEWER="$APP_RESOURCES/viewer"
 /bin/rm -rf "$APP_BUNDLE"
 /bin/mkdir -p "$APP_MACOS" "$APP_VIEWER"
 
-# 1. Install native universal WKWebView binary + viewer assets + macOS AppIcon.icns
+# 1. Install native universal WKWebView binary + viewer assets + reset-profile.sh + macOS AppIcon.icns
 /bin/cp "$APP_BIN" "$APP_MACOS/SCH-PCB Viewer"
 /bin/chmod +x "$APP_MACOS/SCH-PCB Viewer"
 /bin/cp -R "$SRC_VIEWER"/. "$APP_VIEWER/"
+
+if [ -f "$RESET_SCRIPT_SRC" ]; then
+  /bin/cp "$RESET_SCRIPT_SRC" "$APP_RESOURCES/reset-profile.sh"
+  /bin/chmod 0755 "$APP_RESOURCES/reset-profile.sh"
+fi
 
 if [ -f "$SRC_VIEWER/icons/app.icns" ]; then
   /bin/cp "$SRC_VIEWER/icons/app.icns" "$APP_RESOURCES/AppIcon.icns"
@@ -101,8 +121,22 @@ if [ -d "$HOME/Desktop" ]; then
   /bin/ln -s "$APP_BUNDLE" "$HOME/Desktop/xprobe.app"
 fi
 
+# 4b. Optionally reset persistent macOS WKWebView storage when --reset-profile is passed
+if [ "$RESET_PROFILE" -eq 1 ]; then
+  if [ -x "$APP_RESOURCES/reset-profile.sh" ]; then
+    "$APP_RESOURCES/reset-profile.sh"
+  elif [ -f "$RESET_SCRIPT_SRC" ]; then
+    /usr/bin/env bash "$RESET_SCRIPT_SRC"
+  else
+    echo "Error: Could not find reset-profile.sh helper script." >&2
+    exit 1
+  fi
+fi
+
 # 5. Offer immediate launch via native macOS dialog (no Terminal window)
-CHOICE="$(/usr/bin/osascript -e 'button returned of (display dialog "xprobe v1.0.3 has been installed to Applications and added to your Desktop." with title "xprobe Installed" buttons {"Done", "Launch Now"} default button "Launch Now")' 2>/dev/null || echo "Launch Now")"
-if [ "$CHOICE" = "Launch Now" ]; then
-  /usr/bin/open "$APP_BUNDLE"
+if [ "${XPROBE_NO_LAUNCH:-0}" != "1" ]; then
+  CHOICE="$(/usr/bin/osascript -e 'button returned of (display dialog "xprobe v1.0.3 has been installed to Applications and added to your Desktop." with title "xprobe Installed" buttons {"Done", "Launch Now"} default button "Launch Now")' 2>/dev/null || echo "Launch Now")"
+  if [ "$CHOICE" = "Launch Now" ]; then
+    /usr/bin/open "$APP_BUNDLE"
+  fi
 fi
