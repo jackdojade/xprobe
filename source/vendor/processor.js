@@ -207,11 +207,72 @@ function isNativeSchFileName(name) {
 }
 
 function isNativePcbFileName(name) {
-  return /\.(kicad_pcb|epcb|brd|dsn)$/i.test(String(name || ''));
+  return /\.(kicad_pcb|epcb|brd|dsn|mcm|dra)$/i.test(String(name || ''));
 }
 
 function isNativeCadFileName(name) {
   return isNativeSchFileName(name) || isNativePcbFileName(name);
+}
+
+function isKicadLibFileName(name) {
+  return /\.lib$/i.test(String(name || ''));
+}
+
+function matchCompanionKicadLibs(schFileName, schText, libFiles) {
+  const libs = Array.from(libFiles || []).filter((f) => f && isKicadLibFileName(f.name));
+  if (!libs.length) return [];
+  const schBase = String(schFileName || '').split(/[\\/]/).pop() || '';
+  const schStem = schBase.replace(/\.[^.]+$/, '').toLowerCase();
+  const stemCacheName = `${schStem}-cache.lib`;
+  const declared = [];
+  const lines = String(schText || '').split(/\r?\n/);
+  for (let i = 0; i < Math.min(lines.length, 200); i++) {
+    const m = lines[i].match(/^\s*LIBS\s*:\s*(.+?)\s*$/i);
+    if (!m) continue;
+    for (const part of m[1].split(',')) {
+      const nm = part.trim().replace(/\.lib$/i, '').toLowerCase();
+      if (nm) declared.push(`${nm}.lib`);
+    }
+  }
+  const byLow = (f) => (String(f.name || '').split(/[\\/]/).pop() || '').toLowerCase();
+  const ordered = [];
+  const seen = new Set();
+  const push = (f) => { if (!seen.has(f)) { seen.add(f); ordered.push(f); } };
+  // Priority 1: <schStem>-cache.lib
+  for (const f of libs) if (byLow(f) === stemCacheName) push(f);
+  // Priority 2: <libName>.lib matching LIBS:<libName> lines in .sch (order preserved)
+  for (const want of declared) {
+    for (const f of libs) if (byLow(f) === want) push(f);
+  }
+  // Priority 3: any *-cache.lib
+  for (const f of libs) if (byLow(f).endsWith('-cache.lib')) push(f);
+  // Priority 4: any other .lib in same folder/drop
+  for (const f of libs) push(f);
+  return ordered;
+}
+
+async function readCompanionLibTexts(schFile, libFiles) {
+  if (!libFiles || !libFiles.length) return [];
+  let schHead = '';
+  try {
+    const bytes = await readFileHeaderBytes(schFile, 65536);
+    schHead = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+  } catch (_) {}
+  const matched = matchCompanionKicadLibs(schFile?.name || '', schHead, libFiles);
+  const out = [];
+  const MAX_LIBS = 32;
+  const MAX_LIB_BYTES = 32 * 1024 * 1024;
+  for (const lf of matched) {
+    if (out.length >= MAX_LIBS) break;
+    if ((lf.size || 0) > MAX_LIB_BYTES) continue;
+    try {
+      const head = new TextDecoder('utf-8', { fatal: false }).decode(await readFileHeaderBytes(lf, 256)).replace(/^\uFEFF/, '');
+      if (!/^EESchema-LIBRARY\b/i.test(head.trimStart())) continue;
+      const text = await readFileTextUtf8(lf);
+      out.push({ name: lf.name || 'companion.lib', text });
+    } catch (_) {}
+  }
+  return out;
 }
 
 function is3dModelFileName(name) {
@@ -252,6 +313,7 @@ function discoverDesignFiles(fileList) {
       files: { sch: null, odb: null, bom: null, netlist: null, schCcz: null, pcbCcz: null, model3d: null, model3dLib: null },
       cczUnknown: [],
       cceFiles: [],
+      companionLibs: [],
       missing: ['SCH (Schematic PDF)', 'PCB (Fabrication output file)', 'BOM (Excel .xlsx)', 'NETLIST (Netlist file)'],
     };
   }
@@ -347,6 +409,7 @@ function discoverDesignFiles(fileList) {
   }
 
   const cceFiles = files.filter((f) => /\.cce$/i.test(f.name));
+  const companionLibs = files.filter((f) => isKicadLibFileName(f.name));
 
   const isNativeSch = Boolean(sch && isNativeSchFileName(sch.name));
   const isNativePcb = Boolean(odb && isNativePcbFileName(odb.name));
@@ -392,6 +455,7 @@ function discoverDesignFiles(fileList) {
     files: { sch, odb, bom, netlist, schCcz, pcbCcz, model3d, model3dLib },
     cczUnknown,
     cceFiles,
+    companionLibs,
     missing,
   };
 }
@@ -10099,10 +10163,14 @@ function isUnsupportedBinaryCadError(err) {
   return Boolean(err && err.isUnsupportedBinaryCad);
 }
 
+const MAX_CAD_FILE_BYTES = 128 * 1024 * 1024;
+const NATIVE_CAD_CACHE_TAG_RAW = '__NATIVE_CAD_CACHE_VERSION__';
+const NATIVE_CAD_CACHE_TAG = /^__.*__$/.test(NATIVE_CAD_CACHE_TAG_RAW) ? '' : NATIVE_CAD_CACHE_TAG_RAW;
 const NATIVE_CAD_PARSERS = new Map();
+let nativeCadLoadPromise = null;
 
 function registerNativeCadParser(id, spec) {
-  if (!id || !spec || typeof spec.parseText !== 'function') {
+  if (!id || !spec || (typeof spec.parseText !== 'function' && typeof spec.parseBytes !== 'function')) {
     throw new Error(`Invalid native CAD parser registration: ${id}`);
   }
   NATIVE_CAD_PARSERS.set(id, { id, ...spec });
@@ -10114,7 +10182,117 @@ function listNativeCadParsers() {
     role: p.role,
     label: p.label,
     extensions: [...(p.extensions || [])],
+    mode: typeof p.parseBytes === 'function' && typeof p.parseText !== 'function' ? 'binary' : 'text',
   }));
+}
+
+function resolveNativeCadBundleUrl() {
+  const rel = NATIVE_CAD_CACHE_TAG
+    ? `./vendor/native_cad.js?v=${encodeURIComponent(NATIVE_CAD_CACHE_TAG)}`
+    : './vendor/native_cad.js';
+  try {
+    if (typeof self !== 'undefined' && self.location && self.location.href && typeof importScripts === 'function') {
+      return new URL(rel, self.location.href).href;
+    }
+    if (typeof document !== 'undefined') {
+      const scripts = typeof document.querySelectorAll === 'function' ? document.querySelectorAll('script[src]') : [];
+      for (let i = scripts.length - 1; i >= 0; i--) {
+        const srcAttr = scripts[i].getAttribute('src') || scripts[i].src || '';
+        if (/(?:^|\/)processor\.js(?:[?#]|$)/.test(srcAttr)) {
+          const absProc = new URL(srcAttr, document.baseURI || location.href).href;
+          return new URL(rel, absProc).href;
+        }
+      }
+      if (document.baseURI) return new URL(rel, document.baseURI).href;
+    }
+    if (typeof location !== 'undefined' && location.href) {
+      return new URL(rel, location.href).href;
+    }
+  } catch (_) {}
+  return rel;
+}
+
+const NATIVE_CAD_HOST = {
+  loaded: false,
+  parsers: NATIVE_CAD_PARSERS,
+  registerParser: registerNativeCadParser,
+  listParsers: listNativeCadParsers,
+  createUnsupportedBinaryCadError,
+  isUnsupportedBinaryCadError,
+  helpers: {
+    isUnsafeKey,
+    roundNum,
+    createResourceLimitError,
+    isResourceLimitError,
+    COPPER_COLORS,
+    DRILL_COLORS,
+    MISC_LAYER_COLORS,
+    createNetRegistry,
+    chainProfileSegments,
+    computePcbBbox,
+    parseKicadSexprTree,
+    parseSimpleXml,
+    xmlChild,
+    xmlChildren,
+    splitFootprintLib,
+  },
+};
+global.__XPROBE_NATIVE_CAD__ = NATIVE_CAD_HOST;
+
+function loadNativeCadModule() {
+  if (NATIVE_CAD_HOST.loaded || NATIVE_CAD_PARSERS.size > 0) {
+    NATIVE_CAD_HOST.loaded = true;
+    return Promise.resolve(NATIVE_CAD_HOST);
+  }
+  if (nativeCadLoadPromise) return nativeCadLoadPromise;
+  const bundleUrl = resolveNativeCadBundleUrl();
+
+  // Web Worker path: synchronous importScripts relative to worker script URL
+  if (typeof importScripts === 'function') {
+    nativeCadLoadPromise = Promise.resolve().then(() => {
+      try {
+        importScripts(bundleUrl);
+      } catch (err) {
+        nativeCadLoadPromise = null;
+        throw new Error(`Failed to load native CAD parser module (${bundleUrl}): ${err?.message || err}`);
+      }
+      if (NATIVE_CAD_PARSERS.size === 0) {
+        nativeCadLoadPromise = null;
+        throw new Error(`Native CAD parser module loaded (${bundleUrl}) without registering any parsers.`);
+      }
+      NATIVE_CAD_HOST.loaded = true;
+      return NATIVE_CAD_HOST;
+    });
+    return nativeCadLoadPromise;
+  }
+
+  // Browser main thread path: inject <script> once
+  if (typeof document !== 'undefined' && typeof document.createElement === 'function' && document.head) {
+    nativeCadLoadPromise = new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = bundleUrl;
+      s.async = true;
+      s.onload = () => {
+        if (NATIVE_CAD_PARSERS.size === 0) {
+          nativeCadLoadPromise = null;
+          reject(new Error(`Native CAD parser module loaded (${bundleUrl}) without registering any parsers.`));
+          return;
+        }
+        NATIVE_CAD_HOST.loaded = true;
+        resolve(NATIVE_CAD_HOST);
+      };
+      s.onerror = () => {
+        nativeCadLoadPromise = null;
+        reject(new Error(`Failed to load native CAD parser module (${bundleUrl}).`));
+      };
+      document.head.appendChild(s);
+    });
+    return nativeCadLoadPromise;
+  }
+
+  return Promise.reject(
+    new Error('Native CAD parser bundle (./vendor/native_cad.js) is not loaded in this environment.')
+  );
 }
 
 async function readFileHeaderBytes(file, maxBytes = 8192) {
@@ -10145,7 +10323,18 @@ function detectUnsupportedBinaryCad(bytes, name = '') {
     bytes.length >= 4 &&
     bytes[0] === 0x10 && (bytes[1] === 0x00 || bytes[1] === 0x80 || bytes[1] === 0x02) &&
     (low.endsWith('.sch') || low.endsWith('.brd'));
-  // Cadence Allegro binary .brd (often starts with 0x00 0x14 / 0x00 0x13 or contains "Allegro" with NUL bytes)
+  // Cadence Allegro binary .brd/.mcm/.dra (u32 LE high16 in 0x0011..0x0017)
+  let allegroHintVer = '';
+  if (bytes.length >= 4 && (low.endsWith('.brd') || low.endsWith('.mcm') || low.endsWith('.dra'))) {
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, 4);
+    const high16 = dv.getUint32(0, true) >>> 16;
+    if (high16 === 0x0011) allegroHintVer = 'Allegro v14';
+    else if (high16 === 0x0012) allegroHintVer = 'Allegro v15';
+    else if (high16 === 0x0013) allegroHintVer = 'Allegro v16.x';
+    else if (high16 === 0x0014) allegroHintVer = 'Allegro v17.x';
+    else if (high16 === 0x0015) allegroHintVer = 'Allegro v18/v22';
+    else if (high16 === 0x0016 || high16 === 0x0017) allegroHintVer = 'Allegro v23+';
+  }
   let nulCount = 0;
   let ctrlCount = 0;
   const scanLen = Math.min(bytes.length, 2048);
@@ -10163,7 +10352,9 @@ function detectUnsupportedBinaryCad(bytes, name = '') {
     else vendorHint = ' (OLE2 binary CAD document — OrCAD/Altium)';
   } else if (isEagleBinary) {
     vendorHint = ' (legacy pre-v6 binary EAGLE format)';
-  } else if (low.endsWith('.brd')) {
+  } else if (allegroHintVer) {
+    vendorHint = ` (Cadence ${allegroHintVer} binary format)`;
+  } else if (low.endsWith('.brd') || low.endsWith('.mcm') || low.endsWith('.dra')) {
     vendorHint = ' (likely Cadence Allegro or proprietary binary .brd)';
   } else if (low.endsWith('.sch')) {
     vendorHint = ' (proprietary binary .sch)';
@@ -10184,8 +10375,27 @@ async function sniffNativeCadFormat(file) {
   const bytes = await readFileHeaderBytes(file, 8192);
   if (!bytes.length) return null;
 
+  // Disambiguate supported binary CAD headers before generic binary rejection
+  if (bytes.length >= 4 && (low.endsWith('.brd') || low.endsWith('.mcm') || low.endsWith('.dra'))) {
+    const magic = new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0, true);
+    if ((magic >>> 16) === 0x0013) {
+      return { kind: 'native', format: 'allegro-pcb', role: 'pcb', label: 'Cadence Allegro Binary PCB', binary: true };
+    }
+  }
+  if (
+    low.endsWith('.dsn') &&
+    bytes.length >= 512 &&
+    bytes[0] === 0xd0 && bytes[1] === 0xcf && bytes[2] === 0x11 && bytes[3] === 0xe0 &&
+    bytes[4] === 0xa1 && bytes[5] === 0xb1 && bytes[6] === 0x1a && bytes[7] === 0xe1
+  ) {
+    const sectorShift = new DataView(bytes.buffer, bytes.byteOffset, 32).getUint16(30, true);
+    if (sectorShift === 9 || sectorShift === 12) {
+      return { kind: 'native', format: 'orcad-sch', role: 'sch', label: 'OrCAD Capture Binary Schematic', binary: true };
+    }
+  }
+
   // Check for proprietary binary CAD headers on CAD-like extensions
-  if (/\.(kicad_sch|kicad_pcb|sch|brd|esch|epcb|dsn|xml)$/i.test(low)) {
+  if (/\.(kicad_sch|kicad_pcb|sch|brd|mcm|dra|esch|epcb|dsn|xml)$/i.test(low)) {
     const binMsg = detectUnsupportedBinaryCad(bytes, name);
     if (binMsg) {
       return { kind: 'unsupported-binary', format: null, role: null, message: binMsg };
@@ -10213,6 +10423,11 @@ async function sniffNativeCadFormat(file) {
     if (low.endsWith('.brd')) {
       return { kind: 'native', format: 'eagle-pcb', role: 'pcb', label: 'EAGLE / Fusion XML PCB' };
     }
+  }
+
+  // Legacy KiCad v4/v5 EESchema text schematic (.sch)
+  if (/^EESchema Schematic File Version\b/i.test(trimmed)) {
+    return { kind: 'native', format: 'kicad-sch-legacy', role: 'sch', label: 'KiCad Legacy Schematic' };
   }
 
   // S-expression formats: KiCad Schematic, KiCad PCB, Specctra DSN
@@ -10272,6 +10487,12 @@ async function parseNativeCadFile(file, opts = {}) {
   if (sniff.kind === 'unsupported-binary') {
     throw createUnsupportedBinaryCadError(sniff.message);
   }
+  if (file && (file.size || 0) > MAX_CAD_FILE_BYTES) {
+    throw createResourceLimitError(
+      `Native CAD file "${file.name || 'unknown'}" exceeds maximum allowed size (${Math.round(MAX_CAD_FILE_BYTES / (1024 * 1024))} MB).`
+    );
+  }
+  await loadNativeCadModule();
   const parser = NATIVE_CAD_PARSERS.get(sniff.format);
   if (!parser) {
     throw new Error(`No native CAD parser registered for format "${sniff.format}".`);
@@ -10279,8 +10500,20 @@ async function parseNativeCadFile(file, opts = {}) {
   if (opts.expectedRole && parser.role !== opts.expectedRole) {
     throw new Error(`File "${file?.name || ''}" is a ${parser.label} (${parser.role}), expected ${opts.expectedRole}.`);
   }
+  const useBytes = Boolean(
+    typeof parser.parseBytes === 'function' && (sniff.binary || typeof parser.parseText !== 'function')
+  );
+  if (useBytes) {
+    const ab = await file.arrayBuffer();
+    if (ab.byteLength > MAX_CAD_FILE_BYTES) {
+      throw createResourceLimitError(
+        `Native CAD file "${file?.name || 'unknown'}" exceeds maximum allowed size (${Math.round(MAX_CAD_FILE_BYTES / (1024 * 1024))} MB).`
+      );
+    }
+    return await parser.parseBytes(new Uint8Array(ab), file?.name || 'design', opts);
+  }
   const text = await readFileTextUtf8(file);
-  return parser.parseText(text, file?.name || 'design', opts);
+  return await parser.parseText(text, file?.name || 'design', opts);
 }
 
 // Shared lazy vector schematic runtime (used by native open EDA schematics)
@@ -10568,153 +10801,6 @@ function createVectorSchematicRuntime(sheetDrawSpecs) {
   };
 }
 
-function buildVectorSchematicResult(sourceName, sheets, schParts, schNetPins) {
-  const pagesOut = [];
-  const compPages = Object.create(null);
-  const netPages = Object.create(null);
-  const pinPages = Object.create(null);
-  const sheetDrawSpecs = [];
-  let defaultPageNum = 1;
-  let foundCompPage = false;
-
-  for (let idx = 0; idx < sheets.length; idx++) {
-    const sh = sheets[idx];
-    const p = idx + 1;
-    const drawPolys = sh.drawPolys || [];
-    const drawTexts = sh.drawTexts || [];
-    const rawHotspots = sh.rawHotspots || [];
-    const rawWires = sh.rawWires || new Map();
-    const rawPins = sh.rawPins || [];
-
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    const expand = (x, y) => {
-      if (!Number.isFinite(x) || !Number.isFinite(y)) return;
-      if (x < minX) minX = x;
-      if (x > maxX) maxX = x;
-      if (y < minY) minY = y;
-      if (y > maxY) maxY = y;
-    };
-    for (const pl of drawPolys) {
-      for (const pt of pl.pts || []) expand(pt[0], pt[1]);
-    }
-    for (const t of drawTexts) {
-      expand(t.x, t.y);
-      const estW = Math.max(2, String(t.text || '').length * (t.height || 1.27) * 0.65);
-      expand(t.x + estW, t.y + (t.height || 1.27));
-    }
-    for (const hs of rawHotspots) {
-      expand(hs.x0, hs.y0);
-      expand(hs.x1, hs.y1);
-    }
-    for (const pn of rawPins) {
-      expand(pn.x, pn.y);
-      expand(pn.bx, pn.by);
-    }
-    if (!Number.isFinite(minX) || maxX <= minX || maxY <= minY) {
-      minX = 0; minY = 0; maxX = 297; maxY = 210;
-    }
-    const padX = Math.max((maxX - minX) * 0.06, 4);
-    const padY = Math.max((maxY - minY) * 0.06, 4);
-    minX -= padX; maxX += padX; minY -= padY; maxY += padY;
-    const spanX = maxX - minX;
-    const spanY = maxY - minY;
-
-    const maxDim = 3200;
-    const scalePx = maxDim / Math.max(spanX, spanY);
-    const cw = Math.max(800, Math.round(spanX * scalePx));
-    const ch = Math.max(560, Math.round(spanY * scalePx));
-    sheetDrawSpecs.push({ page: p, cw, ch, minX, maxY, spanX, spanY, scalePx, drawPolys, drawTexts });
-
-    const normX = (x) => Math.max(0, Math.min(1, (x - minX) / spanX));
-    const normY = (y) => Math.max(0, Math.min(1, (maxY - y) / spanY));
-
-    const hotspots = [];
-    const seenHs = new Set();
-    for (const hs of rawHotspots) {
-      const x0 = normX(Math.min(hs.x0, hs.x1));
-      const x1 = normX(Math.max(hs.x0, hs.x1));
-      const y0 = normY(Math.max(hs.y0, hs.y1));
-      const y1 = normY(Math.min(hs.y0, hs.y1));
-      if (x1 - x0 <= 0.0002 || y1 - y0 <= 0.0002) continue;
-      const dKey = `${hs.k}|${hs.id}|${Math.round(x0 * 150)}|${Math.round(y0 * 150)}`;
-      if (seenHs.has(dKey)) continue;
-      seenHs.add(dKey);
-      hotspots.push({ k: hs.k, id: hs.id, b: [roundNum(x0, 5), roundNum(y0, 5), roundNum(x1, 5), roundNum(y1, 5)] });
-      if (!foundCompPage && hs.k === 'c') {
-        defaultPageNum = p;
-        foundCompPage = true;
-      }
-      const targetMap = hs.k === 'c' ? compPages : netPages;
-      if (!isUnsafeKey(hs.id)) {
-        if (!Object.prototype.hasOwnProperty.call(targetMap, hs.id)) targetMap[hs.id] = [];
-        if (!targetMap[hs.id].includes(p)) targetMap[hs.id].push(p);
-      }
-    }
-
-    const wires = [];
-    const wireEntries = rawWires instanceof Map ? Array.from(rawWires.entries()) : Object.entries(rawWires);
-    for (const [netName, segs] of wireEntries) {
-      const nSegs = segs.map(([x1, y1, x2, y2]) => [
-        roundNum(normX(x1), 5),
-        roundNum(normY(y1), 5),
-        roundNum(normX(x2), 5),
-        roundNum(normY(y2), 5),
-      ]);
-      if (!nSegs.length) continue;
-      wires.push({ net: netName, segs: nSegs });
-      if (!isUnsafeKey(netName)) {
-        if (!Object.prototype.hasOwnProperty.call(netPages, netName)) netPages[netName] = [];
-        if (!netPages[netName].includes(p)) netPages[netName].push(p);
-      }
-    }
-
-    const pins = rawPins.map((pn) => ({
-      ref: pn.ref,
-      pin: pn.pin,
-      port: pn.port || '',
-      net: pn.net || '',
-      x: roundNum(normX(pn.x), 5),
-      y: roundNum(normY(pn.y), 5),
-      bx: roundNum(normX(pn.bx), 5),
-      by: roundNum(normY(pn.by), 5),
-    }));
-    for (const pn of pins) {
-      const pid = `${pn.ref}.${pn.pin}`;
-      if (!isUnsafeKey(pid)) {
-        if (!Object.prototype.hasOwnProperty.call(pinPages, pid)) pinPages[pid] = [];
-        if (!pinPages[pid].includes(p)) pinPages[pid].push(p);
-      }
-      if (!isUnsafeKey(pn.ref)) {
-        if (!Object.prototype.hasOwnProperty.call(compPages, pn.ref)) compPages[pn.ref] = [];
-        if (!compPages[pn.ref].includes(p)) compPages[pn.ref].push(p);
-      }
-    }
-
-    pagesOut.push({
-      page: p,
-      title: sh.title || `Sheet ${p}`,
-      png: '',
-      width: cw,
-      height: ch,
-      hotspots,
-      wires,
-      pins,
-    });
-  }
-
-  return {
-    source: sourceName,
-    pages: pagesOut,
-    pageBlobs: [],
-    comp_pages: compPages,
-    net_pages: netPages,
-    pin_pages: pinPages,
-    schParts,
-    schNetPins,
-    sheetDrawSpecs,
-    defaultPageNum,
-  };
-}
 
 async function hydrateVectorSchematicRuntime(schematicRes, report) {
   if (!schematicRes || !schematicRes.sheetDrawSpecs) return schematicRes;
@@ -10730,2322 +10816,20 @@ async function hydrateVectorSchematicRuntime(schematicRes, report) {
   return schematicRes;
 }
 
-// 2D Schematic Electrical Connectivity Solver (Union-Find over endpoints + T-junctions)
-function solveSchematicConnectivity(wireSegs, labels, pins, tol = 0.15) {
-  const parent = [];
-  const makeSet = () => {
-    const id = parent.length;
-    parent.push(id);
-    return id;
-  };
-  const find = (a) => {
-    while (parent[a] !== a) {
-      parent[a] = parent[parent[a]];
-      a = parent[a];
-    }
-    return a;
-  };
-  const union = (a, b) => {
-    const ra = find(a);
-    const rb = find(b);
-    if (ra !== rb) parent[ra] = rb;
-  };
 
-  const cellSize = Math.max(tol * 2, 0.2);
-  const grid = new Map();
-  const points = []; // { x, y, nodeId }
-
-  const registerPoint = (x, y, nodeId) => {
-    const cx = Math.floor(x / cellSize);
-    const cy = Math.floor(y / cellSize);
-    for (let dx = -1; dx <= 1; dx++) {
-      for (let dy = -1; dy <= 1; dy++) {
-        const list = grid.get(`${cx + dx},${cy + dy}`);
-        if (!list) continue;
-        for (const pIdx of list) {
-          const pt = points[pIdx];
-          if (Math.hypot(pt.x - x, pt.y - y) <= tol) {
-            union(nodeId, pt.nodeId);
-          }
-        }
-      }
-    }
-    const idx = points.length;
-    points.push({ x, y, nodeId });
-    const k = `${cx},${cy}`;
-    if (!grid.has(k)) grid.set(k, []);
-    grid.get(k).push(idx);
-  };
-
-  const pointOnSeg = (px, py, x1, y1, x2, y2) => {
-    const minX = Math.min(x1, x2) - tol, maxX = Math.max(x1, x2) + tol;
-    const minY = Math.min(y1, y2) - tol, maxY = Math.max(y1, y2) + tol;
-    if (px < minX || px > maxX || py < minY || py > maxY) return false;
-    const dx = x2 - x1, dy = y2 - y1;
-    const lenSq = dx * dx + dy * dy;
-    if (lenSq < 1e-9) return Math.hypot(px - x1, py - y1) <= tol;
-    const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
-    return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy)) <= tol;
-  };
-
-  const wireNodes = [];
-  for (const w of wireSegs) {
-    const id = makeSet();
-    wireNodes.push(id);
-    registerPoint(w.x1, w.y1, id);
-    registerPoint(w.x2, w.y2, id);
-  }
-
-  const labelNodes = [];
-  for (const lb of labels) {
-    const id = makeSet();
-    labelNodes.push(id);
-    registerPoint(lb.x, lb.y, id);
-  }
-
-  const pinNodes = [];
-  for (const pn of pins) {
-    const id = makeSet();
-    pinNodes.push(id);
-    registerPoint(pn.x, pn.y, id);
-  }
-
-  // Connect labels and pins that land on the interior of a wire segment (T-junctions)
-  for (let wi = 0; wi < wireSegs.length; wi++) {
-    const w = wireSegs[wi];
-    const wId = wireNodes[wi];
-    for (let li = 0; li < labels.length; li++) {
-      if (pointOnSeg(labels[li].x, labels[li].y, w.x1, w.y1, w.x2, w.y2)) {
-        union(wId, labelNodes[li]);
-      }
-    }
-    for (let pi = 0; pi < pins.length; pi++) {
-      if (pointOnSeg(pins[pi].x, pins[pi].y, w.x1, w.y1, w.x2, w.y2)) {
-        union(wId, pinNodes[pi]);
-      }
-    }
-  }
-
-  // Merge same-named labels globally on the sheet (power symbols, global/local net labels)
-  const nameToNode = new Map();
-  for (let li = 0; li < labels.length; li++) {
-    const nm = String(labels[li].name || '').trim();
-    if (!nm) continue;
-    if (nameToNode.has(nm)) {
-      union(nameToNode.get(nm), labelNodes[li]);
-    } else {
-      nameToNode.set(nm, labelNodes[li]);
-    }
-  }
-
-  // Determine net name for each connected component
-  const rootToName = new Map();
-  for (let li = 0; li < labels.length; li++) {
-    const nm = String(labels[li].name || '').trim();
-    if (!nm) continue;
-    const r = find(labelNodes[li]);
-    if (!rootToName.has(r)) rootToName.set(r, nm);
-  }
-
-  // Assign deterministic names to unnamed nets connecting >=2 pins or wires
-  const rootPins = new Map();
-  for (let pi = 0; pi < pins.length; pi++) {
-    const r = find(pinNodes[pi]);
-    if (!rootPins.has(r)) rootPins.set(r, []);
-    rootPins.get(r).push(pins[pi]);
-  }
-  let autoIdx = 1;
-  for (const [r, pList] of rootPins.entries()) {
-    if (!rootToName.has(r) && pList.length >= 2) {
-      rootToName.set(r, `Net-(${pList[0].ref}-Pad${pList[0].pin})`);
-    }
-  }
-  for (let wi = 0; wi < wireSegs.length; wi++) {
-    const r = find(wireNodes[wi]);
-    if (!rootToName.has(r)) {
-      rootToName.set(r, `N$${autoIdx++}`);
-    }
-  }
-
-  const wireNetNames = wireNodes.map((id) => rootToName.get(find(id)) || '');
-  const pinNetNames = pinNodes.map((id) => rootToName.get(find(id)) || '');
-  return { wireNetNames, pinNetNames };
-}
-
-// Shared PCB Finalizer for native open EDA PCB parsers
-function finalizeNativePcb(sourceName, stepName, routeLayers, miscLayers, drillPads, boardRawLines, boardPolys, netReg, components, odbBom) {
-  const copperKeys = Array.from(routeLayers.keys()).sort((a, b) => {
-    const rank = (k) => {
-      const u = String(k || '').toUpperCase();
-      if (u === 'F.CU' || u === 'TOP' || u === 'L1' || u === '1') return 0;
-      if (u === 'B.CU' || u === 'BOTTOM' || u === '16') return 10000;
-      const m = u.match(/(\d+)/);
-      return m ? parseInt(m[1], 10) : 500;
-    };
-    return rank(a) - rank(b);
-  });
-
-  const topCopperName = copperKeys[0] || '';
-  const botCopperName = copperKeys.length >= 2 ? copperKeys[copperKeys.length - 1] : '';
-  const layersOut = [];
-  let copperIdx = 0;
-
-  if (miscLayers.silkTop && (miscLayers.silkTop.lines.length || miscLayers.silkTop.arcs.length || miscLayers.silkTop.polys.length)) {
-    layersOut.push({
-      name: miscLayers.silkTop.name || 'SILKSCREEN_TOP',
-      label: 'SILKSCREEN_TOP (Silk Screen)',
-      type: 'SILK_SCREEN',
-      group: 'silk_screen',
-      side: 'top',
-      color: MISC_LAYER_COLORS['f.silkscreen'] || '#FDE047',
-      start_layer: '',
-      end_layer: '',
-      pads: [],
-      lines: miscLayers.silkTop.lines,
-      arcs: miscLayers.silkTop.arcs || [],
-      polys: miscLayers.silkTop.polys || [],
-    });
-  }
-
-  for (const ck of copperKeys) {
-    const b = routeLayers.get(ck);
-    if (!b.pads.length && !b.lines.length && !b.arcs.length && !b.polys.length) continue;
-    const color = COPPER_COLORS[copperIdx % COPPER_COLORS.length];
-    copperIdx++;
-    const side = ck === topCopperName ? 'top' : ck === botCopperName ? 'bot' : 'inner';
-    layersOut.push({
-      name: ck,
-      label: `${ck} (Copper L${copperIdx})`,
-      type: 'SIGNAL',
-      group: 'copper',
-      side,
-      color,
-      start_layer: '',
-      end_layer: '',
-      pads: b.pads,
-      lines: b.lines,
-      arcs: b.arcs,
-      polys: b.polys,
-    });
-  }
-
-  if (miscLayers.silkBot && (miscLayers.silkBot.lines.length || miscLayers.silkBot.arcs.length || miscLayers.silkBot.polys.length)) {
-    layersOut.push({
-      name: miscLayers.silkBot.name || 'SILKSCREEN_BOTTOM',
-      label: 'SILKSCREEN_BOTTOM (Silk Screen)',
-      type: 'SILK_SCREEN',
-      group: 'silk_screen',
-      side: 'bot',
-      color: MISC_LAYER_COLORS['b.silkscreen'] || '#A3B86C',
-      start_layer: '',
-      end_layer: '',
-      pads: [],
-      lines: miscLayers.silkBot.lines,
-      arcs: miscLayers.silkBot.arcs || [],
-      polys: miscLayers.silkBot.polys || [],
-    });
-  }
-
-  if (drillPads.length) {
-    layersOut.push({
-      name: 'DRILL',
-      label: 'DRILL (Drill)',
-      type: 'DRILL',
-      group: 'drill',
-      side: 'both',
-      color: DRILL_COLORS[0],
-      start_layer: topCopperName,
-      end_layer: botCopperName,
-      pads: drillPads,
-      lines: [],
-      arcs: [],
-      polys: [],
-    });
-  }
-
-  let profileContours = [];
-  if (boardPolys && boardPolys.length) {
-    profileContours = boardPolys.map((pts) => (Array.isArray(pts) ? { i: 1, pts } : pts));
-  } else if (boardRawLines && boardRawLines.length) {
-    const segPolylines = boardRawLines.map((seg) =>
-      Array.isArray(seg[0]) ? seg : [[seg[0], seg[1]], [seg[2], seg[3]]]
-    );
-    profileContours = chainProfileSegments(segPolylines, 0.15);
-  }
-  const bbox = computePcbBbox(profileContours, layersOut);
-  if (!profileContours.length && bbox[2] > bbox[0] && bbox[3] > bbox[1]) {
-    profileContours = [{
-      i: 1,
-      pts: [
-        [bbox[0], bbox[1]],
-        [bbox[2], bbox[1]],
-        [bbox[2], bbox[3]],
-        [bbox[0], bbox[3]],
-        [bbox[0], bbox[1]],
-      ],
-    }];
-  }
-
-  return {
-    pcb: {
-      source: sourceName,
-      step: stepName || 'board',
-      bbox,
-      top_copper: topCopperName,
-      bot_copper: botCopperName,
-      profile: profileContours,
-      nets: netReg.netNames,
-      layers: layersOut,
-      components,
-    },
-    odbBom,
-  };
-}
-
-// ── S-expression helpers (shared by KiCad .kicad_sch, .kicad_pcb, Specctra .dsn) ──
-
-function sexprChild(node, tag) {
-  if (!Array.isArray(node)) return null;
-  for (let i = 1; i < node.length; i++) {
-    if (Array.isArray(node[i]) && node[i][0] === tag) return node[i];
-  }
-  return null;
-}
-
-function sexprChildren(node, tag) {
-  const out = [];
-  if (!Array.isArray(node)) return out;
-  for (let i = 1; i < node.length; i++) {
-    if (Array.isArray(node[i]) && node[i][0] === tag) out.push(node[i]);
-  }
-  return out;
-}
-
-function sexprNum(val, fallback = 0) {
-  const n = parseFloat(val);
-  return Number.isFinite(n) ? n : fallback;
-}
-
-function makeCirclePts(cx, cy, r, segs = 20) {
-  const pts = [];
-  for (let i = 0; i <= segs; i++) {
-    const a = (i / segs) * Math.PI * 2;
-    pts.push([roundNum(cx + r * Math.cos(a), 4), roundNum(cy + r * Math.sin(a), 4)]);
-  }
-  return pts;
-}
-
-// ── Adapter 1: KiCad Schematic (.kicad_sch) ─────────────────────────────────
-
-function parseKicadSchText(text, fileName) {
-  const tree = parseKicadSexprTree(String(text || '').replace(/^\uFEFF/, ''));
-  if (!Array.isArray(tree) || String(tree[0]).toLowerCase() !== 'kicad_sch') {
-    throw new Error(`Invalid KiCad schematic "${fileName}": expected (kicad_sch ...) root.`);
-  }
-
-  // 1. Parse lib_symbols (body graphics + pin definitions in Y-up symbol space)
-  const libSymbols = new Map();
-  const libSymsNode = sexprChild(tree, 'lib_symbols');
-  if (libSymsNode) {
-    for (const sym of sexprChildren(libSymsNode, 'symbol')) {
-      const libId = String(sym[1] || '');
-      if (!libId) continue;
-      const def = { polys: [], pins: [], isPower: Boolean(sexprChild(sym, 'power')) };
-      const collectUnit = (uNode) => {
-        for (const rect of sexprChildren(uNode, 'rectangle')) {
-          const st = sexprChild(rect, 'start');
-          const en = sexprChild(rect, 'end');
-          if (st && en) {
-            const x1 = sexprNum(st[1]), y1 = sexprNum(st[2]);
-            const x2 = sexprNum(en[1]), y2 = sexprNum(en[2]);
-            const fill = sexprChild(rect, 'fill');
-            const fType = fill ? sexprChild(fill, 'type') : null;
-            const filled = fType && fType[1] && fType[1] !== 'none';
-            def.polys.push({
-              pts: [[x1, y1], [x2, y1], [x2, y2], [x1, y2]],
-              closed: true,
-              filled: Boolean(filled),
-            });
-          }
-        }
-        for (const pl of sexprChildren(uNode, 'polyline')) {
-          const ptsNode = sexprChild(pl, 'pts');
-          if (!ptsNode) continue;
-          const pts = sexprChildren(ptsNode, 'xy').map((xy) => [sexprNum(xy[1]), sexprNum(xy[2])]);
-          if (pts.length >= 2) def.polys.push({ pts, closed: false, filled: false });
-        }
-        for (const cr of sexprChildren(uNode, 'circle')) {
-          const ct = sexprChild(cr, 'center');
-          const rd = sexprChild(cr, 'radius');
-          if (ct && rd) {
-            def.polys.push({ pts: makeCirclePts(sexprNum(ct[1]), sexprNum(ct[2]), Math.abs(sexprNum(rd[1])), 16), closed: true, filled: false });
-          }
-        }
-        for (const pn of sexprChildren(uNode, 'pin')) {
-          const at = sexprChild(pn, 'at');
-          const lenN = sexprChild(pn, 'length');
-          const nameN = sexprChild(pn, 'name');
-          const numN = sexprChild(pn, 'number');
-          if (!at) continue;
-          const px = sexprNum(at[1]), py = sexprNum(at[2]), pang = sexprNum(at[3], 0);
-          const plen = lenN ? sexprNum(lenN[1], 2.54) : 2.54;
-          const rad = (pang * Math.PI) / 180;
-          const bx = px + plen * Math.cos(rad);
-          const by = py + plen * Math.sin(rad);
-          def.pins.push({
-            number: numN ? String(numN[1] || '').trim() : '',
-            name: nameN ? String(nameN[1] || '').trim() : '',
-            x: px,
-            y: py,
-            bx,
-            by,
-          });
-        }
-      };
-      collectUnit(sym);
-      for (const sub of sexprChildren(sym, 'symbol')) collectUnit(sub);
-      libSymbols.set(libId, def);
-    }
-  }
-
-  const drawPolys = [];
-  const drawTexts = [];
-  const rawHotspots = [];
-  const wireSegs = [];
-  const labels = [];
-  const pins = [];
-  const schParts = Object.create(null);
-
-  // Sheet title from title_block
-  let sheetTitle = fileName.replace(/\.[^.]+$/, '');
-  const tb = sexprChild(tree, 'title_block');
-  if (tb) {
-    const tNode = sexprChild(tb, 'title');
-    if (tNode && tNode[1]) sheetTitle = String(tNode[1]).trim() || sheetTitle;
-  }
-
-  // 2. Wires & junctions (sheet coords are Y-down -> negate Y for Y-up world)
-  for (const w of sexprChildren(tree, 'wire')) {
-    const ptsNode = sexprChild(w, 'pts');
-    if (!ptsNode) continue;
-    const xys = sexprChildren(ptsNode, 'xy');
-    for (let i = 0; i < xys.length - 1; i++) {
-      const x1 = sexprNum(xys[i][1]), y1 = -sexprNum(xys[i][2]);
-      const x2 = sexprNum(xys[i + 1][1]), y2 = -sexprNum(xys[i + 1][2]);
-      wireSegs.push({ x1, y1, x2, y2 });
-      drawPolys.push({ pts: [[x1, y1], [x2, y2]], closed: false, filled: false, color: '#0F766E', width: 0.25 });
-    }
-  }
-
-  for (const jn of sexprChildren(tree, 'junction')) {
-    const at = sexprChild(jn, 'at');
-    if (!at) continue;
-    const jx = sexprNum(at[1]), jy = -sexprNum(at[2]);
-    drawPolys.push({ pts: makeCirclePts(jx, jy, 0.45, 10), closed: true, filled: true, color: '#0F766E', width: 0.2 });
-  }
-
-  // 3. Labels (local, global, hierarchical)
-  for (const tag of ['label', 'global_label', 'hierarchical_label']) {
-    for (const lb of sexprChildren(tree, tag)) {
-      const name = String(lb[1] || '').trim();
-      const at = sexprChild(lb, 'at');
-      if (!name || !at) continue;
-      const lx = sexprNum(at[1]), ly = -sexprNum(at[2]), lang = sexprNum(at[3], 0);
-      labels.push({ name, x: lx, y: ly });
-      const color = tag === 'label' ? '#0369A1' : '#7C3AED';
-      drawTexts.push({ x: lx, y: ly + 0.6, text: name, height: 1.27, angle: (lang * Math.PI) / 180, color, align: 0, valign: 0, bold: true });
-      const hw = Math.max(2.5, name.length * 0.9);
-      rawHotspots.push({ k: 'n', id: name, x0: lx - 1, y0: ly - 1.2, x1: lx + hw, y1: ly + 2.2 });
-    }
-  }
-
-  // 4. Placed symbols
-  for (const sym of sexprChildren(tree, 'symbol')) {
-    const libIdN = sexprChild(sym, 'lib_id');
-    const atN = sexprChild(sym, 'at');
-    if (!libIdN || !atN) continue;
-    const libId = String(libIdN[1] || '');
-    const sx = sexprNum(atN[1]), sy = sexprNum(atN[2]), srot = sexprNum(atN[3], 0);
-    const mirN = sexprChild(sym, 'mirror');
-    const mirAxis = mirN ? String(mirN[1] || '').toLowerCase() : '';
-
-    const props = Object.create(null);
-    for (const pr of sexprChildren(sym, 'property')) {
-      const pk = String(pr[1] || '').trim();
-      const pv = String(pr[2] || '').trim();
-      if (pk && !isUnsafeKey(pk)) props[pk] = pv;
-    }
-
-    // Check KiCad 7/8 (instances (project ... (path ... (reference "R1"))))
-    let ref = props.Reference || '';
-    const instN = sexprChild(sym, 'instances');
-    if (instN) {
-      for (const proj of sexprChildren(instN, 'project')) {
-        for (const pth of sexprChildren(proj, 'path')) {
-          const rN = sexprChild(pth, 'reference');
-          if (rN && rN[1]) { ref = String(rN[1]).trim(); break; }
-        }
-      }
-    }
-    const val = props.Value || '';
-    const fp = props.Footprint || '';
-    const def = libSymbols.get(libId) || { polys: [], pins: [], isPower: false };
-    const isPower = def.isPower || ref.startsWith('#PWR') || ref.startsWith('#FLG');
-
-    const rad = (srot * Math.PI) / 180;
-    const cosA = Math.cos(rad), sinA = Math.sin(rad);
-    const xformLibPt = (lx, ly) => {
-      let mx = lx, my = ly;
-      if (mirAxis === 'x') my = -my;
-      else if (mirAxis === 'y') mx = -mx;
-      const rx = mx * cosA - my * sinA;
-      const ry = mx * sinA + my * cosA;
-      // KiCad sheet (Y-down): (sx + rx, sy - ry) -> xprobe world (Y-up): (sx + rx, -sy + ry)
-      return [roundNum(sx + rx, 4), roundNum(-sy + ry, 4)];
-    };
-
-    let cMinX = Infinity, cMinY = Infinity, cMaxX = -Infinity, cMaxY = -Infinity;
-    const expandComp = (x, y) => {
-      if (x < cMinX) cMinX = x; if (x > cMaxX) cMaxX = x;
-      if (y < cMinY) cMinY = y; if (y > cMaxY) cMaxY = y;
-    };
-
-    for (const pl of def.polys) {
-      const wpts = pl.pts.map(([lx, ly]) => {
-        const pt = xformLibPt(lx, ly);
-        expandComp(pt[0], pt[1]);
-        return pt;
-      });
-      drawPolys.push({
-        pts: wpts,
-        closed: pl.closed,
-        filled: pl.filled,
-        color: isPower ? '#7C3AED' : '#1E293B',
-        width: 0.25,
-      });
-    }
-
-    if (isPower) {
-      const pNet = val || libId.split(':').pop() || '';
-      if (pNet) {
-        const anchor = def.pins.length ? xformLibPt(def.pins[0].x, def.pins[0].y) : [sx, -sy];
-        labels.push({ name: pNet, x: anchor[0], y: anchor[1] });
-        drawTexts.push({ x: sx, y: -sy + 1.5, text: pNet, height: 1.27, angle: 0, color: '#7C3AED', align: 1, valign: 0, bold: true });
-        rawHotspots.push({ k: 'n', id: pNet, x0: sx - 2.5, y0: -sy - 2.0, x1: sx + 2.5, y1: -sy + 2.5 });
-      }
-      continue;
-    }
-
-    if (!ref || ref.includes('?') || isUnsafeKey(ref)) continue;
-
-    for (const pn of def.pins) {
-      const [px, py] = xformLibPt(pn.x, pn.y);
-      const [bx, by] = xformLibPt(pn.bx, pn.by);
-      expandComp(px, py);
-      expandComp(bx, by);
-      drawPolys.push({ pts: [[px, py], [bx, by]], closed: false, filled: false, color: '#1E293B', width: 0.2 });
-      pins.push({ ref, pin: pn.number || pn.name || '1', port: pn.name && pn.name !== '~' ? pn.name : '', x: px, y: py, bx, by, net: '' });
-      if (pn.number) {
-        drawTexts.push({ x: (px + bx) * 0.5, y: (py + by) * 0.5 + 0.4, text: pn.number, height: 0.9, angle: 0, color: '#64748B', align: 1, valign: 0, bold: false });
-      }
-    }
-
-    if (!Number.isFinite(cMinX)) {
-      cMinX = sx - 3; cMaxX = sx + 3; cMinY = -sy - 3; cMaxY = -sy + 3;
-      drawPolys.push({ pts: [[cMinX, cMinY], [cMaxX, cMinY], [cMaxX, cMaxY], [cMinX, cMaxY]], closed: true, filled: true, color: '#1E293B', width: 0.25 });
-    }
-    drawTexts.push({ x: sx, y: cMaxY + 1.2, text: ref, height: 1.4, angle: 0, color: '#0F172A', align: 1, valign: 0, bold: true });
-    if (val) {
-      drawTexts.push({ x: sx, y: cMinY - 1.8, text: val, height: 1.1, angle: 0, color: '#475569', align: 1, valign: 0, bold: false });
-    }
-    rawHotspots.push({ k: 'c', id: ref, x0: cMinX - 0.8, y0: cMinY - 0.8, x1: cMaxX + 0.8, y1: cMaxY + 0.8 });
-
-    const fpSplit = splitFootprintLib(fp);
-    if (!Object.prototype.hasOwnProperty.call(schParts, ref)) {
-      schParts[ref] = {
-        value: val,
-        package: fpSplit.pkg || fp,
-        mpn: props.MPN || props.mpn || props['Part Number'] || '',
-        desc: props.Description || props.ki_description || '',
-        library: fpSplit.library || (libId.includes(':') ? libId.split(':')[0] : ''),
-        cell: fpSplit.cell || (libId.includes(':') ? libId.split(':')[1] : libId),
-        edif_pins: [],
-      };
-    }
-  }
-
-  // 5. Solve connectivity across wires, labels, power symbols, and pins
-  const { wireNetNames, pinNetNames } = solveSchematicConnectivity(wireSegs, labels, pins, 0.2);
-  const rawWires = new Map();
-  for (let i = 0; i < wireSegs.length; i++) {
-    const net = wireNetNames[i];
-    if (!net) continue;
-    if (!rawWires.has(net)) rawWires.set(net, []);
-    const w = wireSegs[i];
-    rawWires.get(net).push([w.x1, w.y1, w.x2, w.y2]);
-  }
-
-  const schNetPins = Object.create(null);
-  const netPinSets = new Map();
-  for (let i = 0; i < pins.length; i++) {
-    const net = pinNetNames[i] || '';
-    pins[i].net = net;
-    if (Object.prototype.hasOwnProperty.call(schParts, pins[i].ref)) {
-      schParts[pins[i].ref].edif_pins.push({ pin: pins[i].pin, port: pins[i].port, net });
-    }
-    if (net && !isUnsafeKey(net)) {
-      if (!netPinSets.has(net)) netPinSets.set(net, new Set());
-      netPinSets.get(net).add(`${pins[i].ref}.${pins[i].pin}`);
-    }
-  }
-  for (const [net, set] of netPinSets.entries()) {
-    schNetPins[net] = Array.from(set).sort();
-  }
-
-  return buildVectorSchematicResult(
-    fileName,
-    [{ title: sheetTitle, drawPolys, drawTexts, rawHotspots, rawWires, rawPins: pins }],
-    schParts,
-    schNetPins
-  );
-}
-
-// ── Adapter 2: KiCad PCB (.kicad_pcb) ───────────────────────────────────────
-
-function parseKicadPcbText(text, fileName) {
-  const tree = parseKicadSexprTree(String(text || '').replace(/^\uFEFF/, ''));
-  if (!Array.isArray(tree) || String(tree[0]).toLowerCase() !== 'kicad_pcb') {
-    throw new Error(`Invalid KiCad PCB "${fileName}": expected (kicad_pcb ...) root.`);
-  }
-
-  const netReg = createNetRegistry();
-  const kicadNetIdToName = new Map();
-  for (const nNode of sexprChildren(tree, 'net')) {
-    const id = parseInt(nNode[1], 10);
-    const name = String(nNode[2] || '').trim();
-    if (!Number.isNaN(id)) {
-      kicadNetIdToName.set(id, name);
-      if (name) netReg.getOrAdd(name);
-    }
-  }
-  const resolveKicadNetIdx = (netNode) => {
-    if (!netNode) return 0;
-    const id = parseInt(netNode[1], 10);
-    const rawName = (netNode.length >= 3 ? String(netNode[2] || '') : (kicadNetIdToName.get(id) || '')).trim();
-    return rawName ? netReg.getOrAdd(rawName) : 0;
-  };
-  const resolveKicadNetName = (netNode) => {
-    if (!netNode) return '';
-    const id = parseInt(netNode[1], 10);
-    return (netNode.length >= 3 ? String(netNode[2] || '') : (kicadNetIdToName.get(id) || '')).trim();
-  };
-
-  // Discover copper layer names from (layers ...)
-  const copperLayerNames = new Set(['F.Cu', 'B.Cu']);
-  const layersNode = sexprChild(tree, 'layers');
-  if (layersNode) {
-    for (let i = 1; i < layersNode.length; i++) {
-      const l = layersNode[i];
-      if (!Array.isArray(l) || l.length < 3) continue;
-      const lName = String(l[1] || '');
-      const lType = String(l[2] || '').toLowerCase();
-      if (lType === 'signal' || lType === 'power' || lType === 'mixed' || /\.cu$/i.test(lName)) {
-        copperLayerNames.add(lName);
-      }
-    }
-  }
-
-  const routeLayers = new Map();
-  const getCopperBucket = (name) => {
-    const key = String(name || 'F.Cu');
-    if (!routeLayers.has(key)) routeLayers.set(key, { pads: [], lines: [], arcs: [], polys: [] });
-    return routeLayers.get(key);
-  };
-  const silkTop = { name: 'SILKSCREEN_TOP', lines: [], arcs: [], polys: [] };
-  const silkBot = { name: 'SILKSCREEN_BOTTOM', lines: [], arcs: [], polys: [] };
-  const drillPads = [];
-  const boardRawLines = [];
-
-  const isEdgeLayer = (l) => /^edge\.cuts$/i.test(String(l || ''));
-  const isSilkTop = (l) => /^f\.silk/i.test(String(l || ''));
-  const isSilkBot = (l) => /^b\.silk/i.test(String(l || ''));
-  const isCopperLayer = (l) => copperLayerNames.has(l) || /\.cu$/i.test(String(l || ''));
-
-  const pushGraphicSeg = (layer, x1, y1, x2, y2, w) => {
-    if (isEdgeLayer(layer)) {
-      boardRawLines.push([roundNum(x1), roundNum(y1), roundNum(x2), roundNum(y2)]);
-    } else if (isSilkTop(layer)) {
-      silkTop.lines.push([roundNum(x1), roundNum(y1), roundNum(x2), roundNum(y2), roundNum(w || 0.12), 0]);
-    } else if (isSilkBot(layer)) {
-      silkBot.lines.push([roundNum(x1), roundNum(y1), roundNum(x2), roundNum(y2), roundNum(w || 0.12), 0]);
-    } else if (isCopperLayer(layer)) {
-      getCopperBucket(layer).lines.push([roundNum(x1), roundNum(y1), roundNum(x2), roundNum(y2), roundNum(w || 0.2), 0]);
-    }
-  };
-
-  // Board-level graphics (gr_line, gr_rect, gr_circle, gr_poly)
-  for (const gl of sexprChildren(tree, 'gr_line')) {
-    const st = sexprChild(gl, 'start'), en = sexprChild(gl, 'end'), lyr = sexprChild(gl, 'layer');
-    const sw = sexprChild(gl, 'width') || sexprChild(sexprChild(gl, 'stroke'), 'width');
-    if (st && en && lyr) {
-      pushGraphicSeg(lyr[1], sexprNum(st[1]), -sexprNum(st[2]), sexprNum(en[1]), -sexprNum(en[2]), sw ? sexprNum(sw[1], 0.12) : 0.12);
-    }
-  }
-  for (const gr of sexprChildren(tree, 'gr_rect')) {
-    const st = sexprChild(gr, 'start'), en = sexprChild(gr, 'end'), lyr = sexprChild(gr, 'layer');
-    if (st && en && lyr) {
-      const x1 = sexprNum(st[1]), y1 = -sexprNum(st[2]), x2 = sexprNum(en[1]), y2 = -sexprNum(en[2]);
-      pushGraphicSeg(lyr[1], x1, y1, x2, y1, 0.12);
-      pushGraphicSeg(lyr[1], x2, y1, x2, y2, 0.12);
-      pushGraphicSeg(lyr[1], x2, y2, x1, y2, 0.12);
-      pushGraphicSeg(lyr[1], x1, y2, x1, y1, 0.12);
-    }
-  }
-  for (const gp of sexprChildren(tree, 'gr_poly')) {
-    const ptsN = sexprChild(gp, 'pts'), lyr = sexprChild(gp, 'layer');
-    if (!ptsN || !lyr) continue;
-    const xys = sexprChildren(ptsN, 'xy').map((xy) => [sexprNum(xy[1]), -sexprNum(xy[2])]);
-    for (let i = 0; i < xys.length; i++) {
-      const a = xys[i], b = xys[(i + 1) % xys.length];
-      pushGraphicSeg(lyr[1], a[0], a[1], b[0], b[1], 0.12);
-    }
-  }
-  for (const gc of sexprChildren(tree, 'gr_circle')) {
-    const ct = sexprChild(gc, 'center'), en = sexprChild(gc, 'end'), lyr = sexprChild(gc, 'layer');
-    if (ct && en && lyr) {
-      const cx = sexprNum(ct[1]), cy = -sexprNum(ct[2]);
-      const r = Math.hypot(sexprNum(en[1]) - cx, -sexprNum(en[2]) - cy);
-      const pts = makeCirclePts(cx, cy, r, 24);
-      for (let i = 0; i < pts.length - 1; i++) {
-        pushGraphicSeg(lyr[1], pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1], 0.12);
-      }
-    }
-  }
-
-  // Copper segments (traces)
-  for (const seg of sexprChildren(tree, 'segment')) {
-    const st = sexprChild(seg, 'start'), en = sexprChild(seg, 'end');
-    const wN = sexprChild(seg, 'width'), lyr = sexprChild(seg, 'layer'), netN = sexprChild(seg, 'net');
-    if (!st || !en || !lyr) continue;
-    const netIdx = resolveKicadNetIdx(netN);
-    getCopperBucket(lyr[1]).lines.push([
-      roundNum(sexprNum(st[1])),
-      roundNum(-sexprNum(st[2])),
-      roundNum(sexprNum(en[1])),
-      roundNum(-sexprNum(en[2])),
-      roundNum(wN ? sexprNum(wN[1], 0.25) : 0.25),
-      netIdx,
-    ]);
-  }
-
-  // Copper arcs
-  for (const arc of sexprChildren(tree, 'arc')) {
-    const st = sexprChild(arc, 'start'), mid = sexprChild(arc, 'mid'), en = sexprChild(arc, 'end');
-    const wN = sexprChild(arc, 'width'), lyr = sexprChild(arc, 'layer'), netN = sexprChild(arc, 'net');
-    if (!st || !mid || !en || !lyr) continue;
-    const netIdx = resolveKicadNetIdx(netN);
-    const w = roundNum(wN ? sexprNum(wN[1], 0.25) : 0.25);
-    const x1 = sexprNum(st[1]), y1 = -sexprNum(st[2]);
-    const xm = sexprNum(mid[1]), ym = -sexprNum(mid[2]);
-    const x2 = sexprNum(en[1]), y2 = -sexprNum(en[2]);
-    const b = getCopperBucket(lyr[1]);
-    b.lines.push([roundNum(x1), roundNum(y1), roundNum(xm), roundNum(ym), w, netIdx]);
-    b.lines.push([roundNum(xm), roundNum(ym), roundNum(x2), roundNum(y2), w, netIdx]);
-  }
-
-  // Vias
-  for (const via of sexprChildren(tree, 'via')) {
-    const at = sexprChild(via, 'at'), sz = sexprChild(via, 'size'), dr = sexprChild(via, 'drill');
-    const lyrs = sexprChild(via, 'layers'), netN = sexprChild(via, 'net');
-    if (!at) continue;
-    const vx = roundNum(sexprNum(at[1])), vy = roundNum(-sexprNum(at[2]));
-    const d = roundNum(sz ? sexprNum(sz[1], 0.6) : 0.6);
-    const drill = roundNum(dr ? sexprNum(dr[1], 0.3) : 0.3);
-    const netIdx = resolveKicadNetIdx(netN);
-    const targetLayers = lyrs && lyrs.length > 1 ? lyrs.slice(1).map(String) : ['F.Cu', 'B.Cu'];
-    for (const tl of targetLayers) {
-      if (isCopperLayer(tl)) {
-        getCopperBucket(tl).pads.push([vx, vy, 0, d, d, 0, netIdx, 0]);
-      }
-    }
-    if (drill > 0) drillPads.push([vx, vy, 0, drill, drill, 0, netIdx, 0]);
-  }
-
-  // Zones (copper pours)
-  for (const zn of sexprChildren(tree, 'zone')) {
-    const lyr = sexprChild(zn, 'layer');
-    const netN = sexprChild(zn, 'net');
-    const netIdx = resolveKicadNetIdx(netN);
-    if (!lyr || !isCopperLayer(lyr[1])) continue;
-    const filledPolys = sexprChildren(zn, 'filled_polygon');
-    const polyNodes = filledPolys.length ? filledPolys : sexprChildren(zn, 'polygon');
-    for (const pn of polyNodes) {
-      const ptsN = sexprChild(pn, 'pts');
-      if (!ptsN) continue;
-      const pts = sexprChildren(ptsN, 'xy').map((xy) => [roundNum(sexprNum(xy[1])), roundNum(-sexprNum(xy[2]))]);
-      if (pts.length >= 3) {
-        getCopperBucket(lyr[1]).polys.push([pts, netIdx]);
-      }
-    }
-  }
-
-  // Footprints (KiCad 6-8) and Modules (KiCad 5)
-  const components = [];
-  const odbBom = Object.create(null);
-  const fpNodes = [...sexprChildren(tree, 'footprint'), ...sexprChildren(tree, 'module')];
-  for (const fp of fpNodes) {
-    const fpNameRaw = String(fp[1] || '');
-    const lyrN = sexprChild(fp, 'layer');
-    const atN = sexprChild(fp, 'at');
-    if (!atN) continue;
-    const fx = sexprNum(atN[1]), fy = -sexprNum(atN[2]), frot = sexprNum(atN[3], 0);
-    const side = lyrN && /^b\./i.test(String(lyrN[1] || '')) ? 'bot' : 'top';
-
-    let refdes = '';
-    let value = '';
-    for (const pr of sexprChildren(fp, 'property')) {
-      const k = String(pr[1] || '');
-      const v = String(pr[2] || '').trim();
-      if (k === 'Reference' && !refdes) refdes = v;
-      else if (k === 'Value' && !value) value = v;
-    }
-    for (const ft of sexprChildren(fp, 'fp_text')) {
-      const k = String(ft[1] || '').toLowerCase();
-      const v = String(ft[2] || '').trim();
-      if (k === 'reference' && !refdes) refdes = v;
-      else if (k === 'value' && !value) value = v;
-    }
-    if (!refdes || isUnsafeKey(refdes)) continue;
-
-    const rad = (frot * Math.PI) / 180;
-    const cosA = Math.cos(rad), sinA = Math.sin(rad);
-    const xformFp = (lx, ly) => {
-      // Footprint local (lx, ly) is Y-down -> negate ly to Y-up, then rotate CCW by frot
-      const uy = -ly;
-      return [roundNum(fx + lx * cosA - uy * sinA), roundNum(fy + lx * sinA + uy * cosA)];
-    };
-
-    let cMinX = Infinity, cMinY = Infinity, cMaxX = -Infinity, cMaxY = -Infinity;
-    const expandComp = (x, y) => {
-      if (x < cMinX) cMinX = x; if (x > cMaxX) cMaxX = x;
-      if (y < cMinY) cMinY = y; if (y > cMaxY) cMaxY = y;
-    };
-
-    const silkBucket = side === 'bot' ? silkBot : silkTop;
-    for (const fl of sexprChildren(fp, 'fp_line')) {
-      const st = sexprChild(fl, 'start'), en = sexprChild(fl, 'end'), flLyr = sexprChild(fl, 'layer');
-      if (!st || !en) continue;
-      const [x1, y1] = xformFp(sexprNum(st[1]), sexprNum(st[2]));
-      const [x2, y2] = xformFp(sexprNum(en[1]), sexprNum(en[2]));
-      expandComp(x1, y1); expandComp(x2, y2);
-      if (!flLyr || /silk|fab/i.test(String(flLyr[1] || ''))) {
-        silkBucket.lines.push([x1, y1, x2, y2, 0.12, 0]);
-      }
-    }
-    for (const fr of sexprChildren(fp, 'fp_rect')) {
-      const st = sexprChild(fr, 'start'), en = sexprChild(fr, 'end');
-      if (!st || !en) continue;
-      const lx1 = sexprNum(st[1]), ly1 = sexprNum(st[2]), lx2 = sexprNum(en[1]), ly2 = sexprNum(en[2]);
-      const pts = [xformFp(lx1, ly1), xformFp(lx2, ly1), xformFp(lx2, ly2), xformFp(lx1, ly2)];
-      for (let i = 0; i < 4; i++) {
-        const a = pts[i], b = pts[(i + 1) % 4];
-        expandComp(a[0], a[1]);
-        silkBucket.lines.push([a[0], a[1], b[0], b[1], 0.12, 0]);
-      }
-    }
-
-    const pinsOut = [];
-    const compNets = [];
-    for (const pd of sexprChildren(fp, 'pad')) {
-      const pNum = String(pd[1] || '').trim();
-      const pType = String(pd[2] || 'smd').toLowerCase();
-      const pShape = String(pd[3] || 'rect').toLowerCase();
-      const pAt = sexprChild(pd, 'at');
-      const pSize = sexprChild(pd, 'size');
-      const pDrill = sexprChild(pd, 'drill');
-      const pLyrs = sexprChild(pd, 'layers');
-      const pNet = sexprChild(pd, 'net');
-      if (!pAt) continue;
-
-      const [wx, wy] = xformFp(sexprNum(pAt[1]), sexprNum(pAt[2]));
-      const pw = roundNum(pSize ? sexprNum(pSize[1], 0.8) : 0.8);
-      const ph = roundNum(pSize ? sexprNum(pSize[2], pw) : pw);
-      const padRot = roundNum((-sexprNum(pAt[3], frot) % 360 + 360) % 360, 1);
-      const st = pShape === 'circle' ? 0 : pShape === 'oval' || pShape === 'roundrect' ? 2 : 1;
-      const netName = resolveKicadNetName(pNet);
-      const netIdx = resolveKicadNetIdx(pNet);
-
-      if (pNum) {
-        pinsOut.push({ pin: pNum, x: wx, y: wy, net: netName });
-      }
-      if (netName && !compNets.includes(netName)) compNets.push(netName);
-
-      const padR = Math.max(pw, ph) * 0.5;
-      expandComp(wx - padR, wy - padR);
-      expandComp(wx + padR, wy + padR);
-
-      const lyrList = pLyrs ? pLyrs.slice(1).map(String) : (pType === 'thru_hole' ? ['*.Cu'] : [side === 'bot' ? 'B.Cu' : 'F.Cu']);
-      const targetCoppers = [];
-      for (const tl of lyrList) {
-        if (tl === '*.Cu') {
-          for (const ck of copperLayerNames) targetCoppers.push(ck);
-        } else if (isCopperLayer(tl)) {
-          targetCoppers.push(tl);
-        }
-      }
-      if (!targetCoppers.length && pType !== 'np_thru_hole') {
-        targetCoppers.push(side === 'bot' ? 'B.Cu' : 'F.Cu');
-      }
-      for (const ck of targetCoppers) {
-        getCopperBucket(ck).pads.push([wx, wy, st, pw, ph, padRot, netIdx, 0]);
-      }
-
-      if (pDrill) {
-        const dVal = sexprNum(pDrill[1] === 'oval' ? pDrill[2] : pDrill[1], 0);
-        if (dVal > 0) drillPads.push([wx, wy, 0, roundNum(dVal), roundNum(dVal), 0, netIdx, 0]);
-      }
-    }
-
-    if (!Number.isFinite(cMinX)) {
-      cMinX = fx - 1; cMaxX = fx + 1; cMinY = fy - 1; cMaxY = fy + 1;
-    }
-    const poly = [
-      [roundNum(cMinX), roundNum(cMinY)],
-      [roundNum(cMaxX), roundNum(cMinY)],
-      [roundNum(cMaxX), roundNum(cMaxY)],
-      [roundNum(cMinX), roundNum(cMaxY)],
-    ];
-    const pkgName = fpNameRaw.replace(/^[^:]+:/, '');
-    components.push({
-      refdes,
-      side,
-      x: roundNum(fx),
-      y: roundNum(fy),
-      rot: roundNum((-frot % 360 + 360) % 360, 1),
-      pkg: pkgName,
-      part: value,
-      bbox: [roundNum(cMinX), roundNum(cMinY), roundNum(cMaxX), roundNum(cMaxY)],
-      poly,
-      pins: pinsOut,
-      nets: compNets,
-    });
-    odbBom[refdes] = {
-      mpn: '',
-      mfg: '',
-      value,
-      tolerance: '',
-      voltage: '',
-      dielectric: '',
-      package: pkgName,
-      desc: '',
-      status: 'POPULATED',
-      block: '',
-      library: fpNameRaw.includes(':') ? fpNameRaw.split(':')[0] : '',
-      cell: pkgName,
-      dxdb_lib: '',
-      in_bom: false,
-      in_odb: true,
-      pin_count: pinsOut.length,
-    };
-  }
-
-  return finalizeNativePcb(
-    fileName,
-    'kicad_pcb',
-    routeLayers,
-    { silkTop, silkBot },
-    drillPads,
-    boardRawLines,
-    [],
-    netReg,
-    components,
-    odbBom
-  );
-}
-
-// ── Adapter 3: EAGLE / Fusion XML Schematic (.sch / .xml) ───────────────────
-
-function parseEagleRot(rotStr) {
-  const s = String(rotStr || 'R0').toUpperCase();
-  const mirrored = s.includes('M');
-  const m = s.match(/R(-?\d+(?:\.\d+)?)/);
-  const angle = m ? parseFloat(m[1]) : 0;
-  return { angle: Number.isFinite(angle) ? angle : 0, mirrored };
-}
-
-function xformEaglePt(lx, ly, cx, cy, angleDeg, mirrored) {
-  const mx = mirrored ? -lx : lx;
-  const rad = (angleDeg * Math.PI) / 180;
-  const c = Math.cos(rad), s = Math.sin(rad);
-  return [roundNum(cx + mx * c - ly * s, 4), roundNum(cy + mx * s + ly * c, 4)];
-}
-
-function eaglePinLengthMm(lenStr) {
-  const s = String(lenStr || 'middle').toLowerCase();
-  if (s === 'point') return 0;
-  if (s === 'short') return 2.54;
-  if (s === 'long') return 7.62;
-  return 5.08; // middle
-}
-
-function parseEagleSchText(text, fileName) {
-  const root = parseSimpleXml(String(text || '').replace(/^\uFEFF/, ''));
-  if (!root || String(root.tag).toLowerCase() !== 'eagle') {
-    throw new Error(`Invalid EAGLE schematic "${fileName}": expected <eagle> root.`);
-  }
-  const drawing = xmlChild(root, 'drawing') || root;
-  const schEl = xmlChild(drawing, 'schematic');
-  if (!schEl) {
-    throw new Error(`Invalid EAGLE schematic "${fileName}": missing <schematic> section.`);
-  }
-
-  // 1. Parse libraries -> symbols & devicesets (gate->symbol, pin->pad mapping)
-  const libSymbols = new Map(); // "lib|sym" -> { polys, pins }
-  const gateSymbolMap = new Map(); // "lib|deviceset|gate" -> symName
-  const pinToPadMap = new Map(); // "lib|deviceset|device|gate|pin" -> padName
-
-  const libsEl = xmlChild(schEl, 'libraries');
-  for (const lib of xmlChildren(libsEl, 'library')) {
-    const libName = lib.attrs.name || '';
-    const symsEl = xmlChild(lib, 'symbols');
-    for (const sym of xmlChildren(symsEl, 'symbol')) {
-      const symName = sym.attrs.name || '';
-      const def = { polys: [], pins: [] };
-      for (const w of xmlChildren(sym, 'wire')) {
-        def.polys.push({
-          pts: [[sexprNum(w.attrs.x1), sexprNum(w.attrs.y1)], [sexprNum(w.attrs.x2), sexprNum(w.attrs.y2)]],
-          closed: false,
-          filled: false,
-        });
-      }
-      for (const r of xmlChildren(sym, 'rectangle')) {
-        const x1 = sexprNum(r.attrs.x1), y1 = sexprNum(r.attrs.y1);
-        const x2 = sexprNum(r.attrs.x2), y2 = sexprNum(r.attrs.y2);
-        def.polys.push({ pts: [[x1, y1], [x2, y1], [x2, y2], [x1, y2]], closed: true, filled: true });
-      }
-      for (const c of xmlChildren(sym, 'circle')) {
-        def.polys.push({ pts: makeCirclePts(sexprNum(c.attrs.x), sexprNum(c.attrs.y), Math.abs(sexprNum(c.attrs.radius)), 16), closed: true, filled: false });
-      }
-      for (const pn of xmlChildren(sym, 'pin')) {
-        const px = sexprNum(pn.attrs.x), py = sexprNum(pn.attrs.y);
-        const { angle } = parseEagleRot(pn.attrs.rot);
-        const plen = eaglePinLengthMm(pn.attrs.length);
-        const rad = (angle * Math.PI) / 180;
-        def.pins.push({
-          name: pn.attrs.name || '',
-          x: px,
-          y: py,
-          bx: px + plen * Math.cos(rad),
-          by: py + plen * Math.sin(rad),
-        });
-      }
-      libSymbols.set(`${libName}|${symName}`, def);
-    }
-
-    const dsetsEl = xmlChild(lib, 'devicesets');
-    for (const ds of xmlChildren(dsetsEl, 'deviceset')) {
-      const dsName = ds.attrs.name || '';
-      const gatesEl = xmlChild(ds, 'gates');
-      for (const g of xmlChildren(gatesEl, 'gate')) {
-        gateSymbolMap.set(`${libName}|${dsName}|${g.attrs.name || ''}`, g.attrs.symbol || '');
-      }
-      const devsEl = xmlChild(ds, 'devices');
-      for (const dv of xmlChildren(devsEl, 'device')) {
-        const dvName = dv.attrs.name || '';
-        const connsEl = xmlChild(dv, 'connects');
-        for (const cn of xmlChildren(connsEl, 'connect')) {
-          const padFirst = String(cn.attrs.pad || '').split(/\s+/)[0] || '';
-          pinToPadMap.set(`${libName}|${dsName}|${dvName}|${cn.attrs.gate || ''}|${cn.attrs.pin || ''}`, padFirst);
-        }
-      }
-    }
-  }
-
-  // 2. Parse <parts>
-  const partsMap = new Map();
-  const schParts = Object.create(null);
-  const partsEl = xmlChild(schEl, 'parts');
-  for (const pt of xmlChildren(partsEl, 'part')) {
-    const name = (pt.attrs.name || '').trim();
-    if (!name || isUnsafeKey(name)) continue;
-    const lib = pt.attrs.library || '';
-    const deviceset = pt.attrs.deviceset || '';
-    const device = pt.attrs.device || '';
-    const value = pt.attrs.value || deviceset;
-    const attrs = Object.create(null);
-    for (const a of xmlChildren(pt, 'attribute')) {
-      if (a.attrs.name && !isUnsafeKey(a.attrs.name)) attrs[a.attrs.name.toUpperCase()] = a.attrs.value || '';
-    }
-    const info = { name, lib, deviceset, device, value, mpn: attrs.MPN || attrs.PARTNUMBER || '', desc: attrs.DESCRIPTION || '' };
-    partsMap.set(name, info);
-    schParts[name] = {
-      value,
-      package: device,
-      mpn: info.mpn,
-      desc: info.desc,
-      library: lib,
-      cell: deviceset,
-      edif_pins: [],
-    };
-  }
-
-  // 3. Parse <sheets>
-  const sheetsOut = [];
-  const schNetPins = Object.create(null);
-  const netPinSets = new Map();
-  const sheetsEl = xmlChild(schEl, 'sheets');
-  const sheetNodes = xmlChildren(sheetsEl, 'sheet');
-
-  for (let sIdx = 0; sIdx < sheetNodes.length; sIdx++) {
-    const sh = sheetNodes[sIdx];
-    const drawPolys = [];
-    const drawTexts = [];
-    const rawHotspots = [];
-    const rawWires = new Map();
-    const rawPins = [];
-
-    // Explicit EAGLE <nets> -> <net name> -> <segment> -> <pinref> & <wire> & <label>
-    const pinRefNet = new Map(); // "part|gate|pin" -> netName
-    const netsEl = xmlChild(sh, 'nets');
-    for (const netEl of xmlChildren(netsEl, 'net')) {
-      const netName = (netEl.attrs.name || '').trim();
-      if (!netName || isUnsafeKey(netName)) continue;
-      if (!rawWires.has(netName)) rawWires.set(netName, []);
-      for (const seg of xmlChildren(netEl, 'segment')) {
-        for (const w of xmlChildren(seg, 'wire')) {
-          const x1 = sexprNum(w.attrs.x1), y1 = sexprNum(w.attrs.y1);
-          const x2 = sexprNum(w.attrs.x2), y2 = sexprNum(w.attrs.y2);
-          rawWires.get(netName).push([x1, y1, x2, y2]);
-          drawPolys.push({ pts: [[x1, y1], [x2, y2]], closed: false, filled: false, color: '#0F766E', width: 0.25 });
-        }
-        for (const jn of xmlChildren(seg, 'junction')) {
-          drawPolys.push({ pts: makeCirclePts(sexprNum(jn.attrs.x), sexprNum(jn.attrs.y), 0.5, 10), closed: true, filled: true, color: '#0F766E', width: 0.2 });
-        }
-        for (const lb of xmlChildren(seg, 'label')) {
-          const lx = sexprNum(lb.attrs.x), ly = sexprNum(lb.attrs.y);
-          drawTexts.push({ x: lx, y: ly + 0.6, text: netName, height: 1.27, angle: 0, color: '#0369A1', align: 0, valign: 0, bold: true });
-          const hw = Math.max(2.5, netName.length * 0.9);
-          rawHotspots.push({ k: 'n', id: netName, x0: lx - 1, y0: ly - 1.2, x1: lx + hw, y1: ly + 2.2 });
-        }
-        for (const pr of xmlChildren(seg, 'pinref')) {
-          const pPart = pr.attrs.part || '';
-          const pGate = pr.attrs.gate || '';
-          const pPin = pr.attrs.pin || '';
-          pinRefNet.set(`${pPart}|${pGate}|${pPin}`, netName);
-        }
-      }
-    }
-
-    // Plain sheet graphics
-    const plainEl = xmlChild(sh, 'plain');
-    for (const w of xmlChildren(plainEl, 'wire')) {
-      drawPolys.push({
-        pts: [[sexprNum(w.attrs.x1), sexprNum(w.attrs.y1)], [sexprNum(w.attrs.x2), sexprNum(w.attrs.y2)]],
-        closed: false,
-        filled: false,
-        color: '#64748B',
-        width: 0.18,
-      });
-    }
-    for (const t of xmlChildren(plainEl, 'text')) {
-      if (t.text) {
-        drawTexts.push({ x: sexprNum(t.attrs.x), y: sexprNum(t.attrs.y), text: t.text, height: sexprNum(t.attrs.size, 1.5), angle: 0, color: '#475569', align: 0, valign: 0, bold: false });
-      }
-    }
-
-    // Placed instances
-    const instsEl = xmlChild(sh, 'instances');
-    for (const inst of xmlChildren(instsEl, 'instance')) {
-      const partName = (inst.attrs.part || '').trim();
-      const gateName = (inst.attrs.gate || '').trim();
-      if (!partName || isUnsafeKey(partName)) continue;
-      const part = partsMap.get(partName);
-      const ix = sexprNum(inst.attrs.x), iy = sexprNum(inst.attrs.y);
-      const { angle, mirrored } = parseEagleRot(inst.attrs.rot);
-      const symName = part ? (gateSymbolMap.get(`${part.lib}|${part.deviceset}|${gateName}`) || '') : '';
-      const def = part ? libSymbols.get(`${part.lib}|${symName}`) : null;
-
-      let cMinX = Infinity, cMinY = Infinity, cMaxX = -Infinity, cMaxY = -Infinity;
-      const expandComp = (x, y) => {
-        if (x < cMinX) cMinX = x; if (x > cMaxX) cMaxX = x;
-        if (y < cMinY) cMinY = y; if (y > cMaxY) cMaxY = y;
-      };
-
-      if (def) {
-        for (const pl of def.polys) {
-          const wpts = pl.pts.map(([lx, ly]) => {
-            const pt = xformEaglePt(lx, ly, ix, iy, angle, mirrored);
-            expandComp(pt[0], pt[1]);
-            return pt;
-          });
-          drawPolys.push({ pts: wpts, closed: pl.closed, filled: pl.filled, color: '#1E293B', width: 0.25 });
-        }
-        for (const pn of def.pins) {
-          const [px, py] = xformEaglePt(pn.x, pn.y, ix, iy, angle, mirrored);
-          const [bx, by] = xformEaglePt(pn.bx, pn.by, ix, iy, angle, mirrored);
-          expandComp(px, py); expandComp(bx, by);
-          drawPolys.push({ pts: [[px, py], [bx, by]], closed: false, filled: false, color: '#1E293B', width: 0.2 });
-          const netName = pinRefNet.get(`${partName}|${gateName}|${pn.name}`) || '';
-          const padNum = part ? (pinToPadMap.get(`${part.lib}|${part.deviceset}|${part.device}|${gateName}|${pn.name}`) || pn.name) : pn.name;
-          rawPins.push({ ref: partName, pin: padNum || pn.name, port: pn.name, net: netName, x: px, y: py, bx, by });
-          if (Object.prototype.hasOwnProperty.call(schParts, partName)) {
-            schParts[partName].edif_pins.push({ pin: padNum || pn.name, port: pn.name, net: netName });
-          }
-          if (netName && !isUnsafeKey(netName)) {
-            if (!netPinSets.has(netName)) netPinSets.set(netName, new Set());
-            netPinSets.get(netName).add(`${partName}.${padNum || pn.name}`);
-          }
-        }
-      }
-
-      if (!Number.isFinite(cMinX)) {
-        cMinX = ix - 3; cMaxX = ix + 3; cMinY = iy - 3; cMaxY = iy + 3;
-        drawPolys.push({ pts: [[cMinX, cMinY], [cMaxX, cMinY], [cMaxX, cMaxY], [cMinX, cMaxY]], closed: true, filled: true, color: '#1E293B', width: 0.25 });
-      }
-      drawTexts.push({ x: ix, y: cMaxY + 1.2, text: partName, height: 1.4, angle: 0, color: '#0F172A', align: 1, valign: 0, bold: true });
-      if (part && part.value) {
-        drawTexts.push({ x: ix, y: cMinY - 1.8, text: part.value, height: 1.1, angle: 0, color: '#475569', align: 1, valign: 0, bold: false });
-      }
-      rawHotspots.push({ k: 'c', id: partName, x0: cMinX - 0.8, y0: cMinY - 0.8, x1: cMaxX + 0.8, y1: cMaxY + 0.8 });
-    }
-
-    const descEl = xmlChild(sh, 'description');
-    sheetsOut.push({
-      title: (descEl && descEl.text) || `Sheet ${sIdx + 1}`,
-      drawPolys,
-      drawTexts,
-      rawHotspots,
-      rawWires,
-      rawPins,
-    });
-  }
-
-  for (const [net, set] of netPinSets.entries()) {
-    schNetPins[net] = Array.from(set).sort();
-  }
-
-  return buildVectorSchematicResult(fileName, sheetsOut, schParts, schNetPins);
-}
-
-// ── Adapter 4: EAGLE / Fusion XML PCB (.brd / .xml) ─────────────────────────
-
-function parseEaglePcbText(text, fileName) {
-  const root = parseSimpleXml(String(text || '').replace(/^\uFEFF/, ''));
-  if (!root || String(root.tag).toLowerCase() !== 'eagle') {
-    throw new Error(`Invalid EAGLE board "${fileName}": expected <eagle> root.`);
-  }
-  const drawing = xmlChild(root, 'drawing') || root;
-  const brdEl = xmlChild(drawing, 'board');
-  if (!brdEl) {
-    throw new Error(`Invalid EAGLE board "${fileName}": missing <board> section.`);
-  }
-
-  const netReg = createNetRegistry();
-  const routeLayers = new Map();
-  const getCopperBucket = (layerNum) => {
-    const n = parseInt(layerNum, 10);
-    const key = n === 1 ? 'TOP' : n === 16 ? 'BOTTOM' : `INNER_${n}`;
-    if (!routeLayers.has(key)) routeLayers.set(key, { pads: [], lines: [], arcs: [], polys: [] });
-    return routeLayers.get(key);
-  };
-  const silkTop = { name: 'SILKSCREEN_TOP', lines: [], arcs: [], polys: [] };
-  const silkBot = { name: 'SILKSCREEN_BOTTOM', lines: [], arcs: [], polys: [] };
-  const drillPads = [];
-  const boardRawLines = [];
-
-  // 1. Parse libraries -> packages
-  const pkgMap = new Map(); // "lib|pkg" -> { smds, pads, wires }
-  const libsEl = xmlChild(brdEl, 'libraries');
-  for (const lib of xmlChildren(libsEl, 'library')) {
-    const libName = lib.attrs.name || '';
-    const pkgsEl = xmlChild(lib, 'packages');
-    for (const pkg of xmlChildren(pkgsEl, 'package')) {
-      const pkgName = pkg.attrs.name || '';
-      const def = { smds: [], pads: [], wires: [] };
-      for (const smd of xmlChildren(pkg, 'smd')) {
-        def.smds.push({
-          name: smd.attrs.name || '',
-          x: sexprNum(smd.attrs.x),
-          y: sexprNum(smd.attrs.y),
-          dx: Math.abs(sexprNum(smd.attrs.dx, 0.8)),
-          dy: Math.abs(sexprNum(smd.attrs.dy, 0.8)),
-          layer: parseInt(smd.attrs.layer || '1', 10),
-          rot: parseEagleRot(smd.attrs.rot).angle,
-          roundness: sexprNum(smd.attrs.roundness, 0),
-        });
-      }
-      for (const pad of xmlChildren(pkg, 'pad')) {
-        const drill = Math.abs(sexprNum(pad.attrs.drill, 0.8));
-        const diam = Math.abs(sexprNum(pad.attrs.diameter, 0)) || drill * 1.65;
-        def.pads.push({
-          name: pad.attrs.name || '',
-          x: sexprNum(pad.attrs.x),
-          y: sexprNum(pad.attrs.y),
-          drill,
-          diam,
-          shape: String(pad.attrs.shape || 'round').toLowerCase(),
-          rot: parseEagleRot(pad.attrs.rot).angle,
-        });
-      }
-      for (const w of xmlChildren(pkg, 'wire')) {
-        def.wires.push({
-          x1: sexprNum(w.attrs.x1),
-          y1: sexprNum(w.attrs.y1),
-          x2: sexprNum(w.attrs.x2),
-          y2: sexprNum(w.attrs.y2),
-          width: sexprNum(w.attrs.width, 0.12),
-          layer: parseInt(w.attrs.layer || '21', 10),
-        });
-      }
-      pkgMap.set(`${libName}|${pkgName}`, def);
-    }
-  }
-
-  // 2. Plain board outline (layer 20) and silkscreen (21/22/25/26)
-  const plainEl = xmlChild(brdEl, 'plain');
-  for (const w of xmlChildren(plainEl, 'wire')) {
-    const lyr = parseInt(w.attrs.layer || '20', 10);
-    const x1 = roundNum(sexprNum(w.attrs.x1)), y1 = roundNum(sexprNum(w.attrs.y1));
-    const x2 = roundNum(sexprNum(w.attrs.x2)), y2 = roundNum(sexprNum(w.attrs.y2));
-    if (lyr === 20) {
-      boardRawLines.push([x1, y1, x2, y2]);
-    } else if (lyr === 21 || lyr === 25) {
-      silkTop.lines.push([x1, y1, x2, y2, roundNum(sexprNum(w.attrs.width, 0.12)), 0]);
-    } else if (lyr === 22 || lyr === 26) {
-      silkBot.lines.push([x1, y1, x2, y2, roundNum(sexprNum(w.attrs.width, 0.12)), 0]);
-    }
-  }
-
-  // 3. Signals -> contactref map, copper wires, vias, polygons
-  const contactNetMap = new Map(); // "element|pad" -> netName
-  const signalsEl = xmlChild(brdEl, 'signals');
-  for (const sig of xmlChildren(signalsEl, 'signal')) {
-    const netName = (sig.attrs.name || '').trim();
-    const netIdx = netName ? netReg.getOrAdd(netName) : 0;
-    for (const cr of xmlChildren(sig, 'contactref')) {
-      contactNetMap.set(`${cr.attrs.element || ''}|${cr.attrs.pad || ''}`, netName);
-    }
-    for (const w of xmlChildren(sig, 'wire')) {
-      const lyr = parseInt(w.attrs.layer || '1', 10);
-      if (lyr >= 1 && lyr <= 16) {
-        getCopperBucket(lyr).lines.push([
-          roundNum(sexprNum(w.attrs.x1)),
-          roundNum(sexprNum(w.attrs.y1)),
-          roundNum(sexprNum(w.attrs.x2)),
-          roundNum(sexprNum(w.attrs.y2)),
-          roundNum(sexprNum(w.attrs.width, 0.25)),
-          netIdx,
-        ]);
-      }
-    }
-    for (const v of xmlChildren(sig, 'via')) {
-      const vx = roundNum(sexprNum(v.attrs.x)), vy = roundNum(sexprNum(v.attrs.y));
-      const drill = roundNum(Math.abs(sexprNum(v.attrs.drill, 0.3)));
-      const diam = roundNum(Math.abs(sexprNum(v.attrs.diameter, 0)) || drill * 1.8);
-      getCopperBucket(1).pads.push([vx, vy, 0, diam, diam, 0, netIdx, 0]);
-      getCopperBucket(16).pads.push([vx, vy, 0, diam, diam, 0, netIdx, 0]);
-      if (drill > 0) drillPads.push([vx, vy, 0, drill, drill, 0, netIdx, 0]);
-    }
-    for (const pg of xmlChildren(sig, 'polygon')) {
-      const lyr = parseInt(pg.attrs.layer || '1', 10);
-      if (lyr < 1 || lyr > 16) continue;
-      const pts = xmlChildren(pg, 'vertex').map((vx) => [roundNum(sexprNum(vx.attrs.x)), roundNum(sexprNum(vx.attrs.y))]);
-      if (pts.length >= 3) getCopperBucket(lyr).polys.push([pts, netIdx]);
-    }
-  }
-
-  // 4. Elements (placed components)
-  const components = [];
-  const odbBom = Object.create(null);
-  const elemsEl = xmlChild(brdEl, 'elements');
-  for (const el of xmlChildren(elemsEl, 'element')) {
-    const refdes = (el.attrs.name || '').trim();
-    if (!refdes || isUnsafeKey(refdes)) continue;
-    const libName = el.attrs.library || '';
-    const pkgName = el.attrs.package || '';
-    const value = el.attrs.value || '';
-    const ex = sexprNum(el.attrs.x), ey = sexprNum(el.attrs.y);
-    const { angle, mirrored } = parseEagleRot(el.attrs.rot);
-    const side = mirrored ? 'bot' : 'top';
-    const def = pkgMap.get(`${libName}|${pkgName}`);
-
-    let cMinX = Infinity, cMinY = Infinity, cMaxX = -Infinity, cMaxY = -Infinity;
-    const expandComp = (x, y) => {
-      if (x < cMinX) cMinX = x; if (x > cMaxX) cMaxX = x;
-      if (y < cMinY) cMinY = y; if (y > cMaxY) cMaxY = y;
-    };
-
-    const pinsOut = [];
-    const compNets = [];
-    const silkBucket = side === 'bot' ? silkBot : silkTop;
-
-    if (def) {
-      for (const w of def.wires) {
-        const [x1, y1] = xformEaglePt(w.x1, w.y1, ex, ey, angle, mirrored);
-        const [x2, y2] = xformEaglePt(w.x2, w.y2, ex, ey, angle, mirrored);
-        expandComp(x1, y1); expandComp(x2, y2);
-        silkBucket.lines.push([x1, y1, x2, y2, roundNum(w.width || 0.12), 0]);
-      }
-      for (const smd of def.smds) {
-        const [wx, wy] = xformEaglePt(smd.x, smd.y, ex, ey, angle, mirrored);
-        const netName = contactNetMap.get(`${refdes}|${smd.name}`) || '';
-        const netIdx = netName ? netReg.getOrAdd(netName) : 0;
-        pinsOut.push({ pin: smd.name, x: wx, y: wy, net: netName });
-        if (netName && !compNets.includes(netName)) compNets.push(netName);
-        const effLyr = mirrored ? (smd.layer === 1 ? 16 : 1) : smd.layer;
-        const st = smd.roundness >= 90 ? 0 : smd.roundness > 0 ? 2 : 1;
-        const padCwRot = roundNum((-(angle + smd.rot) % 360 + 360) % 360, 1);
-        getCopperBucket(effLyr).pads.push([wx, wy, st, roundNum(smd.dx), roundNum(smd.dy), padCwRot, netIdx, 0]);
-        const r = Math.max(smd.dx, smd.dy) * 0.5;
-        expandComp(wx - r, wy - r); expandComp(wx + r, wy + r);
-      }
-      for (const pad of def.pads) {
-        const [wx, wy] = xformEaglePt(pad.x, pad.y, ex, ey, angle, mirrored);
-        const netName = contactNetMap.get(`${refdes}|${pad.name}`) || '';
-        const netIdx = netName ? netReg.getOrAdd(netName) : 0;
-        pinsOut.push({ pin: pad.name, x: wx, y: wy, net: netName });
-        if (netName && !compNets.includes(netName)) compNets.push(netName);
-        const st = pad.shape === 'square' ? 1 : pad.shape === 'long' ? 2 : 0;
-        const pw = roundNum(pad.shape === 'long' ? pad.diam * 1.5 : pad.diam);
-        const ph = roundNum(pad.diam);
-        const padCwRot = roundNum((-(angle + pad.rot) % 360 + 360) % 360, 1);
-        getCopperBucket(1).pads.push([wx, wy, st, pw, ph, padCwRot, netIdx, 0]);
-        getCopperBucket(16).pads.push([wx, wy, st, pw, ph, padCwRot, netIdx, 0]);
-        if (pad.drill > 0) drillPads.push([wx, wy, 0, roundNum(pad.drill), roundNum(pad.drill), 0, netIdx, 0]);
-        const r = Math.max(pw, ph) * 0.5;
-        expandComp(wx - r, wy - r); expandComp(wx + r, wy + r);
-      }
-    }
-
-    if (!Number.isFinite(cMinX)) {
-      cMinX = ex - 1; cMaxX = ex + 1; cMinY = ey - 1; cMaxY = ey + 1;
-    }
-    const poly = [
-      [roundNum(cMinX), roundNum(cMinY)],
-      [roundNum(cMaxX), roundNum(cMinY)],
-      [roundNum(cMaxX), roundNum(cMaxY)],
-      [roundNum(cMinX), roundNum(cMaxY)],
-    ];
-    components.push({
-      refdes,
-      side,
-      x: roundNum(ex),
-      y: roundNum(ey),
-      rot: roundNum((-angle % 360 + 360) % 360, 1),
-      pkg: pkgName,
-      part: value,
-      bbox: [roundNum(cMinX), roundNum(cMinY), roundNum(cMaxX), roundNum(cMaxY)],
-      poly,
-      pins: pinsOut,
-      nets: compNets,
-    });
-    odbBom[refdes] = {
-      mpn: '',
-      mfg: '',
-      value,
-      tolerance: '',
-      voltage: '',
-      dielectric: '',
-      package: pkgName,
-      desc: '',
-      status: 'POPULATED',
-      block: '',
-      library: libName,
-      cell: pkgName,
-      dxdb_lib: '',
-      in_bom: false,
-      in_odb: true,
-      pin_count: pinsOut.length,
-    };
-  }
-
-  return finalizeNativePcb(
-    fileName,
-    'eagle_board',
-    routeLayers,
-    { silkTop, silkBot },
-    drillPads,
-    boardRawLines,
-    [],
-    netReg,
-    components,
-    odbBom
-  );
-}
-
-// ── Adapter 5: EasyEDA Schematic (.esch — Standard JSON & Pro JSON-lines) ───
-
-function parseEasyEdaSchText(text, fileName) {
-  const trimmed = String(text || '').replace(/^\uFEFF/, '').trim();
-  const EASY_TO_MM = 0.254; // EasyEDA 10-mil unit = 0.254 mm
-
-  const drawPolys = [];
-  const drawTexts = [];
-  const rawHotspots = [];
-  const wireSegs = [];
-  const labels = [];
-  const pins = [];
-  const schParts = Object.create(null);
-
-  if (trimmed.startsWith('[')) {
-    // EasyEDA Pro JSON-lines (.esch)
-    const lines = trimmed.split(/\r?\n/);
-    const compById = new Map();
-    const attrsByParent = new Map();
-    const rawPinsPro = [];
-    for (const ln of lines) {
-      const s = ln.trim();
-      if (!s || !s.startsWith('[')) continue;
-      let rec;
-      try { rec = JSON.parse(s); } catch (_) { continue; }
-      if (!Array.isArray(rec) || !rec.length) continue;
-      const kind = String(rec[0] || '').toUpperCase();
-      if (kind === 'COMPONENT') {
-        const id = String(rec[1] || '');
-        const x = sexprNum(rec[3], 0) * EASY_TO_MM;
-        const y = sexprNum(rec[4], 0) * EASY_TO_MM;
-        compById.set(id, { id, x, y, ref: '', val: '', pkg: '' });
-      } else if (kind === 'ATTR') {
-        const parentId = String(rec[2] || '');
-        const key = String(rec[3] || '');
-        const val = String(rec[4] || '');
-        if (!attrsByParent.has(parentId)) attrsByParent.set(parentId, {});
-        attrsByParent.get(parentId)[key] = val;
-      } else if (kind === 'PIN') {
-        const parentId = String(rec[2] || '');
-        const pinNum = String(rec[3] || '');
-        const x = sexprNum(rec[4], 0) * EASY_TO_MM;
-        const y = sexprNum(rec[5], 0) * EASY_TO_MM;
-        const pinName = String(rec[7] || '');
-        rawPinsPro.push({ parentId, pinNum, pinName, x, y });
-      } else if (kind === 'WIRE') {
-        const ptsArr = Array.isArray(rec[2]) ? rec[2] : [];
-        for (const seg of ptsArr) {
-          if (Array.isArray(seg) && seg.length >= 4) {
-            const x1 = sexprNum(seg[0]) * EASY_TO_MM, y1 = sexprNum(seg[1]) * EASY_TO_MM;
-            const x2 = sexprNum(seg[2]) * EASY_TO_MM, y2 = sexprNum(seg[3]) * EASY_TO_MM;
-            wireSegs.push({ x1, y1, x2, y2 });
-            drawPolys.push({ pts: [[x1, y1], [x2, y2]], closed: false, filled: false, color: '#0F766E', width: 0.25 });
-          }
-        }
-      } else if (kind === 'NET' || kind === 'NETFLAG' || kind === 'NETPORT') {
-        const netName = String(rec[2] || '').trim();
-        const lx = sexprNum(rec[3], 0) * EASY_TO_MM;
-        const ly = sexprNum(rec[4], 0) * EASY_TO_MM;
-        if (netName) {
-          labels.push({ name: netName, x: lx, y: ly });
-          drawTexts.push({ x: lx, y: ly + 0.6, text: netName, height: 1.27, angle: 0, color: '#0369A1', align: 0, valign: 0, bold: true });
-          rawHotspots.push({ k: 'n', id: netName, x0: lx - 1, y0: ly - 1.2, x1: lx + Math.max(2.5, netName.length * 0.9), y1: ly + 2.2 });
-        }
-      }
-    }
-    for (const [id, comp] of compById.entries()) {
-      const a = attrsByParent.get(id) || {};
-      comp.ref = (a.Designator || a.Prefix || a.RefDes || id).trim();
-      comp.val = (a.Value || a.Name || '').trim();
-      comp.pkg = (a.Footprint || a.Package || '').trim();
-      if (!comp.ref || isUnsafeKey(comp.ref)) continue;
-      const cMinX = comp.x - 4, cMaxX = comp.x + 4, cMinY = comp.y - 3, cMaxY = comp.y + 3;
-      drawPolys.push({ pts: [[cMinX, cMinY], [cMaxX, cMinY], [cMaxX, cMaxY], [cMinX, cMaxY]], closed: true, filled: true, color: '#1E293B', width: 0.25 });
-      drawTexts.push({ x: comp.x, y: cMaxY + 1.2, text: comp.ref, height: 1.4, angle: 0, color: '#0F172A', align: 1, valign: 0, bold: true });
-      if (comp.val) drawTexts.push({ x: comp.x, y: cMinY - 1.8, text: comp.val, height: 1.1, angle: 0, color: '#475569', align: 1, valign: 0, bold: false });
-      rawHotspots.push({ k: 'c', id: comp.ref, x0: cMinX - 0.8, y0: cMinY - 0.8, x1: cMaxX + 0.8, y1: cMaxY + 0.8 });
-      schParts[comp.ref] = { value: comp.val, package: comp.pkg, mpn: a.MPN || '', desc: a.Description || '', library: 'EasyEDA', cell: comp.pkg, edif_pins: [] };
-    }
-    for (const rp of rawPinsPro) {
-      const comp = compById.get(rp.parentId);
-      if (!comp || !comp.ref || isUnsafeKey(comp.ref)) continue;
-      pins.push({ ref: comp.ref, pin: rp.pinNum || '1', port: rp.pinName || '', x: rp.x, y: rp.y, bx: comp.x, by: comp.y, net: '' });
-      drawPolys.push({ pts: [[rp.x, rp.y], [comp.x, comp.y]], closed: false, filled: false, color: '#1E293B', width: 0.2 });
-    }
-  } else {
-    // EasyEDA Standard JSON (.esch / .json)
-    let doc;
-    try {
-      doc = JSON.parse(trimmed);
-    } catch (err) {
-      throw new Error(`Invalid EasyEDA schematic JSON in "${fileName}": ${err.message}`);
-    }
-    const shapeLists = [];
-    if (Array.isArray(doc.shape)) {
-      shapeLists.push({ title: doc.head?.c_para?.name || fileName.replace(/\.[^.]+$/, ''), shapes: doc.shape });
-    } else if (Array.isArray(doc.schematics)) {
-      for (let i = 0; i < doc.schematics.length; i++) {
-        const sObj = doc.schematics[i];
-        const ds = typeof sObj.dataStr === 'string' ? JSON.parse(sObj.dataStr) : (sObj.dataStr || sObj);
-        if (ds && Array.isArray(ds.shape)) {
-          shapeLists.push({ title: sObj.title || `Sheet ${i + 1}`, shapes: ds.shape });
-        }
-      }
-    }
-    const shapes = shapeLists.length ? shapeLists[0].shapes : [];
-
-    for (const raw of shapes) {
-      if (typeof raw !== 'string') continue;
-      if (raw.startsWith('W~')) {
-        const parts = raw.split('~');
-        const nums = (parts[1] || '').trim().split(/\s+/).map(Number).filter(Number.isFinite);
-        for (let i = 0; i + 3 < nums.length; i += 2) {
-          const x1 = nums[i] * EASY_TO_MM, y1 = -nums[i + 1] * EASY_TO_MM;
-          const x2 = nums[i + 2] * EASY_TO_MM, y2 = -nums[i + 3] * EASY_TO_MM;
-          wireSegs.push({ x1, y1, x2, y2 });
-          drawPolys.push({ pts: [[x1, y1], [x2, y2]], closed: false, filled: false, color: '#0F766E', width: 0.25 });
-        }
-      } else if (raw.startsWith('N~')) {
-        // Net label: N~x~y~rot~color~netName~...
-        const parts = raw.split('~');
-        const lx = sexprNum(parts[1]) * EASY_TO_MM;
-        const ly = -sexprNum(parts[2]) * EASY_TO_MM;
-        const netName = String(parts[5] || '').trim();
-        if (netName) {
-          labels.push({ name: netName, x: lx, y: ly });
-          drawTexts.push({ x: lx, y: ly + 0.6, text: netName, height: 1.27, angle: 0, color: '#0369A1', align: 0, valign: 0, bold: true });
-          rawHotspots.push({ k: 'n', id: netName, x0: lx - 1, y0: ly - 1.2, x1: lx + Math.max(2.5, netName.length * 0.9), y1: ly + 2.2 });
-        }
-      } else if (raw.startsWith('J~')) {
-        const parts = raw.split('~');
-        const jx = sexprNum(parts[1]) * EASY_TO_MM, jy = -sexprNum(parts[2]) * EASY_TO_MM;
-        drawPolys.push({ pts: makeCirclePts(jx, jy, 0.45, 10), closed: true, filled: true, color: '#0F766E', width: 0.2 });
-      } else if (raw.startsWith('F~')) {
-        // Net flag (GND, VCC, +3V3): F~part_netLabel_...~x~y~rot~...^^x~y^^netName~...
-        const subs = raw.split('^^');
-        const hdr = (subs[0] || '').split('~');
-        const fx = sexprNum(hdr[2]) * EASY_TO_MM;
-        const fy = -sexprNum(hdr[3]) * EASY_TO_MM;
-        let netName = '';
-        for (let si = 1; si < subs.length; si++) {
-          const sp = subs[si].split('~');
-          if (sp[0] && !/^-?\d+(\.\d+)?$/.test(sp[0]) && sp[0].length < 40) {
-            netName = sp[0].trim();
-            break;
-          }
-        }
-        if (!netName && hdr[1] && /gnd/i.test(hdr[1])) netName = 'GND';
-        if (netName) {
-          labels.push({ name: netName, x: fx, y: fy });
-          drawTexts.push({ x: fx, y: fy + 1.2, text: netName, height: 1.27, angle: 0, color: '#7C3AED', align: 1, valign: 0, bold: true });
-          rawHotspots.push({ k: 'n', id: netName, x0: fx - 2.5, y0: fy - 1.5, x1: fx + 2.5, y1: fy + 2.2 });
-        }
-      } else if (raw.startsWith('LIB~')) {
-        // Component: LIB~x~y~attrStr~rot~...#@$subShape1#@$subShape2...
-        const chunks = raw.split('#@$');
-        const hdr = (chunks[0] || '').split('~');
-        const cx = sexprNum(hdr[1]) * EASY_TO_MM;
-        const cy = -sexprNum(hdr[2]) * EASY_TO_MM;
-        const attrRaw = hdr[3] || '';
-        const attrMap = Object.create(null);
-        const attrToks = attrRaw.split('`');
-        for (let ai = 0; ai + 1 < attrToks.length; ai += 2) {
-          if (attrToks[ai] && !isUnsafeKey(attrToks[ai])) attrMap[attrToks[ai]] = attrToks[ai + 1] || '';
-        }
-        let ref = '';
-        let val = attrMap.name || attrMap.Value || '';
-        const pkg = attrMap.package || '';
-        const compPins = [];
-        let cMinX = Infinity, cMinY = Infinity, cMaxX = -Infinity, cMaxY = -Infinity;
-        const expandComp = (x, y) => {
-          if (x < cMinX) cMinX = x; if (x > cMaxX) cMaxX = x;
-          if (y < cMinY) cMinY = y; if (y > cMaxY) cMaxY = y;
-        };
-
-        for (let ci = 1; ci < chunks.length; ci++) {
-          const sub = chunks[ci];
-          if (sub.startsWith('T~')) {
-            const tp = sub.split('~');
-            const tType = tp[1];
-            const tVal = String(tp[10] || '').trim();
-            if (tType === 'P' && tVal) ref = tVal;
-            else if (tType === 'N' && tVal && !val) val = tVal;
-          } else if (sub.startsWith('P~')) {
-            // Pin: P~show~elec~pinNum~x~y~rot~id~...^^x~y^^M x y h len^^...~pinName~...
-            const segs = sub.split('^^');
-            const pp = (segs[0] || '').split('~');
-            const pNum = String(pp[3] || '').trim() || '1';
-            const px = sexprNum(pp[4]) * EASY_TO_MM;
-            const py = -sexprNum(pp[5]) * EASY_TO_MM;
-            let pName = '';
-            if (segs[3]) {
-              const np = segs[3].split('~');
-              pName = String(np[4] || '').trim();
-            }
-            expandComp(px, py);
-            compPins.push({ pin: pNum, port: pName, x: px, y: py, bx: cx, by: cy });
-            drawPolys.push({ pts: [[px, py], [cx, cy]], closed: false, filled: false, color: '#1E293B', width: 0.2 });
-          } else if (sub.startsWith('R~')) {
-            const rp = sub.split('~');
-            const rx = sexprNum(rp[1]) * EASY_TO_MM, ry = -sexprNum(rp[2]) * EASY_TO_MM;
-            const rw = sexprNum(rp[5]) * EASY_TO_MM, rh = sexprNum(rp[6]) * EASY_TO_MM;
-            expandComp(rx, ry); expandComp(rx + rw, ry - rh);
-            drawPolys.push({ pts: [[rx, ry], [rx + rw, ry], [rx + rw, ry - rh], [rx, ry - rh]], closed: true, filled: true, color: '#1E293B', width: 0.25 });
-          } else if (sub.startsWith('PL~')) {
-            const plp = sub.split('~');
-            const nums = (plp[1] || '').trim().split(/\s+/).map(Number).filter(Number.isFinite);
-            const pts = [];
-            for (let i = 0; i + 1 < nums.length; i += 2) {
-              const x = nums[i] * EASY_TO_MM, y = -nums[i + 1] * EASY_TO_MM;
-              pts.push([x, y]); expandComp(x, y);
-            }
-            if (pts.length >= 2) drawPolys.push({ pts, closed: false, filled: false, color: '#1E293B', width: 0.25 });
-          }
-        }
-
-        if (!ref) ref = attrMap.pre || attrMap.Designator || '';
-        if (!ref || isUnsafeKey(ref)) continue;
-        if (!Number.isFinite(cMinX)) {
-          cMinX = cx - 3; cMaxX = cx + 3; cMinY = cy - 3; cMaxY = cy + 3;
-          drawPolys.push({ pts: [[cMinX, cMinY], [cMaxX, cMinY], [cMaxX, cMaxY], [cMinX, cMaxY]], closed: true, filled: true, color: '#1E293B', width: 0.25 });
-        }
-        drawTexts.push({ x: cx, y: cMaxY + 1.2, text: ref, height: 1.4, angle: 0, color: '#0F172A', align: 1, valign: 0, bold: true });
-        if (val) drawTexts.push({ x: cx, y: cMinY - 1.8, text: val, height: 1.1, angle: 0, color: '#475569', align: 1, valign: 0, bold: false });
-        rawHotspots.push({ k: 'c', id: ref, x0: cMinX - 0.8, y0: cMinY - 0.8, x1: cMaxX + 0.8, y1: cMaxY + 0.8 });
-        for (const cp of compPins) {
-          pins.push({ ref, pin: cp.pin, port: cp.port, x: cp.x, y: cp.y, bx: cp.bx, by: cp.by, net: '' });
-        }
-        schParts[ref] = {
-          value: val,
-          package: pkg,
-          mpn: attrMap['Manufacturer Part'] || attrMap.MPN || '',
-          desc: attrMap.Description || '',
-          library: 'EasyEDA',
-          cell: pkg,
-          edif_pins: [],
-        };
-      }
-    }
-  }
-
-  const { wireNetNames, pinNetNames } = solveSchematicConnectivity(wireSegs, labels, pins, 0.35);
-  const rawWires = new Map();
-  for (let i = 0; i < wireSegs.length; i++) {
-    const net = wireNetNames[i];
-    if (!net) continue;
-    if (!rawWires.has(net)) rawWires.set(net, []);
-    const w = wireSegs[i];
-    rawWires.get(net).push([w.x1, w.y1, w.x2, w.y2]);
-  }
-  const schNetPins = Object.create(null);
-  const netPinSets = new Map();
-  for (let i = 0; i < pins.length; i++) {
-    const net = pinNetNames[i] || '';
-    pins[i].net = net;
-    if (Object.prototype.hasOwnProperty.call(schParts, pins[i].ref)) {
-      schParts[pins[i].ref].edif_pins.push({ pin: pins[i].pin, port: pins[i].port, net });
-    }
-    if (net && !isUnsafeKey(net)) {
-      if (!netPinSets.has(net)) netPinSets.set(net, new Set());
-      netPinSets.get(net).add(`${pins[i].ref}.${pins[i].pin}`);
-    }
-  }
-  for (const [net, set] of netPinSets.entries()) {
-    schNetPins[net] = Array.from(set).sort();
-  }
-
-  return buildVectorSchematicResult(
-    fileName,
-    [{ title: fileName.replace(/\.[^.]+$/, ''), drawPolys, drawTexts, rawHotspots, rawWires, rawPins: pins }],
-    schParts,
-    schNetPins
-  );
-}
-
-// ── Adapter 6: EasyEDA PCB (.epcb — Standard JSON & Pro JSON-lines) ─────────
-
-function parseEasyEdaPcbText(text, fileName) {
-  const trimmed = String(text || '').replace(/^\uFEFF/, '').trim();
-  const EASY_TO_MM = 0.254;
-
-  const netReg = createNetRegistry();
-  const routeLayers = new Map();
-  const getCopperBucket = (layerId) => {
-    const n = parseInt(layerId, 10);
-    const key = n === 1 ? 'TOP' : n === 2 ? 'BOTTOM' : `INNER_${n}`;
-    if (!routeLayers.has(key)) routeLayers.set(key, { pads: [], lines: [], arcs: [], polys: [] });
-    return routeLayers.get(key);
-  };
-  const silkTop = { name: 'SILKSCREEN_TOP', lines: [], arcs: [], polys: [] };
-  const silkBot = { name: 'SILKSCREEN_BOTTOM', lines: [], arcs: [], polys: [] };
-  const drillPads = [];
-  const boardRawLines = [];
-  const components = [];
-  const odbBom = Object.create(null);
-
-  if (trimmed.startsWith('[')) {
-    // EasyEDA Pro JSON-lines (.epcb)
-    const lines = trimmed.split(/\r?\n/);
-    const compMap = new Map();
-    const attrsByParent = new Map();
-    for (const ln of lines) {
-      const s = ln.trim();
-      if (!s || !s.startsWith('[')) continue;
-      let rec;
-      try { rec = JSON.parse(s); } catch (_) { continue; }
-      if (!Array.isArray(rec) || !rec.length) continue;
-      const kind = String(rec[0] || '').toUpperCase();
-      if (kind === 'LINE' || kind === 'TRACK') {
-        // ["LINE", id, _, netName, layerId, x1, y1, x2, y2, width]
-        const netName = String(rec[3] || '').trim();
-        const lyr = parseInt(rec[4] || '1', 10);
-        const x1 = roundNum(sexprNum(rec[5]) * EASY_TO_MM), y1 = roundNum(sexprNum(rec[6]) * EASY_TO_MM);
-        const x2 = roundNum(sexprNum(rec[7]) * EASY_TO_MM), y2 = roundNum(sexprNum(rec[8]) * EASY_TO_MM);
-        const w = roundNum(sexprNum(rec[9], 1) * EASY_TO_MM);
-        if (lyr === 11 || lyr === 10) {
-          boardRawLines.push([x1, y1, x2, y2]);
-        } else if (lyr === 3) {
-          silkTop.lines.push([x1, y1, x2, y2, w || 0.12, 0]);
-        } else if (lyr === 4) {
-          silkBot.lines.push([x1, y1, x2, y2, w || 0.12, 0]);
-        } else if (lyr === 1 || lyr === 2 || (lyr >= 15 && lyr <= 46)) {
-          const netIdx = netName ? netReg.getOrAdd(netName) : 0;
-          getCopperBucket(lyr).lines.push([x1, y1, x2, y2, w || 0.25, netIdx]);
-        }
-      } else if (kind === 'VIA') {
-        const netName = String(rec[3] || '').trim();
-        const netIdx = netName ? netReg.getOrAdd(netName) : 0;
-        const vx = roundNum(sexprNum(rec[4]) * EASY_TO_MM), vy = roundNum(sexprNum(rec[5]) * EASY_TO_MM);
-        const drill = roundNum(sexprNum(rec[6], 1.2) * EASY_TO_MM);
-        const diam = roundNum(sexprNum(rec[7], 2.4) * EASY_TO_MM);
-        getCopperBucket(1).pads.push([vx, vy, 0, diam, diam, 0, netIdx, 0]);
-        getCopperBucket(2).pads.push([vx, vy, 0, diam, diam, 0, netIdx, 0]);
-        if (drill > 0) drillPads.push([vx, vy, 0, drill, drill, 0, netIdx, 0]);
-      } else if (kind === 'COMPONENT') {
-        const id = String(rec[1] || '');
-        const lyr = parseInt(rec[3] || '1', 10);
-        const x = roundNum(sexprNum(rec[4]) * EASY_TO_MM);
-        const y = roundNum(sexprNum(rec[5]) * EASY_TO_MM);
-        const rot = sexprNum(rec[6], 0);
-        compMap.set(id, { id, side: lyr === 2 ? 'bot' : 'top', x, y, rot, pins: [], nets: [], minX: x - 1, maxX: x + 1, minY: y - 1, maxY: y + 1 });
-      } else if (kind === 'ATTR') {
-        const parentId = String(rec[2] || '');
-        const k = String(rec[3] || '');
-        const v = String(rec[4] || '');
-        if (!attrsByParent.has(parentId)) attrsByParent.set(parentId, {});
-        attrsByParent.get(parentId)[k] = v;
-      } else if (kind === 'PAD') {
-        const parentId = String(rec[2] || '');
-        const netName = String(rec[3] || '').trim();
-        const lyr = parseInt(rec[4] || '1', 10);
-        const pinNum = String(rec[5] || '').trim();
-        const px = roundNum(sexprNum(rec[6]) * EASY_TO_MM);
-        const py = roundNum(sexprNum(rec[7]) * EASY_TO_MM);
-        const pw = roundNum(sexprNum(rec[8], 4) * EASY_TO_MM);
-        const ph = roundNum(sexprNum(rec[9], 4) * EASY_TO_MM);
-        const drill = roundNum(sexprNum(rec[10], 0) * EASY_TO_MM);
-        const netIdx = netName ? netReg.getOrAdd(netName) : 0;
-        const targetLyrs = lyr === 12 || lyr === 11 ? [1, 2] : [lyr === 2 ? 2 : 1];
-        for (const tl of targetLyrs) getCopperBucket(tl).pads.push([px, py, 1, pw, ph, 0, netIdx, 0]);
-        if (drill > 0) drillPads.push([px, py, 0, drill, drill, 0, netIdx, 0]);
-        const comp = compMap.get(parentId);
-        if (comp) {
-          comp.pins.push({ pin: pinNum || String(comp.pins.length + 1), x: px, y: py, net: netName });
-          if (netName && !comp.nets.includes(netName)) comp.nets.push(netName);
-          comp.minX = Math.min(comp.minX, px - pw * 0.5); comp.maxX = Math.max(comp.maxX, px + pw * 0.5);
-          comp.minY = Math.min(comp.minY, py - ph * 0.5); comp.maxY = Math.max(comp.maxY, py + ph * 0.5);
-        }
-      }
-    }
-    for (const [id, comp] of compMap.entries()) {
-      const a = attrsByParent.get(id) || {};
-      const refdes = (a.Designator || a.Prefix || id).trim();
-      if (!refdes || isUnsafeKey(refdes)) continue;
-      const val = a.Value || a.Name || '';
-      const pkg = a.Footprint || a.Package || '';
-      const poly = [[comp.minX, comp.minY], [comp.maxX, comp.minY], [comp.maxX, comp.maxY], [comp.minX, comp.maxY]];
-      components.push({
-        refdes, side: comp.side, x: comp.x, y: comp.y, rot: comp.rot, pkg, part: val,
-        bbox: [comp.minX, comp.minY, comp.maxX, comp.maxY], poly, pins: comp.pins, nets: comp.nets,
-      });
-      odbBom[refdes] = {
-        mpn: a.MPN || '', mfg: '', value: val, tolerance: '', voltage: '', dielectric: '', package: pkg,
-        desc: a.Description || '', status: 'POPULATED', block: '', library: 'EasyEDA', cell: pkg,
-        dxdb_lib: '', in_bom: false, in_odb: true, pin_count: comp.pins.length,
-      };
-    }
-  } else {
-    // EasyEDA Standard JSON (.epcb)
-    let doc;
-    try {
-      doc = JSON.parse(trimmed);
-    } catch (err) {
-      throw new Error(`Invalid EasyEDA PCB JSON in "${fileName}": ${err.message}`);
-    }
-    const shapes = Array.isArray(doc.shape) ? doc.shape : [];
-
-    const handlePad = (parts, compAccum) => {
-      // PAD~shape~x~y~w~h~layerId~net~num~holeR~pts~rot~...
-      const pShape = String(parts[1] || 'RECT').toUpperCase();
-      const px = roundNum(sexprNum(parts[2]) * EASY_TO_MM);
-      const py = roundNum(-sexprNum(parts[3]) * EASY_TO_MM);
-      const pw = roundNum(Math.abs(sexprNum(parts[4], 4)) * EASY_TO_MM);
-      const ph = roundNum(Math.abs(sexprNum(parts[5], 4)) * EASY_TO_MM);
-      const lyr = parseInt(parts[6] || '1', 10);
-      const netName = String(parts[7] || '').trim();
-      const pinNum = String(parts[8] || '').trim();
-      const holeR = Math.abs(sexprNum(parts[9], 0)) * EASY_TO_MM;
-      const rot = roundNum(sexprNum(parts[11], 0), 1);
-      const netIdx = netName ? netReg.getOrAdd(netName) : 0;
-      const st = pShape === 'ELLIPSE' ? 0 : pShape === 'OVAL' ? 2 : 1;
-      const targetLyrs = lyr === 11 ? [1, 2] : [lyr === 2 ? 2 : 1];
-      for (const tl of targetLyrs) getCopperBucket(tl).pads.push([px, py, st, pw, ph, rot, netIdx, 0]);
-      if (holeR > 0) drillPads.push([px, py, 0, roundNum(holeR * 2), roundNum(holeR * 2), 0, netIdx, 0]);
-      if (compAccum) {
-        compAccum.pins.push({ pin: pinNum || String(compAccum.pins.length + 1), x: px, y: py, net: netName });
-        if (netName && !compAccum.nets.includes(netName)) compAccum.nets.push(netName);
-        const r = Math.max(pw, ph) * 0.5;
-        compAccum.minX = Math.min(compAccum.minX, px - r); compAccum.maxX = Math.max(compAccum.maxX, px + r);
-        compAccum.minY = Math.min(compAccum.minY, py - r); compAccum.maxY = Math.max(compAccum.maxY, py + r);
-      }
-    };
-
-    const handleTrack = (parts, compAccum) => {
-      // TRACK~width~layerId~net~x1 y1 x2 y2 ...
-      const w = roundNum(Math.abs(sexprNum(parts[1], 1)) * EASY_TO_MM);
-      const lyr = parseInt(parts[2] || '1', 10);
-      const netName = String(parts[3] || '').trim();
-      const netIdx = netName ? netReg.getOrAdd(netName) : 0;
-      const nums = (parts[4] || '').trim().split(/\s+/).map(Number).filter(Number.isFinite);
-      for (let i = 0; i + 3 < nums.length; i += 2) {
-        const x1 = roundNum(nums[i] * EASY_TO_MM), y1 = roundNum(-nums[i + 1] * EASY_TO_MM);
-        const x2 = roundNum(nums[i + 2] * EASY_TO_MM), y2 = roundNum(-nums[i + 3] * EASY_TO_MM);
-        if (compAccum) {
-          compAccum.minX = Math.min(compAccum.minX, x1, x2); compAccum.maxX = Math.max(compAccum.maxX, x1, x2);
-          compAccum.minY = Math.min(compAccum.minY, y1, y2); compAccum.maxY = Math.max(compAccum.maxY, y1, y2);
-        }
-        if (lyr === 10) boardRawLines.push([x1, y1, x2, y2]);
-        else if (lyr === 3) silkTop.lines.push([x1, y1, x2, y2, w || 0.12, 0]);
-        else if (lyr === 4) silkBot.lines.push([x1, y1, x2, y2, w || 0.12, 0]);
-        else if (lyr === 1 || lyr === 2 || (lyr >= 21 && lyr <= 52)) {
-          getCopperBucket(lyr).lines.push([x1, y1, x2, y2, w || 0.25, netIdx]);
-        }
-      }
-    };
-
-    for (const raw of shapes) {
-      if (typeof raw !== 'string') continue;
-      if (raw.startsWith('TRACK~')) {
-        handleTrack(raw.split('~'), null);
-      } else if (raw.startsWith('PAD~')) {
-        handlePad(raw.split('~'), null);
-      } else if (raw.startsWith('VIA~')) {
-        // VIA~x~y~diam~net~holeR~...
-        const vp = raw.split('~');
-        const vx = roundNum(sexprNum(vp[1]) * EASY_TO_MM), vy = roundNum(-sexprNum(vp[2]) * EASY_TO_MM);
-        const diam = roundNum(Math.abs(sexprNum(vp[3], 2.4)) * EASY_TO_MM);
-        const netName = String(vp[4] || '').trim();
-        const drill = roundNum(Math.abs(sexprNum(vp[5], 0.6)) * 2 * EASY_TO_MM);
-        const netIdx = netName ? netReg.getOrAdd(netName) : 0;
-        getCopperBucket(1).pads.push([vx, vy, 0, diam, diam, 0, netIdx, 0]);
-        getCopperBucket(2).pads.push([vx, vy, 0, diam, diam, 0, netIdx, 0]);
-        if (drill > 0) drillPads.push([vx, vy, 0, drill, drill, 0, netIdx, 0]);
-      } else if (raw.startsWith('LIB~')) {
-        const chunks = raw.split('#@$');
-        const hdr = (chunks[0] || '').split('~');
-        const cx = roundNum(sexprNum(hdr[1]) * EASY_TO_MM);
-        const cy = roundNum(-sexprNum(hdr[2]) * EASY_TO_MM);
-        const attrRaw = hdr[3] || '';
-        const attrMap = Object.create(null);
-        const attrToks = attrRaw.split('`');
-        for (let ai = 0; ai + 1 < attrToks.length; ai += 2) {
-          if (attrToks[ai] && !isUnsafeKey(attrToks[ai])) attrMap[attrToks[ai]] = attrToks[ai + 1] || '';
-        }
-        const side = parseInt(hdr[6] || '1', 10) === 2 ? 'bot' : 'top';
-        const compAccum = { pins: [], nets: [], minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity };
-        let refdes = '';
-        let value = attrMap.Value || attrMap.name || '';
-        for (let ci = 1; ci < chunks.length; ci++) {
-          const sub = chunks[ci];
-          if (sub.startsWith('PAD~')) handlePad(sub.split('~'), compAccum);
-          else if (sub.startsWith('TRACK~')) handleTrack(sub.split('~'), compAccum);
-          else if (sub.startsWith('TEXT~')) {
-            const tp = sub.split('~');
-            const tType = tp[1];
-            const tVal = String(tp[10] || '').trim();
-            if (tType === 'P' && tVal) refdes = tVal;
-            else if (tType === 'N' && tVal && !value) value = tVal;
-          }
-        }
-        if (!refdes) refdes = attrMap.pre || attrMap.Designator || '';
-        if (!refdes || isUnsafeKey(refdes)) continue;
-        if (!Number.isFinite(compAccum.minX)) {
-          compAccum.minX = cx - 1; compAccum.maxX = cx + 1; compAccum.minY = cy - 1; compAccum.maxY = cy + 1;
-        }
-        const pkg = attrMap.package || '';
-        const poly = [
-          [roundNum(compAccum.minX), roundNum(compAccum.minY)],
-          [roundNum(compAccum.maxX), roundNum(compAccum.minY)],
-          [roundNum(compAccum.maxX), roundNum(compAccum.maxY)],
-          [roundNum(compAccum.minX), roundNum(compAccum.maxY)],
-        ];
-        components.push({
-          refdes, side, x: cx, y: cy, rot: 0, pkg, part: value,
-          bbox: [roundNum(compAccum.minX), roundNum(compAccum.minY), roundNum(compAccum.maxX), roundNum(compAccum.maxY)],
-          poly, pins: compAccum.pins, nets: compAccum.nets,
-        });
-        odbBom[refdes] = {
-          mpn: attrMap['Manufacturer Part'] || attrMap.MPN || '', mfg: '', value, tolerance: '', voltage: '',
-          dielectric: '', package: pkg, desc: '', status: 'POPULATED', block: '', library: 'EasyEDA',
-          cell: pkg, dxdb_lib: '', in_bom: false, in_odb: true, pin_count: compAccum.pins.length,
-        };
-      }
-    }
-  }
-
-  return finalizeNativePcb(
-    fileName,
-    'easyeda_pcb',
-    routeLayers,
-    { silkTop, silkBot },
-    drillPads,
-    boardRawLines,
-    [],
-    netReg,
-    components,
-    odbBom
-  );
-}
-
-// ── Adapter 7: Specctra DSN (.dsn) ──────────────────────────────────────────
-
-function stripSpecctraComments(text) {
-  // Normalize Specctra's literal (string_quote ") directive so it doesn't open an unterminated quote
-  const pre = String(text || '').replace(/\(\s*string_quote\s+"\s*\)/gi, '(string_quote "\\"")');
-  let out = '';
-  let inQuote = false;
-  for (let i = 0; i < pre.length; i++) {
-    const ch = pre[i];
-    if (ch === '\\' && inQuote && i + 1 < pre.length) {
-      out += ch + pre[i + 1];
-      i++;
-    } else if (ch === '"') {
-      inQuote = !inQuote;
-      out += ch;
-    } else if (ch === '#' && !inQuote) {
-      while (i < pre.length && pre[i] !== '\n') i++;
-      if (i < pre.length) out += '\n';
-    } else {
-      out += ch;
-    }
-  }
-  return out;
-}
-
-function parseSpecctraDsnText(text, fileName) {
-  const cleaned = stripSpecctraComments(String(text || '').replace(/^\uFEFF/, ''));
-  const tree = parseKicadSexprTree(cleaned);
-  if (!Array.isArray(tree) || String(tree[0]).toLowerCase() !== 'pcb') {
-    throw new Error(`Invalid Specctra DSN "${fileName}": expected (pcb ...) root.`);
-  }
-
-  // Resolution scaling to mm
-  let scale = 0.001; // default um 1
-  const resN = sexprChild(tree, 'resolution');
-  if (resN && resN.length >= 3) {
-    const unit = String(resN[1] || 'um').toLowerCase();
-    const divisor = Math.max(1e-9, sexprNum(resN[2], 1));
-    const unitMm = unit === 'mm' ? 1.0 : unit === 'um' ? 0.001 : unit === 'mil' ? 0.0254 : unit === 'inch' ? 25.4 : 0.001;
-    scale = unitMm / divisor;
-  }
-
-  const netReg = createNetRegistry();
-  const routeLayers = new Map();
-  const getCopperBucket = (name) => {
-    const key = String(name || 'F.Cu');
-    if (!routeLayers.has(key)) routeLayers.set(key, { pads: [], lines: [], arcs: [], polys: [] });
-    return routeLayers.get(key);
-  };
-  const silkTop = { name: 'SILKSCREEN_TOP', lines: [], arcs: [], polys: [] };
-  const silkBot = { name: 'SILKSCREEN_BOTTOM', lines: [], arcs: [], polys: [] };
-  const drillPads = [];
-  const boardRawLines = [];
-  const boardPolys = [];
-
-  // 1. Structure -> layers & boundary
-  const structN = sexprChild(tree, 'structure');
-  const layerOrder = [];
-  if (structN) {
-    for (const lyr of sexprChildren(structN, 'layer')) {
-      const lname = String(lyr[1] || '');
-      if (lname) {
-        layerOrder.push(lname);
-        getCopperBucket(lname);
-      }
-    }
-    for (const bnd of sexprChildren(structN, 'boundary')) {
-      for (const pth of sexprChildren(bnd, 'path')) {
-        // (path pcb 0 x1 y1 x2 y2 ...)
-        const pts = [];
-        for (let i = 3; i + 1 < pth.length; i += 2) {
-          pts.push([roundNum(sexprNum(pth[i]) * scale), roundNum(sexprNum(pth[i + 1]) * scale)]);
-        }
-        if (pts.length >= 3) boardPolys.push(pts);
-      }
-      for (const rc of sexprChildren(bnd, 'rect')) {
-        // (rect pcb x1 y1 x2 y2)
-        const x1 = roundNum(sexprNum(rc[2]) * scale), y1 = roundNum(sexprNum(rc[3]) * scale);
-        const x2 = roundNum(sexprNum(rc[4]) * scale), y2 = roundNum(sexprNum(rc[5]) * scale);
-        boardPolys.push([[x1, y1], [x2, y1], [x2, y2], [x1, y2]]);
-      }
-    }
-  }
-  const topLayer = layerOrder[0] || 'F.Cu';
-  const botLayer = layerOrder.length >= 2 ? layerOrder[layerOrder.length - 1] : topLayer;
-
-  // 2. Library -> padstacks & images
-  const padstacks = new Map();
-  const images = new Map();
-  const libN = sexprChild(tree, 'library');
-  if (libN) {
-    for (const ps of sexprChildren(libN, 'padstack')) {
-      const psName = String(ps[1] || '');
-      const shapes = [];
-      for (const sh of sexprChildren(ps, 'shape')) {
-        const geom = sh[1];
-        if (!Array.isArray(geom)) continue;
-        const gType = String(geom[0] || '').toLowerCase();
-        const gLyr = String(geom[1] || topLayer);
-        if (gType === 'circle') {
-          const d = Math.abs(sexprNum(geom[2], 0)) * scale;
-          shapes.push({ layer: gLyr, st: 0, w: d, h: d });
-        } else if (gType === 'rect') {
-          const w = Math.abs(sexprNum(geom[4]) - sexprNum(geom[2])) * scale;
-          const h = Math.abs(sexprNum(geom[5]) - sexprNum(geom[3])) * scale;
-          shapes.push({ layer: gLyr, st: 1, w: w || 0.8, h: h || 0.8 });
-        } else if (gType === 'path') {
-          const w = Math.abs(sexprNum(geom[2], 0)) * scale || 0.8;
-          shapes.push({ layer: gLyr, st: 2, w, h: w });
-        }
-      }
-      padstacks.set(psName, shapes);
-    }
-    for (const img of sexprChildren(libN, 'image')) {
-      const imgName = String(img[1] || '');
-      const def = { outlines: [], pins: [] };
-      for (const ol of sexprChildren(img, 'outline')) {
-        const pth = sexprChild(ol, 'path');
-        if (pth) {
-          const pts = [];
-          for (let i = 3; i + 1 < pth.length; i += 2) {
-            pts.push([sexprNum(pth[i]) * scale, sexprNum(pth[i + 1]) * scale]);
-          }
-          if (pts.length >= 2) def.outlines.push(pts);
-        }
-      }
-      for (const pn of sexprChildren(img, 'pin')) {
-        // (pin padstackName [rotate deg] pinId x y)
-        let idx = 2;
-        if (Array.isArray(pn[idx]) && pn[idx][0] === 'rotate') idx++;
-        const psName = String(pn[1] || '');
-        const pinId = String(pn[idx] || '');
-        const px = sexprNum(pn[idx + 1]) * scale;
-        const py = sexprNum(pn[idx + 2]) * scale;
-        def.pins.push({ psName, pinId, x: px, y: py });
-      }
-      images.set(imgName, def);
-    }
-  }
-
-  // 3. Network -> net-pin map
-  const compPinNet = new Map();
-  const netN = sexprChild(tree, 'network');
-  if (netN) {
-    for (const n of sexprChildren(netN, 'net')) {
-      const netName = String(n[1] || '').trim();
-      if (!netName) continue;
-      netReg.getOrAdd(netName);
-      const pinsN = sexprChild(n, 'pins');
-      if (pinsN) {
-        for (let i = 1; i < pinsN.length; i++) {
-          const tok = String(pinsN[i] || '');
-          const dash = tok.lastIndexOf('-');
-          if (dash > 0) {
-            compPinNet.set(`${tok.slice(0, dash)}\0${tok.slice(dash + 1)}`, netName);
-          }
-        }
-      }
-    }
-  }
-
-  // 4. Placement -> components & pads
-  const components = [];
-  const odbBom = Object.create(null);
-  const placeN = sexprChild(tree, 'placement');
-  if (placeN) {
-    for (const comp of sexprChildren(placeN, 'component')) {
-      const imgName = String(comp[1] || '');
-      const imgDef = images.get(imgName);
-      for (const pl of sexprChildren(comp, 'place')) {
-        const refdes = String(pl[1] || '').trim();
-        if (!refdes || isUnsafeKey(refdes)) continue;
-        const cx = sexprNum(pl[2]) * scale;
-        const cy = sexprNum(pl[3]) * scale;
-        const sideRaw = String(pl[4] || 'front').toLowerCase();
-        const side = sideRaw === 'back' || sideRaw === 'bottom' ? 'bot' : 'top';
-        const rot = sexprNum(pl[5], 0);
-        const mirrored = side === 'bot';
-
-        let cMinX = Infinity, cMinY = Infinity, cMaxX = -Infinity, cMaxY = -Infinity;
-        const expandComp = (x, y) => {
-          if (x < cMinX) cMinX = x; if (x > cMaxX) cMaxX = x;
-          if (y < cMinY) cMinY = y; if (y > cMaxY) cMaxY = y;
-        };
-        const pinsOut = [];
-        const compNets = [];
-        const silkBucket = side === 'bot' ? silkBot : silkTop;
-
-        if (imgDef) {
-          for (const olPts of imgDef.outlines) {
-            const wpts = olPts.map(([lx, ly]) => xformEaglePt(lx, ly, cx, cy, rot, mirrored));
-            for (let i = 0; i < wpts.length - 1; i++) {
-              expandComp(wpts[i][0], wpts[i][1]); expandComp(wpts[i + 1][0], wpts[i + 1][1]);
-              silkBucket.lines.push([wpts[i][0], wpts[i][1], wpts[i + 1][0], wpts[i + 1][1], 0.12, 0]);
-            }
-          }
-          for (const pn of imgDef.pins) {
-            const [wx, wy] = xformEaglePt(pn.x, pn.y, cx, cy, rot, mirrored);
-            const netName = compPinNet.get(`${refdes}\0${pn.pinId}`) || '';
-            const netIdx = netName ? netReg.getOrAdd(netName) : 0;
-            pinsOut.push({ pin: pn.pinId, x: wx, y: wy, net: netName });
-            if (netName && !compNets.includes(netName)) compNets.push(netName);
-            const psShapes = padstacks.get(pn.psName) || [{ layer: side === 'bot' ? botLayer : topLayer, st: 0, w: 0.8, h: 0.8 }];
-            const padCwRot = roundNum((-rot % 360 + 360) % 360, 1);
-            for (const sh of psShapes) {
-              getCopperBucket(sh.layer).pads.push([wx, wy, sh.st, roundNum(sh.w), roundNum(sh.h), padCwRot, netIdx, 0]);
-              const r = Math.max(sh.w, sh.h) * 0.5;
-              expandComp(wx - r, wy - r); expandComp(wx + r, wy + r);
-            }
-            if (psShapes.length >= 2) {
-              const drill = roundNum(Math.min(psShapes[0].w, psShapes[0].h) * 0.5);
-              if (drill > 0) drillPads.push([wx, wy, 0, drill, drill, 0, netIdx, 0]);
-            }
-          }
-        }
-
-        if (!Number.isFinite(cMinX)) {
-          cMinX = cx - 1; cMaxX = cx + 1; cMinY = cy - 1; cMaxY = cy + 1;
-        }
-        const poly = [
-          [roundNum(cMinX), roundNum(cMinY)],
-          [roundNum(cMaxX), roundNum(cMinY)],
-          [roundNum(cMaxX), roundNum(cMaxY)],
-          [roundNum(cMinX), roundNum(cMaxY)],
-        ];
-        components.push({
-          refdes, side, x: roundNum(cx), y: roundNum(cy), rot: roundNum((-rot % 360 + 360) % 360, 1),
-          pkg: imgName, part: '', bbox: [roundNum(cMinX), roundNum(cMinY), roundNum(cMaxX), roundNum(cMaxY)],
-          poly, pins: pinsOut, nets: compNets,
-        });
-        odbBom[refdes] = {
-          mpn: '', mfg: '', value: '', tolerance: '', voltage: '', dielectric: '', package: imgName,
-          desc: '', status: 'POPULATED', block: '', library: '', cell: imgName,
-          dxdb_lib: '', in_bom: false, in_odb: true, pin_count: pinsOut.length,
-        };
-      }
-    }
-  }
-
-  // 5. Wiring -> routed copper tracks & vias
-  const wiringN = sexprChild(tree, 'wiring');
-  if (wiringN) {
-    for (const wire of sexprChildren(wiringN, 'wire')) {
-      const pth = sexprChild(wire, 'path');
-      const netNode = sexprChild(wire, 'net');
-      if (!pth) continue;
-      const lyr = String(pth[1] || topLayer);
-      const w = roundNum(Math.abs(sexprNum(pth[2], 0)) * scale || 0.25);
-      const netName = netNode ? String(netNode[1] || '').trim() : '';
-      const netIdx = netName ? netReg.getOrAdd(netName) : 0;
-      const b = getCopperBucket(lyr);
-      for (let i = 3; i + 3 < pth.length; i += 2) {
-        b.lines.push([
-          roundNum(sexprNum(pth[i]) * scale),
-          roundNum(sexprNum(pth[i + 1]) * scale),
-          roundNum(sexprNum(pth[i + 2]) * scale),
-          roundNum(sexprNum(pth[i + 3]) * scale),
-          w,
-          netIdx,
-        ]);
-      }
-    }
-    for (const via of sexprChildren(wiringN, 'via')) {
-      const psName = String(via[1] || '');
-      const vx = roundNum(sexprNum(via[2]) * scale);
-      const vy = roundNum(sexprNum(via[3]) * scale);
-      const netNode = sexprChild(via, 'net');
-      const netName = netNode ? String(netNode[1] || '').trim() : '';
-      const netIdx = netName ? netReg.getOrAdd(netName) : 0;
-      const psShapes = padstacks.get(psName) || [{ layer: topLayer, st: 0, w: 0.6, h: 0.6 }, { layer: botLayer, st: 0, w: 0.6, h: 0.6 }];
-      for (const sh of psShapes) {
-        getCopperBucket(sh.layer).pads.push([vx, vy, sh.st, roundNum(sh.w), roundNum(sh.h), 0, netIdx, 0]);
-      }
-      const drill = roundNum((psShapes[0]?.w || 0.6) * 0.5);
-      if (drill > 0) drillPads.push([vx, vy, 0, drill, drill, 0, netIdx, 0]);
-    }
-  }
-
-  return finalizeNativePcb(
-    fileName,
-    'specctra_dsn',
-    routeLayers,
-    { silkTop, silkBot },
-    drillPads,
-    boardRawLines,
-    boardPolys,
-    netReg,
-    components,
-    odbBom
-  );
-}
-
-// Register all 6 open EDA native CAD adapters in the modular registry
-registerNativeCadParser('kicad-sch', {
-  role: 'sch',
-  label: 'KiCad Schematic',
-  extensions: ['.kicad_sch'],
-  parseText: parseKicadSchText,
-});
-registerNativeCadParser('kicad-pcb', {
-  role: 'pcb',
-  label: 'KiCad PCB',
-  extensions: ['.kicad_pcb'],
-  parseText: parseKicadPcbText,
-});
-registerNativeCadParser('eagle-sch', {
-  role: 'sch',
-  label: 'EAGLE / Fusion XML Schematic',
-  extensions: ['.sch', '.xml'],
-  parseText: parseEagleSchText,
-});
-registerNativeCadParser('eagle-pcb', {
-  role: 'pcb',
-  label: 'EAGLE / Fusion XML PCB',
-  extensions: ['.brd', '.xml'],
-  parseText: parseEaglePcbText,
-});
-registerNativeCadParser('easyeda-sch', {
-  role: 'sch',
-  label: 'EasyEDA Schematic',
-  extensions: ['.esch'],
-  parseText: parseEasyEdaSchText,
-});
-registerNativeCadParser('easyeda-pcb', {
-  role: 'pcb',
-  label: 'EasyEDA PCB',
-  extensions: ['.epcb'],
-  parseText: parseEasyEdaPcbText,
-});
-registerNativeCadParser('specctra-dsn', {
-  role: 'pcb',
-  label: 'Specctra DSN',
-  extensions: ['.dsn'],
-  parseText: parseSpecctraDsnText,
-});
-
-async function parseNativeCadWithWorker(file, expectedRole = null) {
+async function parseNativeCadWithWorker(file, expectedRole = null, opts = {}) {
   if (!file) return null;
   const worker = createProcessorWorkerClient();
+  const parseOpts = { expectedRole };
+  if (Array.isArray(opts?.companionLibTexts) && opts.companionLibTexts.length) {
+    parseOpts.companionLibTexts = opts.companionLibTexts;
+  }
   if (worker) {
     try {
       const buf = await file.arrayBuffer();
-      return await worker.call('parseNativeCad', { buffer: buf, name: file.name, expectedRole }, [buf]);
+      const payload = { buffer: buf, name: file.name, expectedRole };
+      if (parseOpts.companionLibTexts) payload.companionLibTexts = parseOpts.companionLibTexts;
+      return await worker.call('parseNativeCad', payload, [buf]);
     } catch (err) {
       if (isUnsupportedBinaryCadError(err) || isResourceLimitError(err) || /Unsupported proprietary binary CAD/i.test(err?.message || '')) {
         throw err;
@@ -13055,7 +10839,7 @@ async function parseNativeCadWithWorker(file, expectedRole = null) {
       worker.terminate();
     }
   }
-  return await parseNativeCadFile(file, { expectedRole });
+  return await parseNativeCadFile(file, parseOpts);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -13386,7 +11170,11 @@ async function processDesignFilesOffline(files, onProgress) {
 
   const runNativeSch = async () => {
     if (!isNativeSch) return null;
-    return await parseNativeCadWithWorker(files.sch, 'sch');
+    const opts = {};
+    if (schSniff?.format === 'kicad-sch-legacy' && Array.isArray(files.companionLibs) && files.companionLibs.length) {
+      opts.companionLibTexts = await readCompanionLibTexts(files.sch, files.companionLibs);
+    }
+    return await parseNativeCadWithWorker(files.sch, 'sch', opts);
   };
 
   const runEdif = () => parseNetlistWithWorker(files.netlist);
@@ -13587,6 +11375,23 @@ async function processDesignFilesOffline(files, onProgress) {
     edif_nets: edifNetPins,
     model3d,
   };
+  const dsWarnings = [];
+  for (const srcObj of [parsedNativeSch, parsedOdb]) {
+    if (!srcObj) continue;
+    if (Array.isArray(srcObj.warnings)) {
+      for (const w of srcObj.warnings) {
+        const s = String(w || '').trim();
+        if (s && !dsWarnings.includes(s)) dsWarnings.push(s);
+      }
+    }
+    if (srcObj.notice) {
+      const s = String(srcObj.notice).trim();
+      if (s && !dsWarnings.includes(s)) dsWarnings.push(s);
+    }
+  }
+  if (dsWarnings.length) {
+    dataset.warnings = dsWarnings;
+  }
 
   report(`Finalizing ${dataset.view_scope === 'split' ? 'cross-probe' : dataset.view_scope.toUpperCase() + '-only'} dataset...`);
   const derivedMeta = await saveProcessedToDerived(dataset, pageBlobs);
@@ -16280,7 +14085,10 @@ global.__XPROBE_PROCESSOR__ = {
   isNativeSchFileName,
   isNativePcbFileName,
   isNativeCadFileName,
+  isKicadLibFileName,
+  matchCompanionKicadLibs,
   isUnsupportedBinaryCadError,
+  loadNativeCadModule,
   registerNativeCadParser,
   listNativeCadParsers,
   sniffNativeCadFormat,
@@ -16317,7 +14125,12 @@ if (typeof WorkerGlobalScope !== 'undefined' && global instanceof WorkerGlobalSc
             text: async () => new TextDecoder('utf-8').decode(buf),
             slice: (s, e) => ({ arrayBuffer: async () => buf.slice(s, e) }),
           },
-          { expectedRole: msg.expectedRole || null }
+          {
+            expectedRole: msg.expectedRole || null,
+            ...(Array.isArray(msg.companionLibTexts) && msg.companionLibTexts.length
+              ? { companionLibTexts: msg.companionLibTexts }
+              : {}),
+          }
         );
       } else if (msg.cmd === 'parseFab' || msg.cmd === 'parseOdb') {
         const buf = msg.buffer;

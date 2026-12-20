@@ -1,5 +1,5 @@
 <!--
-Engineered by Viktar Hryhoryeu (with Google Gemini) | v1.14.11
+Engineered by Viktar Hryhoryeu (with Google Gemini) | v1.15.0
 © 2026 Viktar Hryhoryeu · Licensed under Apache-2.0 · contact@jackdojade.top
 -->
 
@@ -11,12 +11,12 @@ Engineered by Viktar Hryhoryeu (with Google Gemini) | v1.14.11
 
 ## 1. Deployment Package
 
-Download `xprobe_Web_v1.14.11.zip` from **GitHub Releases**, or build it locally into `release/1.14.11/xprobe_Web_v1.14.11.zip` with `python3 source/build_all.py`.
+Download `xprobe_Web_v1.15.0.zip` from **GitHub Releases**, or build it locally into `release/1.15.0/xprobe_Web_v1.15.0.zip` with `python3 source/build_all.py`.
 
 This archive contains the static files from `viewer/` with `index.html` at the archive root:
 
 ```text
-xprobe_Web_v1.14.11.zip
+xprobe_Web_v1.15.0.zip
 ├── _headers                        # Security headers (HSTS, CSP, Permissions-Policy)
 ├── app.js                          # Viewer application and cross-probe logic
 ├── index.html                      # Application HTML shell (no inline scripts)
@@ -80,7 +80,7 @@ NOTE: All file paths in xprobe are relative (`./`). You can host xprobe at a dom
 
 ### Method A: Static Cloud Hosts (Netlify, Cloudflare Pages, Vercel)
 
-1. Unpack `xprobe_Web_v1.14.11.zip` into a folder (or use the local `viewer/` folder directly).
+1. Unpack `xprobe_Web_v1.15.0.zip` into a folder (or use the local `viewer/` folder directly).
 2. Deploy the folder with one of these methods:
    - **Netlify Drop:** Drag the unpacked folder onto [app.netlify.com/drop](https://app.netlify.com/drop).
    - **Cloudflare Pages:** Make a project, select **Upload assets**, and upload the unpacked folder (or connect the Git repository with publish directory `viewer`).
@@ -91,7 +91,7 @@ NOTE: All file paths in xprobe are relative (`./`). You can host xprobe at a dom
 1. Unpack the package to your web root:
    ```bash
    sudo mkdir -p /var/www/xprobe
-   sudo unzip xprobe_Web_v1.14.11.zip -d /var/www/xprobe
+   sudo unzip xprobe_Web_v1.15.0.zip -d /var/www/xprobe
    ```
 2. Configure Nginx to redirect HTTP to HTTPS, map `.mjs`, `.woff2`, and `.webp`, and send all security headers:
    ```nginx
@@ -160,7 +160,7 @@ python3 source/launch_viewer.py --open
 As an alternative, serve the extracted package with Python:
 
 ```bash
-mkdir -p /tmp/xprobe-web && unzip -q release/1.14.11/xprobe_Web_v1.14.11.zip -d /tmp/xprobe-web
+mkdir -p /tmp/xprobe-web && unzip -q release/1.15.0/xprobe_Web_v1.15.0.zip -d /tmp/xprobe-web
 python3 -m http.server 8080 --directory /tmp/xprobe-web
 ```
 
@@ -185,8 +185,8 @@ Open the deployed `https://` URL in Chrome or Edge DevTools and do these checks:
 
 ## 5. Rebuild the Web Package
 
-To rebuild `viewer/` and `release/1.14.11/xprobe_Web_v1.14.11.zip` for version `1.14.11`:
+To rebuild `viewer/` and `release/1.15.0/xprobe_Web_v1.15.0.zip` for version `1.15.0`:
 
 ```bash
-python3 source/build_all.py --version 1.14.11 --skip-apk
+python3 source/build_all.py --version 1.15.0 --skip-apk
 ```

@@ -601,6 +601,7 @@ class PwaSplitCacheTests(unittest.TestCase):
                 "./vendor/pdf.min.mjs",
                 "./vendor/pdf.worker.min.mjs",
                 "./vendor/ar_engine.js",
+                "./vendor/native_cad.js",
                 "./howto/mode-cross-probe.webp",
                 "./howto/mode-schematic.webp",
                 "./howto/mode-pcb.webp",
@@ -620,13 +621,15 @@ class PwaSplitCacheTests(unittest.TestCase):
             ):
                 self.assertIn(required, assets)
 
-            # Verify raw precache payload is well below 1.5 MiB (down from ~13.22 MiB)
+            # Verify raw precache payload is well below 1.4 MB (native CAD parsers split to vendor cache)
             raw_bytes = sum(
                 (out_dir / ("index.html" if a == "./" else a.lstrip("./"))).stat().st_size
                 for a in assets
                 if a != "./"
             )
-            self.assertLess(raw_bytes, 1_500_000, f"Unexpectedly large APP_SHELL_ASSETS payload: {raw_bytes} bytes")
+            self.assertLess(raw_bytes, 1_400_000, f"Unexpectedly large APP_SHELL_ASSETS payload: {raw_bytes} bytes")
+            self.assertTrue((out_dir / "vendor" / "native_cad.js").is_file(), "vendor/native_cad.js must be emitted")
+            self.assertNotIn("__NATIVE_CAD_CACHE_VERSION__", (out_dir / "processor.js").read_text(encoding="utf-8"))
 
             # Verify isStaticAsset includes webp and activate preserves both caches
             self.assertRegex(viewer_builder._PWA_SERVICE_WORKER_BODY, r"isStaticAsset\s*=.*webp")

@@ -1724,6 +1724,37 @@ body.cp-fullwidth #panel-cross-probe {
 }
 .ar-align-banner[hidden] { display: none; }
 
+.cp-sch-notice {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 9;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.9);
+  color: #f8fafc;
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  font-size: 12px;
+  line-height: 1.35;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+  max-width: 92%;
+}
+.cp-sch-notice[hidden] { display: none; }
+.cp-sch-notice-close {
+  border: 0;
+  background: transparent;
+  color: #cbd5e1;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
+}
+.cp-sch-notice-close:hover { color: #ffffff; }
+
 .ar-perm-card {
   position: absolute;
   top: 50%;
@@ -2275,6 +2306,10 @@ CROSSPROBE_PANEL_HTML = r"""
               <!-- SCH Render Area -->
               <div class="cp-viewport" id="cp-sch-viewport">
                 <canvas id="cp-sch-canvas"></canvas>
+                <div class="cp-sch-notice" id="cp-sch-notice" role="status" aria-live="polite" hidden>
+                  <span id="cp-sch-notice-text"></span>
+                  <button type="button" class="cp-sch-notice-close" id="cp-sch-notice-close" aria-label="Dismiss notice">&times;</button>
+                </div>
                 <div class="cp-tooltip" id="cp-sch-tooltip"></div>
               </div>
             </div>
@@ -22018,8 +22053,8 @@ __CROSSPROBE_PANEL_HTML__
     </div>
     <div class="gem-modal-body">
       <div class="gem-add-files-section">
-        <span class="gem-field-lbl" id="gem-files-lbl">Design files (KiCad, EAGLE, EasyEDA, Specctra, VisECAD CCZ, PDF, Fab, BOM, Netlist, or 3D)</span>
-        <div class="gem-dropzone" id="gem-dropzone" role="button" tabindex="0" aria-describedby="gem-files-lbl" title="Drag and drop native open EDA (KiCad, EAGLE XML, EasyEDA, Specctra), VisECAD (.ccz), Generic (SCH PDF, PCB output, BOM, Netlist), or optional 3D model files here, or click to select files">
+        <span class="gem-field-lbl" id="gem-files-lbl">Design files (KiCad, legacy KiCad with .lib, EAGLE XML, EasyEDA, OrCAD, Allegro v16, Specctra, VisECAD CCZ, PDF, Fab, BOM, Netlist, or 3D)</span>
+        <div class="gem-dropzone" id="gem-dropzone" role="button" tabindex="0" aria-describedby="gem-files-lbl" title="Drag and add native CAD (KiCad, legacy KiCad with optional .lib, EAGLE XML, EasyEDA, OrCAD .DSN, Allegro v16 .brd, Specctra .dsn), VisECAD (.ccz), Generic (SCH PDF, PCB output, BOM, Netlist), or optional 3D model files here, or click to select files">
           <span class="gem-dropzone-badge" id="gem-dropzone-badge" aria-hidden="true">
             <svg id="gem-dropzone-icon-upload" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
               <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
@@ -22033,14 +22068,14 @@ __CROSSPROBE_PANEL_HTML__
           </span>
           <div class="gem-dropzone-copy">
             <div class="gem-dropzone-title" id="gem-dropzone-title">Drag and drop design files here, or click to select files</div>
-            <div class="gem-dropzone-sub" id="gem-dropzone-sub">Full cross-probe or single mode: KiCad, EAGLE XML, EasyEDA, Specctra, VisECAD .ccz, PDF, PCB fab, or 3D</div>
+            <div class="gem-dropzone-sub" id="gem-dropzone-sub">Full cross-probe or single mode: KiCad, legacy KiCad + .lib, EAGLE XML, EasyEDA, OrCAD .DSN, Allegro v16 .brd, Specctra, VisECAD .ccz, PDF, PCB fab, or 3D</div>
           </div>
-          <input type="file" id="gem-files-input" multiple accept=".kicad_sch,.kicad_pcb,.sch,.brd,.esch,.epcb,.dsn,.ccz,.cc,.cce,.pdf,.tgz,.gz,.tar,.odb,.zip,.xml,.cvg,.cad,.gcd,.gbr,.ger,.gtl,.gbl,.gts,.gbs,.gto,.gbo,.gtp,.gbp,.gko,.gml,.gm1,.gm2,.gm3,.g1,.g2,.g3,.g4,.drl,.xln,.exc,.pos,.cpl,.csv,.xlsx,.edn,.edf,.net,.frp,.asc,.txt,.tel,.d356,.356,.ipc,.glb,.gltf,.step,.stp,.stpz,.stl,.ply,.wrl,.vrml,.brep,.brp,.xao,.emn,.emp,.u3d" hidden />
+          <input type="file" id="gem-files-input" multiple accept=".kicad_sch,.kicad_pcb,.sch,.lib,.brd,.mcm,.dra,.esch,.epcb,.dsn,.ccz,.cc,.cce,.pdf,.tgz,.gz,.tar,.odb,.zip,.xml,.cvg,.cad,.gcd,.gbr,.ger,.gtl,.gbl,.gts,.gbs,.gto,.gbo,.gtp,.gbp,.gko,.gml,.gm1,.gm2,.gm3,.g1,.g2,.g3,.g4,.drl,.xln,.exc,.pos,.cpl,.csv,.xlsx,.edn,.edf,.net,.frp,.asc,.txt,.tel,.d356,.356,.ipc,.glb,.gltf,.step,.stp,.stpz,.stl,.ply,.wrl,.vrml,.brep,.brp,.xao,.emn,.emp,.u3d" hidden />
         </div>
         <div class="gem-folder-status" id="gem-folder-status">
           <strong>Compatible file sets</strong> (add together or one after the other):
           <div class="gem-hint-modes">
-            <div>&bull; <strong>Native Open EDA:</strong> KiCad (<code>.kicad_sch</code> + <code>.kicad_pcb</code>), EAGLE/Fusion XML (<code>.sch</code> + <code>.brd</code>), EasyEDA (<code>.esch</code> + <code>.epcb</code>), or standalone Specctra <code>.dsn</code> <em>(BOM, netlist &amp; 3D optional)</em>.</div>
+            <div>&bull; <strong>Native CAD:</strong> KiCad 6&ndash;10 (<code>.kicad_sch</code> + <code>.kicad_pcb</code>), legacy KiCad 4/5 (<code>.sch</code> + optional <code>.lib</code>/<code>-cache.lib</code> + <code>.kicad_pcb</code>), EAGLE/Fusion XML (<code>.sch</code> + <code>.brd</code>), EasyEDA (<code>.esch</code> + <code>.epcb</code>), OrCAD <code>.DSN</code> + Allegro v16 <code>.brd</code> (<code>.mcm</code>/<code>.dra</code>), or Specctra <code>.dsn</code> <em>(BOM, netlist, and 3D are optional)</em>.</div>
             <div>&bull; <strong>VisECAD:</strong> <code>*_SCH.ccz</code> + <code>*_PCB.ccz</code> for Cross-probe, or one <code>*.ccz</code> file <em>(3D model is optional)</em>.</div>
             <div>&bull; <strong>Generic:</strong> Schematic <code>.pdf</code> + PCB output file for Cross-probe <em>(BOM, netlist, and 3D model are optional)</em>, or SCH or PCB only.</div>
             <div>&bull; <strong>3D model <em>(optional)</em>:</strong> <code>.glb</code>, <code>.gltf</code>, <code>.step</code>, <code>.stpz</code>, <code>.u3d</code>, <code>3D .pdf</code>, <code>.wrl</code>, <code>.ply</code>, <code>.stl</code>, <code>.brep</code>, <code>.xao</code>, <code>.emn/.emp</code> (alone or with SCH/PCB).</div>
@@ -22288,7 +22323,7 @@ __CROSSPROBE_PANEL_HTML__
       <h3>5. Engineering Verification and Warranty Disclaimer</h3>
       <p>Unless required by applicable law or agreed to in writing, software distributed under the Apache License, Version 2.0 is distributed on an &ldquo;AS IS&rdquo; BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied, including, without limitation, any warranties or conditions of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A PARTICULAR PURPOSE. You are solely responsible for determining the appropriateness of using or redistributing the software and assume any risks associated with your exercise of permissions under the License. Always compare schematic, netlist, BOM, PCB layout, 3D model, and Live AR data with your initial design source files before fabrication, assembly, or sign-off.</p>
       <h3>6. Intellectual Property and Third-Party Software</h3>
-      <p><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> v__APP_VERSION__ &middot; Engineered by <strong>Viktar Hryhoryeu</strong> <em>(with Google Gemini)</em>. Copyright 2026 Viktar Hryhoryeu. Licensed with the <strong>Apache License, Version 2.0</strong>. Full offline license texts for <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> (Apache-2.0) and bundled third-party components are below. They include the full SIL Open Font License, Version 1.1 (OFL-1.1) for Roboto, Roboto Mono, and Space Grotesk. The distributed <code>LICENSE</code> and <code>THIRD_PARTY_LICENSES.txt</code> files also contain these texts.</p>
+      <p><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> v__APP_VERSION__ &middot; Engineered by <strong>Viktar Hryhoryeu</strong> <em>(with Google Gemini)</em>. Copyright 2026 Viktar Hryhoryeu. Licensed with the <strong>Apache License, Version 2.0</strong>. Full offline license texts for <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> (Apache-2.0) and bundled third-party components are below. They include the full SIL Open Font License, Version 1.1 (OFL-1.1) for Roboto, Roboto Mono, and Space Grotesk. <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> also includes an internal Apache-2.0 vector font for native CAD silkscreen and assembly text. The distributed <code>LICENSE</code> and <code>THIRD_PARTY_LICENSES.txt</code> files also contain these texts.</p>
       <div class="gem-license-viewer" id="gem-offline-license-viewer">
         <details class="gem-license-details" id="gem-license-apache">
           <summary>Apache License, Version 2.0 &amp; Project Notices (Offline)</summary>
@@ -22306,7 +22341,8 @@ __CROSSPROBE_PANEL_HTML__
       &bull; <strong>Roboto and Roboto Mono Fonts</strong> &mdash; Copyright 2011 The Roboto Project Authors; Copyright 2015 The Roboto Mono Project Authors. Licensed under the SIL Open Font License, Version 1.1 (OFL-1.1).<br />
       &bull; <strong>Space Grotesk Font</strong> &mdash; Copyright 2020 The Space Grotesk Project Authors; Copyright Florian Karsten. Licensed under the SIL Open Font License, Version 1.1 (OFL-1.1).<br />
       &bull; <strong>Google Material Icons and Material Symbols</strong> &mdash; Copyright Google LLC. Licensed under the Apache License, Version 2.0.<br />
-      &bull; <strong>buycoffee.to Button Graphics</strong> &mdash; Trademarks and brand assets of buycoffee.to (Coffee Cup Sp. z o.o.). Used only to connect to the author&apos;s support page and not included in the Apache-2.0 license.</p>
+      &bull; <strong>buycoffee.to Button Graphics</strong> &mdash; Trademarks and brand assets of buycoffee.to (Coffee Cup Sp. z o.o.). Used only to connect to the author&apos;s support page and not included in the Apache-2.0 license.<br />
+      &bull; <strong><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> Native CAD Vector Font</strong> <em>(first-party)</em> &mdash; Copyright 2026 Viktar Hryhoryeu. Internal single-stroke vector font in <code>vendor/native_cad.js</code> with printable ASCII characters, lowercase letters with descenders, and symbols (&deg;, &micro;, &Omega;). Licensed with the Apache License, Version 2.0. No third-party or GPL font data is included.</p>
       <p><strong>External Sources:</strong></p>
       <p><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> does not include source code, text, or images from the external sources that follow.</p>
       <p>&bull; <strong>arucogrid.com</strong> (Sebastian Bitsch, <a href="https://www.arucogrid.com/" target="_blank" rel="noopener noreferrer">https://www.arucogrid.com/</a>) &mdash; External source for ArUco and ChArUco target layouts, vector PDF print scale, and camera calibration theory. Copyright: Sebastian Bitsch (all rights reserved). <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> makes all target layouts and PDF files independently with OpenCV.js.<br />
@@ -22380,7 +22416,7 @@ __CROSSPROBE_PANEL_HTML__
                   <span class="howto-mode-title">Schematic</span>
                   <span class="howto-mode-tag">SCH</span>
                 </div>
-                <p>Shows schematic sheets from native open EDA files (KiCad <code>.kicad_sch</code>, EAGLE/Fusion XML <code>.sch</code>, EasyEDA <code>.esch</code>), VisECAD (<code>*_SCH.ccz</code>), or PDF files. Includes the Properties panel, hierarchical sheet tree, and Selection filter (Symbols and Wires). Press <code>⇧&larr;</code>/<code>&rarr;</code> or <code>PgUp</code>/<code>PgDn</code> to change sheets.</p>
+                <p>Shows schematic sheets from native CAD files (KiCad <code>.kicad_sch</code>, legacy KiCad <code>.sch</code> with optional <code>.lib</code> or <code>-cache.lib</code>, EAGLE/Fusion XML <code>.sch</code>, EasyEDA <code>.esch</code>, OrCAD OLE2 <code>.DSN</code>), VisECAD (<code>*_SCH.ccz</code>), or PDF files. Includes the Properties panel, hierarchical sheet tree, and Selection filter (Symbols and Wires). Press <code>⇧&larr;</code>/<code>&rarr;</code> or <code>PgUp</code>/<code>PgDn</code> to change sheets.</p>
               </div>
             </div>
             <div class="howto-mode-card">
@@ -22392,7 +22428,7 @@ __CROSSPROBE_PANEL_HTML__
                   <span class="howto-mode-title">PCB layout</span>
                   <span class="howto-mode-tag">PCB</span>
                 </div>
-                <p>Shows 2D copper, silkscreen, soldermask, and drill layers from native open EDA boards (KiCad <code>.kicad_pcb</code>, EAGLE/Fusion XML <code>.brd</code>, EasyEDA <code>.epcb</code>, Specctra <code>.dsn</code>), VisECAD (<code>*_PCB.ccz</code>), ODB++, IPC-2581, GenCAD, or Gerber/Excellon files. It includes the Appearance panel (Layers, Objects, Nets, Props), layer presets, board flip (<code class="howto-single-key" data-single-key="V">V</code>), saved viewports, and Selection filter. Press <code>⇧&uarr;</code>/<code>&darr;</code> or <code>PgUp</code>/<code>PgDn</code> to step through layers. Press <code class="howto-single-key" data-single-key="H">H</code> to cycle not-active layer visibility (Normal, Dim, Hide).</p>
+                <p>Shows 2D copper, silkscreen, soldermask, and drill layers from native CAD boards (KiCad <code>.kicad_pcb</code>, EAGLE/Fusion XML <code>.brd</code>, EasyEDA <code>.epcb</code>, Allegro v16 <code>.brd</code>/<code>.mcm</code>/<code>.dra</code>, Specctra <code>.dsn</code>), VisECAD (<code>*_PCB.ccz</code>), ODB++, IPC-2581, GenCAD, or Gerber/Excellon files. It includes the Appearance panel (Layers, Objects, Nets, Props), layer presets, board flip (<code class="howto-single-key" data-single-key="V">V</code>), saved viewports, and Selection filter. Press <code>⇧&uarr;</code>/<code>&darr;</code> or <code>PgUp</code>/<code>PgDn</code> to step through layers. Press <code class="howto-single-key" data-single-key="H">H</code> to cycle not-active layer visibility (Normal, Dim, Hide). <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> reads text strings from native CAD files and makes vector lines locally with an internal font.</p>
               </div>
             </div>
             <div class="howto-mode-card">
@@ -22442,15 +22478,21 @@ __CROSSPROBE_PANEL_HTML__
             </thead>
             <tbody>
               <tr>
-                <td><strong>Native Open EDA pair</strong><br />KiCad (<code>.kicad_sch</code> + <code>.kicad_pcb</code>), EAGLE XML (<code>.sch</code> + <code>.brd</code>), or EasyEDA (<code>.esch</code> + <code>.epcb</code>)</td>
+                <td><strong>Native CAD pair</strong><br />KiCad 6&ndash;10 (<code>.kicad_sch</code> + <code>.kicad_pcb</code>), legacy KiCad 4/5 (<code>.sch</code> + <code>.kicad_pcb</code>), EAGLE XML (<code>.sch</code> + <code>.brd</code>), EasyEDA (<code>.esch</code> + <code>.epcb</code>), or OrCAD <code>.DSN</code> + Allegro v16 <code>.brd</code></td>
                 <td>Cross-probe, SCH, PCB, 3D, AR</td>
-                <td>Zero-export native loading with full vector schematics, clickable components, pins, nets, and 2D/3D/AR cross-probing.</td>
-                <td>Cannot cross-probe SCH and PCB if one file is missing. Proprietary binary <code>.sch</code>/<code>.brd</code>/<code>.dsn</code> files require ODB++, IPC-2581, or EDIF export.</td>
+                <td>Opens native CAD files directly with no export. Shows clickable symbols, pins, nets, and 2D/3D/AR cross-probe links.</td>
+                <td><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> cannot cross-probe SCH and PCB if one file is missing. An export to ODB++, IPC-2581, or EDIF is necessary for encrypted or unsupported binary revisions (for example, Allegro v17 and newer, legacy binary EAGLE, or Altium).</td>
               </tr>
               <tr>
-                <td><strong>Native PCB / Specctra</strong><br /><code>.kicad_pcb</code>, EAGLE <code>.brd</code>, EasyEDA <code>.epcb</code>, or Specctra <code>.dsn</code></td>
+                <td><strong>Optional: Legacy KiCad symbol library</strong><br /><code>.lib</code> or <code>-cache.lib</code> with legacy KiCad <code>.sch</code></td>
+                <td>Enriches legacy SCH</td>
+                <td>Shows full symbol outlines and pin links for legacy KiCad 4/5 schematics.</td>
+                <td>Without a symbol library, <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> shows placeholder symbols and an information notice.</td>
+              </tr>
+              <tr>
+                <td><strong>Native PCB / Specctra</strong><br /><code>.kicad_pcb</code>, EAGLE/Allegro v16 <code>.brd</code> (<code>.mcm</code>/<code>.dra</code>), EasyEDA <code>.epcb</code>, or Specctra <code>.dsn</code></td>
                 <td>PCB, 3D, AR</td>
-                <td>Inspect board outline, copper layers, pads, traces, components, and nets directly without exporting Gerber or ODB++.</td>
+                <td>Shows board outline, copper layers, pads, tracks, components, and nets with no Gerber or ODB++ export.</td>
                 <td>No schematic view until paired with a schematic file.</td>
               </tr>
               <tr>
@@ -24339,8 +24381,8 @@ GEMINI_SHELL_JS = r"""
 
   // ── DESIGN FILE LOADER & OFFLINE PROCESSOR ─────────────────────────
   const ORIGINAL_SLOTS = [
-    { key: 'sch', label: 'Schematic', desc: 'Schematic (KiCad / EAGLE XML / EasyEDA / PDF)' },
-    { key: 'odb', label: 'PCB / Fab', desc: 'PCB / Fabrication (KiCad / EAGLE XML / EasyEDA / Specctra / ODB++ / IPC-2581 / GenCAD / Gerber)' },
+    { key: 'sch', label: 'Schematic', desc: 'Schematic (KiCad / legacy KiCad + .lib / EAGLE XML / EasyEDA / OrCAD .DSN / PDF)' },
+    { key: 'odb', label: 'PCB / Fab', desc: 'PCB / Fabrication (KiCad / EAGLE XML / EasyEDA / Allegro v16 / Specctra / ODB++ / IPC-2581 / GenCAD / Gerber)' },
     { key: 'bom', label: 'BOM', desc: 'BOM (*.xlsx)' },
     { key: 'netlist', label: 'Netlist', desc: 'Netlist file' },
     { key: 'model3d', label: '3D Model', desc: '3D Model (optional)', optional: true },
@@ -24351,16 +24393,37 @@ GEMINI_SHELL_JS = r"""
     { key: 'model3d', label: '3D Model', desc: '3D Model (optional)', optional: true },
   ];
   const DEFAULT_DROP_HINT =
-    '<strong>Supported file sets</strong> (add together or one by one):' +
+    '<strong>Compatible file sets</strong> (add together or one after the other):' +
     '<div class="gem-hint-modes">' +
-    '<div>&bull; <strong>Native Open EDA:</strong> KiCad (<code>.kicad_sch</code> + <code>.kicad_pcb</code>), EAGLE/Fusion XML (<code>.sch</code> + <code>.brd</code>), EasyEDA (<code>.esch</code> + <code>.epcb</code>), or Specctra <code>.dsn</code> <em>(BOM, netlist &amp; 3D optional)</em></div>' +
+    '<div>&bull; <strong>Native CAD:</strong> KiCad 6&ndash;10 (<code>.kicad_sch</code> + <code>.kicad_pcb</code>), legacy KiCad 4/5 (<code>.sch</code> + optional <code>.lib</code>/<code>-cache.lib</code> + <code>.kicad_pcb</code>), EAGLE/Fusion XML (<code>.sch</code> + <code>.brd</code>), EasyEDA (<code>.esch</code> + <code>.epcb</code>), OrCAD <code>.DSN</code> + Allegro v16 <code>.brd</code> (<code>.mcm</code>/<code>.dra</code>), or Specctra <code>.dsn</code> <em>(BOM, netlist, and 3D are optional)</em>.</div>' +
     '<div>&bull; <strong>VisECAD:</strong> <code>*_SCH.ccz</code> + <code>*_PCB.ccz</code> for Cross-Probe, or <strong>either standalone <code>*.ccz</code> file</strong> <em>(3D model optional)</em></div>' +
     '<div>&bull; <strong>Generic:</strong> <code>*_SCH .pdf</code> + <code>Fabrication output file</code> for Cross-Probe <em>(BOM, netlist &amp; 3D model optional)</em>, or standalone SCH / PCB</div>' +
     '<div>&bull; <strong>3D Model <em>(optional)</em>:</strong> <code>.glb/.gltf</code>, <code>.step/.stpz</code>, <code>.u3d</code>, <code>3D .pdf</code>, <code>.wrl</code>, <code>.ply</code>, <code>.stl</code>, <code>.brep</code>, <code>.xao</code>, <code>.emn/.emp</code> — standalone or cross-probed with SCH / PCB</div>' +
     '</div>';
 
   let stagedFiles = { sch: null, odb: null, bom: null, netlist: null, schCcz: null, pcbCcz: null, model3d: null, model3dLib: null };
+  let stagedCompanionLibs = [];
   let isProcessingFolder = false;
+
+  const schNoticeEl = document.getElementById('cp-sch-notice');
+  const schNoticeTextEl = document.getElementById('cp-sch-notice-text');
+  const schNoticeCloseBtn = document.getElementById('cp-sch-notice-close');
+  if (schNoticeCloseBtn && schNoticeEl) {
+    schNoticeCloseBtn.addEventListener('click', () => {
+      schNoticeEl.hidden = true;
+    });
+  }
+  function updateSchDatasetNotice(warnings) {
+    if (!schNoticeEl || !schNoticeTextEl) return;
+    const list = Array.isArray(warnings) ? warnings.map((w) => String(w || '').trim()).filter(Boolean) : [];
+    if (list.length) {
+      schNoticeTextEl.textContent = list.join(' ');
+      schNoticeEl.hidden = false;
+    } else {
+      schNoticeTextEl.textContent = '';
+      schNoticeEl.hidden = true;
+    }
+  }
 
   function getActiveMode(filesObj) {
     if (filesObj && (filesObj.schCcz || filesObj.pcbCcz)) return 'visecad';
@@ -24405,8 +24468,8 @@ GEMINI_SHELL_JS = r"""
         missingLabels.push(s.label);
       }
     }
-    const isNativeSchFile = Boolean(filesObj && filesObj.sch && /\.(kicad_sch|esch|sch|xml)$/i.test(filesObj.sch.name || ''));
-    const isNativePcbFile = Boolean(filesObj && filesObj.odb && /\.(kicad_pcb|epcb|brd|dsn|xml)$/i.test(filesObj.odb.name || ''));
+    const isNativeSchFile = Boolean(filesObj && filesObj.sch && /\.(kicad_sch|esch|sch|dsn|xml)$/i.test(filesObj.sch.name || ''));
+    const isNativePcbFile = Boolean(filesObj && filesObj.odb && /\.(kicad_pcb|epcb|brd|mcm|dra|dsn|xml)$/i.test(filesObj.odb.name || ''));
     const fullReady = (mode !== 'empty' && count === reqSlots.length) || (mode === 'original' && isNativeSchFile && isNativePcbFile);
     let singleReady = null;
     if (!fullReady && mode === 'visecad') {
@@ -24752,8 +24815,12 @@ GEMINI_SHELL_JS = r"""
     try {
       await clearEngineeringFilesLocalData();
       const filesToProcess = { ...stagedFiles };
+      if (stagedCompanionLibs.length) {
+        filesToProcess.companionLibs = stagedCompanionLibs.slice();
+      }
       const dataset = await proc.processDesignFilesOffline(filesToProcess, setProgress);
       window.__CP_API__?.loadDataset(dataset);
+      updateSchDatasetNotice(dataset.warnings);
       syncViewModeAvailability(dataset);
       searchInput.value = '';
       renderSearchResults();
@@ -24774,10 +24841,15 @@ GEMINI_SHELL_JS = r"""
         ? ` · Saved locally in browser storage (<code>${esc(dataset._derived.path)}/</code>)`
         : ' · Held in RAM for this session — never uploaded or written to disk';
       stagedFiles = { sch: null, odb: null, bom: null, netlist: null, schCcz: null, pcbCcz: null, model3d: null, model3dLib: null };
+      stagedCompanionLibs = [];
       const modelNote = dataset.model3d ? `, 3D ${dataset.model3d.format} (${dataset.model3d.stats.triangles.toLocaleString()} tris)` : '';
+      const warningsNoteHtml = Array.isArray(dataset.warnings) && dataset.warnings.length
+        ? dataset.warnings.map((w) => `<div class="gem-alert-info">${esc(w)}</div>`).join('')
+        : '';
       folderStatus.innerHTML =
         `<strong style="color:var(--gem-ink);">Processed &amp; loaded <code>${esc(dataset.design_id)}</code> (${scopeLbl})</strong> ` +
         `(${compCnt} components, ${netCnt} nets, ${pgCnt} schematic sheet(s)${modelNote})${derivedNote}.` +
+        warningsNoteHtml +
         renderChecklistHtml(filesToProcess, false);
       window.announceStatus?.(
         `Processed and loaded ${dataset.design_id} (${scopeLbl}): ${compCnt} components, ${netCnt} nets, ${pgCnt} schematic sheets.`,
@@ -24822,7 +24894,7 @@ GEMINI_SHELL_JS = r"""
     // Sniff native CAD & XML files upfront to disambiguate EAGLE XML vs IPC-2581 and reject binary proprietary CAD files
     if (typeof proc.sniffNativeCadFormat === 'function') {
       for (const cf of allFiles) {
-        if (!cf || !/\.(kicad_sch|kicad_pcb|sch|brd|esch|epcb|dsn|xml)$/i.test(cf.name || '')) continue;
+        if (!cf || !/\.(kicad_sch|kicad_pcb|sch|brd|mcm|dra|esch|epcb|dsn|xml)$/i.test(cf.name || '')) continue;
         try {
           const sniff = await proc.sniffNativeCadFormat(cf);
           if (sniff && sniff.kind === 'unsupported-binary') {
@@ -24850,6 +24922,16 @@ GEMINI_SHELL_JS = r"""
       if (found.files[key] && !rejectedBinarySet.has(found.files[key])) {
         stagedFiles[key] = found.files[key];
         addedCount++;
+      }
+    }
+    if (Array.isArray(found.companionLibs) && found.companionLibs.length) {
+      const seenLib = new Set(stagedCompanionLibs.map((f) => `${f.name}:${f.size || 0}`));
+      for (const lf of found.companionLibs) {
+        const key = `${lf.name}:${lf.size || 0}`;
+        if (!seenLib.has(key)) {
+          seenLib.add(key);
+          stagedCompanionLibs.push(lf);
+        }
       }
     }
 
@@ -24919,7 +25001,10 @@ GEMINI_SHELL_JS = r"""
       ? rejectedBinaryMsgs.map((m) => `<div class="gem-alert-err"><strong>Unsupported binary CAD file:</strong> ${esc(m)}</div>`).join('')
       : '';
     const binaryErrText = rejectedBinaryMsgs.join(' ');
-    const extraAlertsHtml = binaryErrHtml + cceWarnHtml;
+    const libNoteHtml = stagedCompanionLibs.length
+      ? `<div class="gem-alert-info">Companion KiCad library file(s) staged: ${stagedCompanionLibs.map((f) => `<code>${esc(f.name)}</code>`).join(', ')}</div>`
+      : '';
+    const extraAlertsHtml = binaryErrHtml + cceWarnHtml + libNoteHtml;
 
     if (addedCount === 0) {
       if (extraAlertsHtml) {
@@ -24927,11 +25012,11 @@ GEMINI_SHELL_JS = r"""
         window.announceStatus?.(binaryErrText || cceWarnText, { politeness: 'assertive', dedupeKey: 'add-files-error' });
       } else {
         renderStagedStatus(
-          `<div class="gem-alert-err">No recognized design file (KiCad, EAGLE XML, EasyEDA, Specctra, VisECAD <code>.ccz</code>, SCH PDF, Fabrication output, BOM <code>.xlsx</code>, or Netlist) found in the selected/dropped file(s).</div>`,
+          `<div class="gem-alert-err">No recognized design file was in the selected or added files. You can open KiCad, legacy KiCad (with optional <code>.lib</code>), EAGLE XML, EasyEDA, OrCAD <code>.DSN</code>, Allegro v16 <code>.brd</code>, Specctra <code>.dsn</code>, VisECAD <code>.ccz</code>, SCH PDF, PCB fabrication output, BOM <code>.xlsx</code>, or netlist files.</div>`,
           { skipAnnounce: true }
         );
         window.announceStatus?.(
-          'No recognized design file (KiCad, EAGLE XML, EasyEDA, Specctra, VisECAD .ccz, SCH PDF, Fabrication output, BOM .xlsx, or Netlist) found in the selected or dropped files.',
+          'No recognized design file was in the selected or added files. You can open KiCad, legacy KiCad, EAGLE XML, EasyEDA, OrCAD, Allegro v16, Specctra, VisECAD, PDF, PCB fabrication output, BOM, or netlist files.',
           { politeness: 'assertive', dedupeKey: 'add-files-error' }
         );
       }
@@ -25051,6 +25136,8 @@ GEMINI_SHELL_JS = r"""
       if (updateCheckStatus) updateCheckStatus.textContent = '';
       try { window.__CP_API__?.clearArSettingsState?.(); } catch (_) {}
       stagedFiles = { sch: null, odb: null, bom: null, netlist: null, schCcz: null, pcbCcz: null, model3d: null, model3dLib: null };
+      stagedCompanionLibs = [];
+      updateSchDatasetNotice([]);
       setDropzoneReady(false);
       if (directFilesInput) directFilesInput.value = '';
       try { window.__CP_API__?.clearDataset?.(); } catch (_) {}

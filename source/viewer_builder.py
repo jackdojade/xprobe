@@ -55,7 +55,7 @@ from viewer_ui import (  # noqa: E402
     STANDALONE_VIEWER_TEMPLATE,
 )
 
-APP_VERSION = "1.14.11"
+APP_VERSION = "1.15.0"
 STANDALONE_VIEWER_TITLE = "xprobe"
 STANDALONE_PWA_DIRNAME = "viewer"
 DEFAULT_VIEWER_DIR = REPO_ROOT / STANDALONE_PWA_DIRNAME
@@ -523,11 +523,11 @@ def _minify_js(js: str) -> str:
             i += 1
             continue
 
-        # Newline (preserve for ASI, collapse blank lines & trailing spaces)
+        # Newline (preserve for ASI, collapse blank lines, trailing spaces, and safe ; { , breaks)
         if ch == "\n":
             while out and out[-1] == " ":
                 out.pop()
-            if out and out[-1] != "\n":
+            if out and out[-1] != "\n" and out[-1][-1] not in (";", "{", ","):
                 out.append("\n")
             i += 1
             can_regex = True
@@ -1996,6 +1996,33 @@ public class MainActivity extends Activity {{
     return out_path
 
 
+def build_native_cad_bundle() -> str:
+    """Concatenate modular native CAD parsers into a single version-stable lazy-loaded bundle."""
+    native_dir = VENDOR_DIR / "native_cad"
+    if not native_dir.is_dir():
+        raise FileNotFoundError(f"Missing native CAD parser directory: {native_dir}")
+    parts = sorted(p for p in native_dir.glob("*.js") if p.is_file())
+    if not parts:
+        raise FileNotFoundError(f"No native CAD parser modules found in: {native_dir}")
+    chunks = [
+        "/* xprobe native CAD parsers bundle (generated from source/vendor/native_cad/*.js) */",
+        "(function (global) {",
+        "'use strict';",
+    ]
+    for fp in parts:
+        chunks.append(f"\n/* ── module: {fp.name} ── */")
+        chunks.append(fp.read_text(encoding="utf-8").rstrip("\n"))
+    chunks.extend([
+        "",
+        "if (global && global.__XPROBE_NATIVE_CAD__) {",
+        "  global.__XPROBE_NATIVE_CAD__.loaded = true;",
+        "}",
+        "})(typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : self));",
+        "",
+    ])
+    return "\n".join(chunks)
+
+
 def _write_web_deployment_package(
     viewer_dir: Path, out_path: Path, version: str = APP_VERSION
 ) -> Path:
@@ -2078,13 +2105,14 @@ def write_standalone_pwa(
             raise FileNotFoundError(f"Missing required PWA asset: {src}")
         shutil.copy2(src, dst)
 
+    # 2a. Concatenate modular native CAD parsers into vendor/native_cad.js (lazy-loaded & vendor-cached)
+    native_cad_out = vendor_out / "native_cad.js"
+    native_cad_out.write_text(build_native_cad_bundle(), encoding="utf-8")
+
     proc_src = VENDOR_DIR / "processor.js"
     if not proc_src.is_file():
         raise FileNotFoundError(f"Missing required PWA asset: {proc_src}")
-    (pwa_dir / "processor.js").write_text(
-        _js_header_comment(version) + _minify_js(proc_src.read_text(encoding="utf-8")) + "\n",
-        encoding="utf-8",
-    )
+    proc_minified = _js_header_comment(version) + _minify_js(proc_src.read_text(encoding="utf-8")) + "\n"
 
     for opt_icon in ("app.icns", "app.ico"):
         opt_src = VENDOR_DIR / "icons" / opt_icon
@@ -2097,20 +2125,12 @@ def write_standalone_pwa(
         stale_filemode.unlink()
 
     # 3. Manifest + version metadata + content-hashed Service Worker + README
-    shell_hash = hashlib.sha256(
-        index_html.encode("utf-8")
-        + app_js_template.encode("utf-8")
-        + (pwa_dir / "processor.js").read_bytes()
-        + (pwa_dir / "LICENSE").read_bytes()
-        + (pwa_dir / "THIRD_PARTY_LICENSES.txt").read_bytes()
-        + _PWA_MANIFEST_JSON.encode("utf-8")
-        + _PWA_SERVICE_WORKER_BODY.encode("utf-8")
-    ).hexdigest()[:10]
     vendor_hasher = hashlib.sha256()
     for vendor_asset in (
         vendor_out / "pdf.min.mjs",
         vendor_out / "pdf.worker.min.mjs",
         vendor_out / "ar_engine.js",
+        vendor_out / "native_cad.js",
         vendor_out / "opencv.js",
         howto_out / "mode-cross-probe.webp",
         howto_out / "mode-schematic.webp",
@@ -2123,6 +2143,19 @@ def write_standalone_pwa(
         vendor_hasher.update(vendor_asset.read_bytes())
         vendor_hasher.update(b"\0")
     vendor_hash = vendor_hasher.hexdigest()[:10]
+    (pwa_dir / "processor.js").write_text(
+        proc_minified.replace("__NATIVE_CAD_CACHE_VERSION__", vendor_hash),
+        encoding="utf-8",
+    )
+    shell_hash = hashlib.sha256(
+        index_html.encode("utf-8")
+        + app_js_template.encode("utf-8")
+        + (pwa_dir / "processor.js").read_bytes()
+        + (pwa_dir / "LICENSE").read_bytes()
+        + (pwa_dir / "THIRD_PARTY_LICENSES.txt").read_bytes()
+        + _PWA_MANIFEST_JSON.encode("utf-8")
+        + _PWA_SERVICE_WORKER_BODY.encode("utf-8")
+    ).hexdigest()[:10]
     app_js = render_standalone_pwa_js(version=version, build=shell_hash)
     (pwa_dir / "app.js").write_text(app_js, encoding="utf-8")
     (pwa_dir / "manifest.webmanifest").write_text(_PWA_MANIFEST_JSON, encoding="utf-8")

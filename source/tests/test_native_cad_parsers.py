@@ -5,14 +5,20 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 SOURCE_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = SOURCE_DIR.parent
 PROCESSOR_JS = SOURCE_DIR / "vendor" / "processor.js"
+NATIVE_CAD_DIR = SOURCE_DIR / "vendor" / "native_cad"
 VIEWER_UI_PY = SOURCE_DIR / "viewer_ui.py"
 README_MD = REPO_ROOT / "README.md"
+if str(SOURCE_DIR) not in sys.path:
+    sys.path.insert(0, str(SOURCE_DIR))
+import viewer_builder  # noqa: E402
 
 
 NODE_HARNESS = r"""
@@ -21,6 +27,7 @@ const vm = require('vm');
 const assert = require('assert');
 
 const processorCode = fs.readFileSync(process.argv[1], 'utf8');
+const nativeCadCode = process.argv[2] ? fs.readFileSync(process.argv[2], 'utf8') : '';
 
 function makeFile(name, content) {
   const buf = Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8');
@@ -78,6 +85,9 @@ function loadProcessor(extraGlobals = {}) {
   sandbox.self = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(processorCode, sandbox, { filename: 'processor.js' });
+  if (nativeCadCode && !extraGlobals.__skipNativeCad) {
+    vm.runInContext(nativeCadCode, sandbox, { filename: 'native_cad.js' });
+  }
   return sandbox;
 }
 
@@ -445,7 +455,7 @@ function buildBinaryStl() {
   assert.strictEqual(kicadDs.schematic.pages.length, 1);
   assert(kicadDs.schematic.comp_pages.U1 && kicadDs.schematic.comp_pages.R1, 'KiCad SCH comp_pages missing');
   assert(kicadDs.schematic.pin_pages['U1.1'] && kicadDs.schematic.pin_pages['R1.1'], 'KiCad SCH pin_pages missing');
-  assert(kicadDs.schematic.net_pages.VCC_3V3 && kicadDs.schematic.net_pages.GND, 'KiCad SCH net_pages missing');
+  assert(kicadDs.schematic.net_pages.VCC_3V3 && kicadDs.schematic.net_pages['/GND'], 'KiCad SCH net_pages missing');
   assert.strictEqual(kicadDs.pcb.components.length, 2);
   assert(kicadDs.pcb.nets.includes('VCC_3V3') && kicadDs.pcb.nets.includes('GND'));
   assert(kicadDs.pcb.profile.length >= 1, 'KiCad PCB profile missing');
@@ -542,6 +552,198 @@ function buildBinaryStl() {
   assert.strictEqual(posted[1].ok, false);
   assert(/Unsupported proprietary binary CAD/i.test(posted[1].error));
 
+  // ── Regression: KiCad 10 inline (net "NAME"), custom copper layers, zone {n, c} schema & keepout skip ──
+  const KICAD10_PCB = `(kicad_pcb (version 20260206) (generator "pcbnew") (generator_version "10.0")
+    (layers (0 "Top" signal) (2 "Bottom" signal) (25 "Edge.Cuts" user))
+    (footprint "R:R_0402" (layer "Top") (at 10 20)
+      (property "Reference" "R1") (property "Value" "10k")
+      (pad "1" thru_hole circle (at 0 0) (size 1 1) (drill 0.5) (layers *.Cu) (net "VCC_3V3"))
+      (pad "2" smd rect (at 2 0) (size 1 1) (layers "Top") (net "GND")))
+    (segment (start 10 20) (end 14 20) (width 0.25) (layer "Top") (net "VCC_3V3"))
+    (zone (layers "Top" "Bottom") (net "GND")
+      (filled_polygon (layer "Top") (pts (xy 0 0) (xy 20 0) (xy 20 20) (xy 0 20))))
+    (zone (layer "Top") (keepout (tracks allowed) (copperpour not_allowed))
+      (polygon (pts (xy 5 5) (xy 6 5) (xy 6 6) (xy 5 6))))
+  )`;
+  const k10Res = await proc.parseNativeCadFile(makeFile('k10.kicad_pcb', KICAD10_PCB), { expectedRole: 'pcb' });
+  assert(k10Res.pcb.nets.includes('VCC_3V3'), 'KiCad 10 inline net VCC_3V3 missing');
+  assert(k10Res.pcb.nets.includes('GND'), 'KiCad 10 inline net GND missing');
+  const k10LayerNames = k10Res.pcb.layers.map((l) => l.name);
+  assert(!k10LayerNames.includes('F.Cu') && !k10LayerNames.includes('B.Cu'), 'Unexpected phantom F.Cu/B.Cu layers: ' + k10LayerNames);
+  const k10Top = k10Res.pcb.layers.find((l) => l.name === 'Top');
+  assert.strictEqual(k10Top.polys.length, 1, 'Expected 1 copper zone (keepout skipped)');
+  assert(Array.isArray(k10Top.polys[0].c) && k10Top.polys[0].c.length === 1 && Array.isArray(k10Top.polys[0].c[0].pts), 'KiCad zone must use { n, c: [{ i: 1, pts }] } schema');
+  assert.strictEqual(k10Res.pcb.nets[k10Top.polys[0].n], 'GND');
+
+  // ── Regression: EAGLE polygon uses { n, c: [{ i: 1, pts }] } schema ──
+  const EAGLE_POLY_BRD = `<?xml version="1.0" encoding="utf-8"?>
+<eagle version="9.6.2"><drawing><board>
+  <plain><wire x1="0" y1="0" x2="10" y2="0" width="0.1" layer="20"/></plain>
+  <libraries></libraries><elements></elements>
+  <signals><signal name="GND">
+    <polygon width="0.2" layer="1"><vertex x="0" y="0"/><vertex x="10" y="0"/><vertex x="10" y="10"/><vertex x="0" y="10"/></polygon>
+  </signal></signals>
+</board></drawing></eagle>`;
+  const egPolyRes = await proc.parseNativeCadFile(makeFile('poly.brd', EAGLE_POLY_BRD), { expectedRole: 'pcb' });
+  const egTop = egPolyRes.pcb.layers.find((l) => l.name === 'TOP');
+  assert(egTop && egTop.polys.length === 1, 'Expected 1 EAGLE copper polygon');
+  assert(Array.isArray(egTop.polys[0].c) && egTop.polys[0].c.length === 1 && Array.isArray(egTop.polys[0].c[0].pts), 'EAGLE polygon must use { n, c: [{ i: 1, pts }] } schema');
+
+  // ── Regression: Legacy KiCad v4/v5 EESchema .sch ──
+  const LEGACY_KICAD_SCH = `EESchema Schematic File Version 2
+$Descr A4 11693 8268
+Title "Legacy Test"
+$EndDescr
+Wire Wire Line
+\t1000 1000 2000 1000
+Text Label 1000 1000 0 60 ~ 0
+SIG_A
+$Comp
+L DEVICE:R R1
+U 1 1 5992052F
+P 2000 1000
+F 0 "R1" H 2050 1050 50 0000 L BNN
+F 1 "10k" H 2050 950 50 0000 L BNN
+F 2 "Resistors:R_0402" H 2000 800 50 0001 L TNN
+$EndComp
+$EndSCHEMATC`;
+  const legFile = makeFile('legacy.sch', LEGACY_KICAD_SCH);
+  const legSniff = await proc.sniffNativeCadFormat(legFile);
+  assert.strictEqual(legSniff.format, 'kicad-sch-legacy');
+  assert.strictEqual(legSniff.role, 'sch');
+  const legRes = await proc.parseNativeCadFile(legFile, { expectedRole: 'sch' });
+  assert(legRes.comp_pages && legRes.comp_pages.R1, 'Legacy KiCad SCH must index R1');
+  assert(legRes.net_pages && legRes.net_pages['/SIG_A'], 'Legacy KiCad SCH must index net /SIG_A');
+  assert.strictEqual(legRes.schParts.R1.value, '10k');
+  assert.strictEqual(legRes.schParts.R1.package, 'R_0402');
+
+  // ── Regression: EAGLE curved outline clips oversized copper pour ──
+  const EAGLE_CURVED_BRD = `<?xml version="1.0" encoding="utf-8"?>
+<eagle version="9.6.2"><drawing><board>
+  <plain>
+    <wire x1="45" y1="35" x2="10" y2="35" width="0" layer="20"/>
+    <wire x1="10" y1="35" x2="0" y2="25" width="0" layer="20" curve="90"/>
+    <wire x1="0" y1="25" x2="0" y2="10" width="0" layer="20"/>
+    <wire x1="0" y1="10" x2="10" y2="0" width="0" layer="20" curve="90"/>
+    <wire x1="10" y1="0" x2="45" y2="0" width="0" layer="20"/>
+    <wire x1="45" y1="0" x2="55" y2="10" width="0" layer="20" curve="90"/>
+    <wire x1="55" y1="10" x2="55" y2="25" width="0" layer="20"/>
+    <wire x1="55" y1="25" x2="45" y2="35" width="0" layer="20" curve="90"/>
+  </plain>
+  <libraries></libraries><elements></elements>
+  <signals><signal name="GND">
+    <polygon width="0.2" layer="1"><vertex x="-1" y="-1"/><vertex x="56" y="-1"/><vertex x="56" y="36"/><vertex x="-1" y="36"/></polygon>
+  </signal></signals>
+</board></drawing></eagle>`;
+  const egCurved = await proc.parseNativeCadFile(makeFile('curved.brd', EAGLE_CURVED_BRD), { expectedRole: 'pcb' });
+  assert(egCurved.pcb.profile[0].pts.length > 20, 'Curved EAGLE outline must be arc-sampled');
+  const egCTop = egCurved.pcb.layers.find((l) => l.name === 'TOP');
+  assert(egCTop.polys[0].c[0].pts.every(([x, y]) => !(x < 1 && y > 34)), 'Oversized EAGLE pour must clip to rounded board corners');
+
+  // ── Regression: EAGLE multi-frame single <sheet> splits into pages ──
+  const EAGLE_MULTI_FRAME = `<?xml version="1.0" encoding="utf-8"?>
+<eagle version="9.6.2"><drawing><schematic>
+  <libraries><library name="frames"><symbols><symbol name="FRAME_A_L"><frame x1="0" y1="0" x2="279.4" y2="215.9" columns="6" rows="5" layer="94"/></symbol></symbols>
+  <devicesets><deviceset name="FRAME_A_L"><gates><gate name="G$1" symbol="FRAME_A_L" x="0" y="0"/></gates><devices><device name=""></device></devices></deviceset></devicesets></library></libraries>
+  <parts><part name="FRAME1" library="frames" deviceset="FRAME_A_L" device=""/><part name="FRAME2" library="frames" deviceset="FRAME_A_L" device=""/></parts>
+  <sheets><sheet><plain><text x="20" y="20" size="2" layer="94">Page One</text><text x="320" y="20" size="2" layer="94">Page Two</text></plain>
+  <instances><instance part="FRAME1" gate="G$1" x="0" y="0"/><instance part="FRAME2" gate="G$1" x="300" y="0"/></instances><nets></nets></sheet></sheets>
+</schematic></drawing></eagle>`;
+  const egMf = await proc.parseNativeCadFile(makeFile('multiframe.sch', EAGLE_MULTI_FRAME), { expectedRole: 'sch' });
+  assert.strictEqual(egMf.pages.length, 2, 'Multi-frame EAGLE single sheet must split into 2 pages');
+
+  // ── Regression: KiCad extra mask/paste/fab/crtyd layers & gr_arc ──
+  const KICAD_EXTRA_PCB = `(kicad_pcb (version 20230121) (generator pcbnew)
+    (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (39 "F.Mask" user) (37 "F.SilkS" user) (44 "Edge.Cuts" user) (47 "F.CrtYd" user) (49 "F.Fab" user))
+    (gr_arc (start 10 10) (end 10 0) (angle -90) (layer Edge.Cuts) (width 0.15))
+    (gr_line (start 0 10) (end 0 20) (layer Edge.Cuts) (width 0.15))
+    (footprint "R:R_0402" (layer "F.Cu") (at 5 5)
+      (property "Reference" "R1") (property "Value" "1k")
+      (fp_line (start -1 -1) (end 1 -1) (layer "F.Fab") (width 0.1))
+      (fp_line (start -1 -1) (end 1 -1) (layer "F.CrtYd") (width 0.05))
+      (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Paste" "F.Mask") (net "SIG")))
+  )`;
+  const kxRes = await proc.parseNativeCadFile(makeFile('extra.kicad_pcb', KICAD_EXTRA_PCB), { expectedRole: 'pcb' });
+  const kxNames = kxRes.pcb.layers.map((l) => l.name);
+  for (const req of ['F.Paste', 'F.Mask', 'F.Fab', 'F.CrtYd']) assert(kxNames.includes(req), 'Missing KiCad layer ' + req);
+
+  // ── Regression: Phase 2A lazy loader (deduped importScripts), binary sniffer routing & companion .lib priority ──
+  let importCount = 0;
+  let lazySb;
+  lazySb = loadProcessor({
+    __skipNativeCad: true,
+    importScripts: (url) => {
+      importCount++;
+      assert(String(url).includes('vendor/native_cad.js'), 'Unexpected importScripts URL: ' + url);
+      vm.runInContext(nativeCadCode, lazySb, { filename: 'native_cad.js' });
+    },
+    location: { href: 'https://example.com/viewer/processor.js' },
+  });
+  assert.strictEqual(lazySb.__XPROBE_PROCESSOR__.listNativeCadParsers().length, 0, 'Parsers must be lazily loaded');
+  const [l1, l2] = await Promise.all([
+    lazySb.__XPROBE_PROCESSOR__.loadNativeCadModule(),
+    lazySb.__XPROBE_PROCESSOR__.loadNativeCadModule(),
+  ]);
+  assert.strictEqual(l1, l2, 'loadNativeCadModule must deduplicate in-flight promise');
+  assert.strictEqual(importCount, 1, 'importScripts must run exactly once');
+  assert(lazySb.__XPROBE_PROCESSOR__.listNativeCadParsers().length >= 10);
+
+  // Allegro v16.x (0x00130c03) routes to allegro-pcb parseBytes placeholder
+  const allegro16Buf = Buffer.from([0x03, 0x0c, 0x13, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00]);
+  const sniffAlg16 = await proc.sniffNativeCadFormat(makeFile('bbb.brd', allegro16Buf));
+  assert.strictEqual(sniffAlg16.kind, 'native');
+  assert.strictEqual(sniffAlg16.format, 'allegro-pcb');
+  assert.strictEqual(sniffAlg16.binary, true);
+  let algErr = false;
+  try {
+    await proc.parseNativeCadFile(makeFile('bbb.brd', allegro16Buf), { expectedRole: 'pcb' });
+  } catch (err) {
+    algErr = proc.isUnsupportedBinaryCadError(err) && /Allegro v16/i.test(err.message);
+  }
+  assert.strictEqual(algErr, true, 'Allegro v16 placeholder must throw unsupported-binary error');
+
+  // Valid 512B OLE2 CFB .DSN (sector_shift=9) routes to orcad-sch parseBytes placeholder
+  const orcadBuf = Buffer.alloc(512, 0);
+  Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]).copy(orcadBuf, 0);
+  orcadBuf.writeUInt16LE(9, 30);
+  const sniffOrcad = await proc.sniffNativeCadFormat(makeFile('bbb.DSN', orcadBuf));
+  assert.strictEqual(sniffOrcad.kind, 'native');
+  assert.strictEqual(sniffOrcad.format, 'orcad-sch');
+  assert.strictEqual(sniffOrcad.role, 'sch');
+  assert.strictEqual(sniffOrcad.binary, true);
+  let orcadErr = false;
+  try {
+    await proc.parseNativeCadFile(makeFile('bbb.DSN', orcadBuf), { expectedRole: 'sch' });
+  } catch (err) {
+    orcadErr = proc.isUnsupportedBinaryCadError(err) && /OrCAD/i.test(err.message);
+  }
+  assert.strictEqual(orcadErr, true, 'OrCAD OLE2 placeholder must throw unsupported-binary error');
+
+  // Companion .lib matching priority order
+  const libOrder = proc.matchCompanionKicadLibs(
+    'board.sch',
+    'EESchema Schematic File Version 4\nLIBS:alpha\nLIBS:beta\n',
+    [
+      makeFile('zzz.lib', 'EESchema-LIBRARY Version 2.3'),
+      makeFile('other-cache.lib', 'EESchema-LIBRARY Version 2.3'),
+      makeFile('beta.lib', 'EESchema-LIBRARY Version 2.3'),
+      makeFile('alpha.lib', 'EESchema-LIBRARY Version 2.3'),
+      makeFile('board-cache.lib', 'EESchema-LIBRARY Version 2.3'),
+    ]
+  ).map((f) => f.name);
+  assert.strictEqual(
+    JSON.stringify(libOrder),
+    JSON.stringify(['board-cache.lib', 'alpha.lib', 'beta.lib', 'other-cache.lib', 'zzz.lib'])
+  );
+
+  // Legacy KiCad .sch notice when companion .lib is missing vs present
+  assert(Array.isArray(legRes.warnings) && legRes.warnings.length >= 1, 'Legacy .sch without .lib must emit non-blocking notice');
+  const legWithLib = await proc.parseNativeCadFile(legFile, {
+    expectedRole: 'sch',
+    companionLibTexts: [{ name: 'legacy-cache.lib', text: 'EESchema-LIBRARY Version 2.3\n' }],
+  });
+  assert(!legWithLib.warnings || legWithLib.warnings.length === 0, 'Legacy .sch with companion .lib must omit missing-lib warning');
+
   console.log(JSON.stringify({ ok: true, parsers: Array.from(ids).sort() }));
 })().catch((err) => {
   console.error(err);
@@ -555,13 +757,21 @@ class NativeCadParserRegistryTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is required to run processor.js parser tests")
     def test_native_cad_parsers_and_worker_harness(self) -> None:
-        proc = subprocess.run(
-            ["node", "-e", NODE_HARNESS, str(PROCESSOR_JS)],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
-        )
+        self.assertTrue(NATIVE_CAD_DIR.is_dir(), f"Missing {NATIVE_CAD_DIR}")
+        bundle = viewer_builder.build_native_cad_bundle()
+        with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8", delete=False) as tf:
+            tf.write(bundle)
+            bundle_path = Path(tf.name)
+        try:
+            proc = subprocess.run(
+                ["node", "-e", NODE_HARNESS, str(PROCESSOR_JS), str(bundle_path)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+        finally:
+            bundle_path.unlink(missing_ok=True)
         self.assertEqual(
             proc.returncode,
             0,
@@ -571,18 +781,30 @@ class NativeCadParserRegistryTests(unittest.TestCase):
         self.assertTrue(payload["ok"])
         self.assertEqual(
             payload["parsers"],
-            ["eagle-pcb", "eagle-sch", "easyeda-pcb", "easyeda-sch", "kicad-pcb", "kicad-sch", "specctra-dsn"],
+            [
+                "allegro-pcb",
+                "eagle-pcb",
+                "eagle-sch",
+                "easyeda-pcb",
+                "easyeda-sch",
+                "kicad-pcb",
+                "kicad-sch",
+                "kicad-sch-legacy",
+                "orcad-sch",
+                "specctra-dsn",
+            ],
         )
 
     def test_ui_picker_format_guide_and_readme_document_native_open_eda(self) -> None:
         ui_src = VIEWER_UI_PY.read_text(encoding="utf-8")
-        for ext in (".kicad_sch", ".kicad_pcb", ".sch", ".brd", ".esch", ".epcb", ".dsn"):
+        for ext in (".kicad_sch", ".kicad_pcb", ".sch", ".lib", ".brd", ".mcm", ".dra", ".esch", ".epcb", ".dsn", ".DSN"):
             self.assertIn(ext, ui_src, f"Missing {ext} in viewer_ui.py")
-        self.assertIn("Native Open EDA pair", ui_src)
+        self.assertIn("Native CAD pair", ui_src)
+        self.assertIn("Native CAD Vector Font", ui_src)
         self.assertIn("sniffNativeCadFormat", ui_src)
 
         readme = README_MD.read_text(encoding="utf-8")
-        for tok in (".kicad_sch", ".kicad_pcb", ".sch", ".brd", ".esch", ".epcb", ".dsn"):
+        for tok in (".kicad_sch", ".kicad_pcb", ".sch", ".lib", ".brd", ".mcm", ".dra", ".esch", ".epcb", ".dsn", ".DSN"):
             self.assertIn(tok, readme, f"Missing {tok} in README.md")
 
 

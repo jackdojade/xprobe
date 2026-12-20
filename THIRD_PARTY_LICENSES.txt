@@ -245,3 +245,19 @@ Files:
 Trademarks and brand assets of buycoffee.to (Coffee Cup Sp. z o.o., Poland).
 Used only to link to the author's support page and excluded from the Apache
 License, Version 2.0 grant (Section 6).
+
+
+================================================================================
+First-Party Asset Note: xprobe Native CAD Vector Font — Apache License, Version 2.0
+================================================================================
+
+Files:
+  - source/vendor/native_cad/00_common.js
+  - viewer/vendor/native_cad.js
+
+Copyright 2026 Viktar Hryhoryeu (contact@jackdojade.top).
+xprobe includes a new internal vector font for native CAD silkscreen and
+assembly text. It contains printable ASCII characters, lowercase letters with
+descenders, and symbols (deg, micro, ohm). The Apache License, Version 2.0
+applies to this vector font (see the accompanying LICENSE file).
+xprobe does not include third-party vector font files or GPL font data.
