@@ -7480,11 +7480,36 @@ async function processSchematicPdf(file, validComponents, validNets, compPinsMap
         const vp1 = page.getViewport({ scale: 1.0 });
         return { pw: vp1.width, ph: vp1.height };
       })();
-      // High-res overview bitmap (~3600px longest side); zoomed views re-render directly from original PDF vectors
-      const targetScale = Math.min(3.5, Math.max(1.0, 3600 / Math.max(dims.pw, dims.ph)));
-      const vp = page.getViewport({ scale: targetScale });
-      const cw = Math.max(1, Math.round(vp.width));
-      const ch = Math.max(1, Math.round(vp.height));
+      // High-res overview bitmap (~3600px longest side, capped at 4096px/side & 16M px); zoomed views re-render directly from original PDF vectors
+      const MAX_OVERVIEW_DIM = 4096;
+      const MAX_OVERVIEW_PIXELS = 16777216;
+      const safePw = Number.isFinite(dims && dims.pw) && dims.pw > 0 ? dims.pw : 1;
+      const safePh = Number.isFinite(dims && dims.ph) && dims.ph > 0 ? dims.ph : 1;
+      let targetScale = Math.min(3.5, 3600 / Math.max(1, safePw, safePh));
+      if (!Number.isFinite(targetScale) || targetScale <= 0) targetScale = 1.0;
+      let vp = page.getViewport({ scale: targetScale });
+      let rawW = Number.isFinite(vp.width) && vp.width > 0 ? vp.width : 1;
+      let rawH = Number.isFinite(vp.height) && vp.height > 0 ? vp.height : 1;
+      let cw = Math.max(1, Math.round(rawW));
+      let ch = Math.max(1, Math.round(rawH));
+      if (cw > MAX_OVERVIEW_DIM || ch > MAX_OVERVIEW_DIM || cw * ch > MAX_OVERVIEW_PIXELS) {
+        const dimFactor = Math.min(MAX_OVERVIEW_DIM / cw, MAX_OVERVIEW_DIM / ch);
+        const pixelFactor = Math.sqrt(MAX_OVERVIEW_PIXELS / (cw * ch));
+        const clampFactor = Math.min(1, dimFactor, pixelFactor);
+        if (Number.isFinite(clampFactor) && clampFactor > 0 && clampFactor < 1) {
+          targetScale *= clampFactor;
+          vp = page.getViewport({ scale: targetScale });
+          rawW = Number.isFinite(vp.width) && vp.width > 0 ? vp.width : 1;
+          rawH = Number.isFinite(vp.height) && vp.height > 0 ? vp.height : 1;
+        }
+        cw = Math.max(1, Math.min(MAX_OVERVIEW_DIM, Math.round(rawW)));
+        ch = Math.max(1, Math.min(MAX_OVERVIEW_DIM, Math.round(rawH)));
+        if (cw * ch > MAX_OVERVIEW_PIXELS) {
+          const finalFactor = Math.sqrt(MAX_OVERVIEW_PIXELS / (cw * ch));
+          cw = Math.max(1, Math.min(MAX_OVERVIEW_DIM, Math.floor(cw * finalFactor)));
+          ch = Math.max(1, Math.min(MAX_OVERVIEW_DIM, Math.floor(ch * finalFactor)));
+        }
+      }
 
       const useBitmap = typeof createImageBitmap === 'function';
       let targetCanvas;
@@ -7557,9 +7582,13 @@ async function processSchematicPdf(file, validComponents, validNets, compPinsMap
       })();
 
       const MAX_TILE_DIM = 4096;
-      let pdfScale = Math.min(64, Math.max(0.5, fullPxW / Math.max(1, dims.pw)));
-      let vpFullW = dims.pw * pdfScale;
-      let vpFullH = dims.ph * pdfScale;
+      const MIN_PDF_SCALE = 1e-4;
+      const safePw = Number.isFinite(dims && dims.pw) && dims.pw > 0 ? dims.pw : 1;
+      const safePh = Number.isFinite(dims && dims.ph) && dims.ph > 0 ? dims.ph : 1;
+      const safeFullPxW = Number.isFinite(fullPxW) && fullPxW > 0 ? fullPxW : safePw;
+      let pdfScale = Math.min(64, Math.max(MIN_PDF_SCALE, safeFullPxW / Math.max(1, safePw)));
+      let vpFullW = Math.max(1, safePw * pdfScale);
+      let vpFullH = Math.max(1, safePh * pdfScale);
       let cropX = Math.floor(cu0 * vpFullW);
       let cropY = Math.floor(cv0 * vpFullH);
       let cropX2 = Math.min(Math.ceil(vpFullW), Math.ceil(cu1 * vpFullW));
@@ -7569,9 +7598,9 @@ async function processSchematicPdf(file, validComponents, validNets, compPinsMap
 
       if (tileW > MAX_TILE_DIM || tileH > MAX_TILE_DIM) {
         const shrink = MAX_TILE_DIM / Math.max(tileW, tileH);
-        pdfScale = Math.max(0.5, pdfScale * shrink);
-        vpFullW = dims.pw * pdfScale;
-        vpFullH = dims.ph * pdfScale;
+        pdfScale = Math.max(MIN_PDF_SCALE, pdfScale * shrink);
+        vpFullW = Math.max(1, safePw * pdfScale);
+        vpFullH = Math.max(1, safePh * pdfScale);
         cropX = Math.floor(cu0 * vpFullW);
         cropY = Math.floor(cv0 * vpFullH);
         cropX2 = Math.min(Math.ceil(vpFullW), Math.ceil(cu1 * vpFullW));
