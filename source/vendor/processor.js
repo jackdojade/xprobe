@@ -194,6 +194,18 @@ function isGerberFileName(name) {
   return /\.(gbr|ger|gtl|gbl|gts|gbs|gto|gbo|gtp|gbp|gta|gba|gko|gml|gm\d+|gp\d+|gl\d+|g\d+|drl|xln|exc)$/i.test(String(name || ''));
 }
 
+function isPnpFileName(name) {
+  const low = String(name || '').toLowerCase();
+  if (/\.(pos|cpl|xy)$/i.test(low)) return true;
+  if (/\.csv$/i.test(low)) {
+    const isBomOrNet = /(?:^|[^a-z0-9])(bom|bill.?of.?materials|netlist)(?:[^a-z0-9]|$)/i.test(low);
+    const isExplicitPnp = /(?:^|[^a-z0-9])(pnp|pos|cpl|pick|place|placement|centroid|xy)(?:[^a-z0-9]|$)/i.test(low);
+    if (isBomOrNet && !isExplicitPnp) return false;
+    return true;
+  }
+  return false;
+}
+
 function isGencadFileName(name) {
   return /\.(cad|gcd)$/i.test(String(name || ''));
 }
@@ -303,15 +315,19 @@ function discoverDesignFiles(fileList) {
 
   if (!odb) {
     const gerberLoose = files.filter((f) => isGerberFileName(f.name));
-    if (gerberLoose.length === 1) {
-      odb = gerberLoose[0];
-    } else if (gerberLoose.length > 1) {
-      odb = {
-        name: `${rootFolder || 'gerber'}_gerber_set (${gerberLoose.length} files)`,
-        isGerberSet: true,
-        files: gerberLoose,
-        size: gerberLoose.reduce((acc, gf) => acc + (gf.size || 0), 0),
-      };
+    if (gerberLoose.length > 0) {
+      const pnpLoose = files.filter((f) => !isGerberFileName(f.name) && isPnpFileName(f.name));
+      const combinedLoose = pnpLoose.length ? [...gerberLoose, ...pnpLoose] : gerberLoose;
+      if (combinedLoose.length === 1) {
+        odb = combinedLoose[0];
+      } else {
+        odb = {
+          name: `${rootFolder || 'gerber'}_gerber_set (${combinedLoose.length} files)`,
+          isGerberSet: true,
+          files: combinedLoose,
+          size: combinedLoose.reduce((acc, gf) => acc + (gf.size || 0), 0),
+        };
+      }
     }
   }
 
@@ -3246,6 +3262,7 @@ function evaluateGerberMacro(macroLines, params, scale) {
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   let hasCircle = false;
   let hasPoly = false;
+  const vars = Array.isArray(params) ? params.slice() : [];
   const expand = (x, y) => {
     if (!Number.isFinite(x) || !Number.isFinite(y)) return;
     if (x < minX) minX = x;
@@ -3253,52 +3270,165 @@ function evaluateGerberMacro(macroLines, params, scale) {
     if (y < minY) minY = y;
     if (y > maxY) maxY = y;
   };
+  const rotExpand = (x, y, rotDeg) => {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (!rotDeg) {
+      expand(x, y);
+      return;
+    }
+    const rad = (rotDeg * Math.PI) / 180;
+    const c = Math.cos(rad);
+    const s = Math.sin(rad);
+    expand(x * c - y * s, x * s + y * c);
+  };
+  const rotPoint = (x, y, rotDeg) => {
+    if (!rotDeg) return [x, y];
+    const rad = (rotDeg * Math.PI) / 180;
+    const c = Math.cos(rad);
+    const s = Math.sin(rad);
+    return [x * c - y * s, x * s + y * c];
+  };
   for (const raw of macroLines) {
     const ln = raw.trim();
-    if (!ln || ln.startsWith('0 ')) continue;
+    if (!ln || ln.startsWith('0 ') || ln === '0') continue;
+    // Macro variable assignment: $n=<expr>
+    const varMatch = ln.match(/^\$(\d+)\s*=\s*(.+)$/);
+    if (varMatch) {
+      const idx = parseInt(varMatch[1], 10) - 1;
+      if (idx >= 0 && idx < 256) {
+        vars[idx] = evalGerberExpr(varMatch[2], vars);
+      }
+      continue;
+    }
     const parts = ln.split(',').map((t) => t.trim());
     const code = parseInt(parts[0], 10);
-    if (code === 1 && parts.length >= 5) { // Circle: 1,exp,diam,cx,cy
+    if (code === 1 && parts.length >= 5) { // Circle: 1,exp,diam,cx,cy[,rot]
+      const exp = evalGerberExpr(parts[1], vars);
+      if (exp === 0) continue;
       hasCircle = true;
-      const r = Math.abs(evalGerberExpr(parts[2], params)) * 0.5;
-      const cx = evalGerberExpr(parts[3], params);
-      const cy = evalGerberExpr(parts[4], params);
-      expand(cx - r, cy - r);
-      expand(cx + r, cy + r);
-    } else if (code === 4 && parts.length >= 6) { // Outline: 4,exp,nVerts,x0,y0,...
+      const r = Math.abs(evalGerberExpr(parts[2], vars)) * 0.5;
+      const cx = evalGerberExpr(parts[3], vars);
+      const cy = evalGerberExpr(parts[4], vars);
+      const rot = parts.length >= 6 ? evalGerberExpr(parts[5], vars) : 0;
+      const [rcx, rcy] = rotPoint(cx, cy, rot);
+      expand(rcx - r, rcy - r);
+      expand(rcx + r, rcy + r);
+    } else if (code === 4 && parts.length >= 6) { // Outline: 4,exp,nVerts,x0,y0,...,xn,yn[,rot]
+      const exp = evalGerberExpr(parts[1], vars);
+      if (exp === 0) continue;
       hasPoly = true;
-      const nv = parseInt(evalGerberExpr(parts[2], params), 10) || 0;
+      const nv = Math.min(Math.max(parseInt(evalGerberExpr(parts[2], vars), 10) || 0, 0), 4096);
+      const rotIdx = 3 + (nv + 1) * 2;
+      const rot = rotIdx < parts.length ? evalGerberExpr(parts[rotIdx], vars) : 0;
       for (let k = 0; k <= nv && 3 + k * 2 + 1 < parts.length; k++) {
-        expand(evalGerberExpr(parts[3 + k * 2], params), evalGerberExpr(parts[4 + k * 2], params));
+        rotExpand(evalGerberExpr(parts[3 + k * 2], vars), evalGerberExpr(parts[4 + k * 2], vars), rot);
       }
-    } else if (code === 20 && parts.length >= 7) { // Vector line: 20,exp,w,x1,y1,x2,y2,rot
-      const hw = Math.abs(evalGerberExpr(parts[2], params)) * 0.5;
-      const x1 = evalGerberExpr(parts[3], params), y1 = evalGerberExpr(parts[4], params);
-      const x2 = evalGerberExpr(parts[5], params), y2 = evalGerberExpr(parts[6], params);
-      expand(x1 - hw, y1 - hw); expand(x1 + hw, y1 + hw);
-      expand(x2 - hw, y2 - hw); expand(x2 + hw, y2 + hw);
-    } else if (code === 21 && parts.length >= 6) { // Center rect: 21,exp,w,h,cx,cy,rot
-      const hw = Math.abs(evalGerberExpr(parts[2], params)) * 0.5;
-      const hh = Math.abs(evalGerberExpr(parts[3], params)) * 0.5;
-      const cx = evalGerberExpr(parts[4], params), cy = evalGerberExpr(parts[5], params);
-      expand(cx - hw, cy - hh); expand(cx + hw, cy + hh);
-    } else if (code === 22 && parts.length >= 6) { // Lower-left rect: 22,exp,w,h,llx,lly,rot
-      const w = Math.abs(evalGerberExpr(parts[2], params));
-      const h = Math.abs(evalGerberExpr(parts[3], params));
-      const lx = evalGerberExpr(parts[4], params), ly = evalGerberExpr(parts[5], params);
-      expand(lx, ly); expand(lx + w, ly + h);
+    } else if (code === 5 && parts.length >= 6) { // Polygon: 5,exp,nVerts,cx,cy,diam[,rot]
+      const exp = evalGerberExpr(parts[1], vars);
+      if (exp === 0) continue;
+      hasPoly = true;
+      const nv = Math.min(Math.max(parseInt(evalGerberExpr(parts[2], vars), 10) || 3, 3), 256);
+      const cx = evalGerberExpr(parts[3], vars);
+      const cy = evalGerberExpr(parts[4], vars);
+      const r = Math.abs(evalGerberExpr(parts[5], vars)) * 0.5;
+      const rot = parts.length >= 7 ? evalGerberExpr(parts[6], vars) : 0;
+      for (let k = 0; k < nv; k++) {
+        const ang = (2 * Math.PI * k) / nv;
+        rotExpand(cx + r * Math.cos(ang), cy + r * Math.sin(ang), rot);
+      }
+    } else if (code === 6 && parts.length >= 9) { // Moire: 6,cx,cy,outerD,ringT,ringG,maxRings,chT,chL[,rot]
+      hasCircle = true;
+      const cx = evalGerberExpr(parts[1], vars);
+      const cy = evalGerberExpr(parts[2], vars);
+      const r = Math.abs(evalGerberExpr(parts[3], vars)) * 0.5;
+      const chT = Math.abs(evalGerberExpr(parts[7], vars)) * 0.5;
+      const chL = Math.abs(evalGerberExpr(parts[8], vars)) * 0.5;
+      const rot = parts.length >= 10 ? evalGerberExpr(parts[9], vars) : 0;
+      const [rcx, rcy] = rotPoint(cx, cy, rot);
+      expand(rcx - r, rcy - r);
+      expand(rcx + r, rcy + r);
+      if (chL > 0) {
+        rotExpand(cx - chL, cy - chT, rot);
+        rotExpand(cx + chL, cy - chT, rot);
+        rotExpand(cx + chL, cy + chT, rot);
+        rotExpand(cx - chL, cy + chT, rot);
+        rotExpand(cx - chT, cy - chL, rot);
+        rotExpand(cx + chT, cy - chL, rot);
+        rotExpand(cx + chT, cy + chL, rot);
+        rotExpand(cx - chT, cy + chL, rot);
+      }
+    } else if (code === 7 && parts.length >= 6) { // Thermal: 7,cx,cy,outerD,innerD,gapT[,rot]
+      hasCircle = true;
+      const cx = evalGerberExpr(parts[1], vars);
+      const cy = evalGerberExpr(parts[2], vars);
+      const r = Math.abs(evalGerberExpr(parts[3], vars)) * 0.5;
+      const rot = parts.length >= 7 ? evalGerberExpr(parts[6], vars) : 0;
+      const [rcx, rcy] = rotPoint(cx, cy, rot);
+      expand(rcx - r, rcy - r);
+      expand(rcx + r, rcy + r);
+    } else if (code === 20 && parts.length >= 7) { // Vector line: 20,exp,w,x1,y1,x2,y2[,rot]
+      const exp = evalGerberExpr(parts[1], vars);
+      if (exp === 0) continue;
+      hasPoly = true;
+      const hw = Math.abs(evalGerberExpr(parts[2], vars)) * 0.5;
+      const x1 = evalGerberExpr(parts[3], vars), y1 = evalGerberExpr(parts[4], vars);
+      const x2 = evalGerberExpr(parts[5], vars), y2 = evalGerberExpr(parts[6], vars);
+      const rot = parts.length >= 8 ? evalGerberExpr(parts[7], vars) : 0;
+      const dx = x2 - x1, dy = y2 - y1;
+      const len = Math.hypot(dx, dy);
+      if (len > 1e-9) {
+        const nx = (-dy / len) * hw;
+        const ny = (dx / len) * hw;
+        rotExpand(x1 + nx, y1 + ny, rot);
+        rotExpand(x1 - nx, y1 - ny, rot);
+        rotExpand(x2 + nx, y2 + ny, rot);
+        rotExpand(x2 - nx, y2 - ny, rot);
+      } else {
+        rotExpand(x1 - hw, y1 - hw, rot);
+        rotExpand(x1 + hw, y1 - hw, rot);
+        rotExpand(x1 + hw, y1 + hw, rot);
+        rotExpand(x1 - hw, y1 + hw, rot);
+      }
+    } else if (code === 21 && parts.length >= 6) { // Center rect: 21,exp,w,h,cx,cy[,rot]
+      const exp = evalGerberExpr(parts[1], vars);
+      if (exp === 0) continue;
+      hasPoly = true;
+      const hw = Math.abs(evalGerberExpr(parts[2], vars)) * 0.5;
+      const hh = Math.abs(evalGerberExpr(parts[3], vars)) * 0.5;
+      const cx = evalGerberExpr(parts[4], vars), cy = evalGerberExpr(parts[5], vars);
+      const rot = parts.length >= 7 ? evalGerberExpr(parts[6], vars) : 0;
+      rotExpand(cx - hw, cy - hh, rot);
+      rotExpand(cx + hw, cy - hh, rot);
+      rotExpand(cx + hw, cy + hh, rot);
+      rotExpand(cx - hw, cy + hh, rot);
+    } else if (code === 22 && parts.length >= 6) { // Lower-left rect: 22,exp,w,h,llx,lly[,rot]
+      const exp = evalGerberExpr(parts[1], vars);
+      if (exp === 0) continue;
+      hasPoly = true;
+      const w = Math.abs(evalGerberExpr(parts[2], vars));
+      const h = Math.abs(evalGerberExpr(parts[3], vars));
+      const lx = evalGerberExpr(parts[4], vars), ly = evalGerberExpr(parts[5], vars);
+      const rot = parts.length >= 7 ? evalGerberExpr(parts[6], vars) : 0;
+      rotExpand(lx, ly, rot);
+      rotExpand(lx + w, ly, rot);
+      rotExpand(lx + w, ly + h, rot);
+      rotExpand(lx, ly + h, rot);
     }
   }
   if (!Number.isFinite(minX) || !Number.isFinite(maxX) || !Number.isFinite(minY) || !Number.isFinite(maxY)) {
-    return { st: 0, w: 0.3, h: 0.3 };
+    return { st: 0, w: 0.3, h: 0.3, ox: 0, oy: 0 };
   }
   const MAX_GERBER_APER_MM = 500;
   const rawW = Math.max((maxX - minX) * scale, 0.05);
   const rawH = Math.max((maxY - minY) * scale, 0.05);
   const w = roundNum(Number.isFinite(rawW) ? Math.min(rawW, MAX_GERBER_APER_MM) : 0.3);
   const h = roundNum(Number.isFinite(rawH) ? Math.min(rawH, MAX_GERBER_APER_MM) : 0.3);
+  const rawOx = ((minX + maxX) * 0.5) * scale;
+  const rawOy = ((minY + maxY) * 0.5) * scale;
+  const ox = Number.isFinite(rawOx) ? roundNum(Math.min(Math.max(rawOx, -MAX_GERBER_APER_MM), MAX_GERBER_APER_MM)) : 0;
+  const oy = Number.isFinite(rawOy) ? roundNum(Math.min(Math.max(rawOy, -MAX_GERBER_APER_MM), MAX_GERBER_APER_MM)) : 0;
   const st = hasCircle && hasPoly ? 2 : hasCircle && !hasPoly ? 0 : 1;
-  return { st, w, h };
+  return { st, w, h, ox, oy };
 }
 
 function classifyGerberLayer(fileName, tfFunction) {
@@ -3347,13 +3477,17 @@ function parseExcellonDrill(text) {
   let scale = 1.0; // default mm if METRIC
   let hasUnits = false;
   let trailingZero = true;
+  let intDigits = 2;
   let decDigits = 4;
   let tfFunc = '';
   const tools = new Map();
   let curTool = null;
   let nextAperIsVia = false;
   const pads = [];
+  const segs = [];
   let inHeader = true;
+  let curX = 0;
+  let curY = 0;
 
   const parseCoord = (raw) => {
     if (!raw) return NaN;
@@ -3364,7 +3498,7 @@ function parseExcellonDrill(text) {
     if (trailingZero) {
       return sign * (parseInt(digits, 10) / Math.pow(10, decDigits)) * scale;
     }
-    const padded = digits.padEnd(2 + decDigits, '0');
+    const padded = digits.padEnd(intDigits + decDigits, '0');
     return sign * (parseInt(padded, 10) / Math.pow(10, decDigits)) * scale;
   };
 
@@ -3375,24 +3509,41 @@ function parseExcellonDrill(text) {
       const tfm = ln.match(/TF\.FileFunction,([^\r\n*]+)/i);
       if (tfm) tfFunc = tfm[1].trim();
       if (/TA\.AperFunction,.*ViaDrill/i.test(ln)) nextAperIsVia = true;
+      const ffm = ln.match(/FILE_FORMAT\s*=\s*(\d+)\s*:\s*(\d+)/i);
+      if (ffm) {
+        intDigits = Math.max(1, parseInt(ffm[1], 10));
+        decDigits = Math.max(0, parseInt(ffm[2], 10));
+      }
       continue;
     }
     if (ln === 'M48') { inHeader = true; continue; }
     if (ln === '%' || ln === 'M95') { inHeader = false; continue; }
     if (/^M30\b/.test(ln)) break;
 
-    if (/^METRIC/i.test(ln)) {
+    if (/^METRIC/i.test(ln) || /^M71\b/i.test(ln)) {
       scale = 1.0;
       hasUnits = true;
+      intDigits = 3;
       decDigits = 3;
+      const fmtM = ln.match(/(0+)\.(0+)/);
+      if (fmtM) {
+        intDigits = fmtM[1].length;
+        decDigits = fmtM[2].length;
+      }
       if (ln.includes('LZ')) trailingZero = false;
       else if (ln.includes('TZ')) trailingZero = true;
       continue;
     }
-    if (/^INCH/i.test(ln)) {
+    if (/^INCH/i.test(ln) || /^M72\b/i.test(ln)) {
       scale = INCH_TO_MM;
       hasUnits = true;
+      intDigits = 2;
       decDigits = 4;
+      const fmtM = ln.match(/(0+)\.(0+)/);
+      if (fmtM) {
+        intDigits = fmtM[1].length;
+        decDigits = fmtM[2].length;
+      }
       if (ln.includes('LZ')) trailingZero = false;
       else if (ln.includes('TZ')) trailingZero = true;
       continue;
@@ -3412,16 +3563,82 @@ function parseExcellonDrill(text) {
       curTool = tools.get(parseInt(tSel[1], 10)) || null;
       continue;
     }
-    const xy = ln.match(/X([+-]?[\d.]+)Y([+-]?[\d.]+)/i);
-    if (xy && curTool && curTool.d > 0) {
-      const x = roundNum(parseCoord(xy[1]));
-      const y = roundNum(parseCoord(xy[2]));
-      if (Number.isFinite(x) && Number.isFinite(y)) {
+
+    // Routed slot: [X..][Y..]G85[X..][Y..]
+    const g85Idx = ln.search(/G85/i);
+    if (g85Idx >= 0) {
+      const left = ln.slice(0, g85Idx);
+      const right = ln.slice(g85Idx + 3);
+      const lx = left.match(/X([+-]?[\d.]+)/i);
+      const ly = left.match(/Y([+-]?[\d.]+)/i);
+      const x1 = lx ? roundNum(parseCoord(lx[1])) : curX;
+      const y1 = ly ? roundNum(parseCoord(ly[1])) : curY;
+      const rx = right.match(/X([+-]?[\d.]+)/i);
+      const ry = right.match(/Y([+-]?[\d.]+)/i);
+      const x2 = rx ? roundNum(parseCoord(rx[1])) : x1;
+      const y2 = ry ? roundNum(parseCoord(ry[1])) : y1;
+      if (Number.isFinite(x2)) curX = x2;
+      if (Number.isFinite(y2)) curY = y2;
+      if (curTool && curTool.d > 0 && Number.isFinite(x1) && Number.isFinite(y1) && Number.isFinite(x2) && Number.isFinite(y2)) {
+        segs.push([x1, y1, x2, y2, curTool.d, 0]);
+      }
+      continue;
+    }
+
+    const xm = ln.match(/X([+-]?[\d.]+)/i);
+    const ym = ln.match(/Y([+-]?[\d.]+)/i);
+    if (xm || ym) {
+      const x = xm ? roundNum(parseCoord(xm[1])) : curX;
+      const y = ym ? roundNum(parseCoord(ym[1])) : curY;
+      if (Number.isFinite(x)) curX = x;
+      if (Number.isFinite(y)) curY = y;
+      if (curTool && curTool.d > 0 && Number.isFinite(x) && Number.isFinite(y)) {
         pads.push([x, y, 0, curTool.d, curTool.d, 0, 0, curTool.isVia ? 1 : 0]);
       }
     }
   }
-  return { tfFunc, pads, lines: [], arcs: [], polys: [] };
+  return { tfFunc, pads, lines: segs, arcs: [], polys: [] };
+}
+
+function resolveGerberArcCenter(sx, sy, ex, ey, offI, offJ, cw, isMultiQuad) {
+  if (isMultiQuad) {
+    return [sx + offI, sy + offJ];
+  }
+  const ai = Math.abs(offI);
+  const aj = Math.abs(offJ);
+  const candidates = [
+    [sx + ai, sy + aj],
+    [sx + ai, sy - aj],
+    [sx - ai, sy + aj],
+    [sx - ai, sy - aj],
+  ];
+  let best = candidates[0];
+  let bestInQuad = false;
+  let bestErr = Infinity;
+  let bestSweep = Infinity;
+  for (let k = 0; k < candidates.length; k++) {
+    const cx = candidates[k][0];
+    const cy = candidates[k][1];
+    const rStart = Math.hypot(sx - cx, sy - cy);
+    const rEnd = Math.hypot(ex - cx, ey - cy);
+    const rErr = Math.abs(rStart - rEnd);
+    const a0 = Math.atan2(sy - cy, sx - cx);
+    const a1 = Math.atan2(ey - cy, ex - cx);
+    let sweep = cw ? (a0 - a1) : (a1 - a0);
+    while (sweep < -1e-6) sweep += 2 * Math.PI;
+    while (sweep >= 2 * Math.PI - 1e-6) sweep -= 2 * Math.PI;
+    const inQuad = sweep <= Math.PI * 0.5 + 1e-3;
+    if (
+      (inQuad && !bestInQuad) ||
+      (inQuad === bestInQuad && (rErr < bestErr - 1e-6 || (Math.abs(rErr - bestErr) <= 1e-6 && sweep < bestSweep)))
+    ) {
+      best = candidates[k];
+      bestInQuad = inQuad;
+      bestErr = rErr;
+      bestSweep = sweep;
+    }
+  }
+  return best;
 }
 
 function parseSingleGerber(text, netReg, x2CompMap) {
@@ -3436,6 +3653,12 @@ function parseSingleGerber(text, netReg, x2CompMap) {
   let curAper = null;
   let nextAperIsVia = false;
   let darkPolarity = true;
+  let polarityFlip = false;
+  let aperMirrorX = false;
+  let aperMirrorY = false;
+  let aperRotDeg = 0;
+  let aperScale = 1.0;
+  let curMat = [1, 0, 0, 1, 0, 0]; // [a, b, c, d, tx, ty]
   let interpMode = 1; // 1 = linear, 2 = CW arc, 3 = CCW arc
   let multiQuad = false;
   let inRegion = false;
@@ -3446,12 +3669,47 @@ function parseSingleGerber(text, netReg, x2CompMap) {
   let curNetIdx = 0;
   let curObjComp = '';
   let curObjPin = '';
+  let curObjCompRot = NaN;
+  let curObjCompPkg = '';
+  let curObjCompVal = '';
 
   const pads = [];
   const segs = [];
   const arcs = [];
   const polys = [];
   const profileRaw = [];
+
+  const MAX_GERBER_APER_MM = 500;
+  const MAX_AB_DEPTH = 8;
+  const MAX_SR_REPEATS = 4096;
+  const MAX_GERBER_PRIMITIVES = 250000;
+  let emittedPrimitives = 0;
+  let abDepth = 0;
+
+  const matMul = (m1, m2) => [
+    m1[0] * m2[0] + m1[2] * m2[1],
+    m1[1] * m2[0] + m1[3] * m2[1],
+    m1[0] * m2[2] + m1[2] * m2[3],
+    m1[1] * m2[2] + m1[3] * m2[3],
+    m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
+    m1[1] * m2[4] + m1[3] * m2[5] + m1[5],
+  ];
+  const matApply = (m, x, y) => [
+    m[0] * x + m[2] * y + m[4],
+    m[1] * x + m[3] * y + m[5],
+  ];
+  const matScaleMag = (m) => {
+    const sx = Math.hypot(m[0], m[1]);
+    return Number.isFinite(sx) && sx > 1e-6 ? sx : 1.0;
+  };
+  const matDet = (m) => m[0] * m[3] - m[1] * m[2];
+  const matRotDeg = (m) => (Math.atan2(m[1], m[0]) * 180) / Math.PI;
+  const isEffectiveDark = () => (polarityFlip ? !darkPolarity : darkPolarity);
+
+  const clampAperDim = (v, minVal = 0) => {
+    if (!Number.isFinite(v)) return minVal;
+    return roundNum(Math.min(Math.max(Math.abs(v), minVal), MAX_GERBER_APER_MM));
+  };
 
   const parseGerberCoord = (raw, intD, decD) => {
     if (!raw) return NaN;
@@ -3466,10 +3724,6 @@ function parseSingleGerber(text, netReg, x2CompMap) {
     return sign * (parseInt(digits, 10) / Math.pow(10, decD)) * scale;
   };
 
-  // Tokenize into extended (%...%) blocks and standard (*-delimited) commands
-  const n = text.length;
-  let pos = 0;
-
   const handleAttr = (attrStr) => {
     const s = attrStr.replace(/\*$/, '').trim();
     if (s.startsWith('TF.FileFunction,')) {
@@ -3478,12 +3732,26 @@ function parseSingleGerber(text, netReg, x2CompMap) {
       if (/ViaPad/i.test(s)) nextAperIsVia = true;
     } else if (s === 'TD' || s === 'TD.AperFunction') {
       nextAperIsVia = false;
-      if (s === 'TD') { curNetIdx = 0; curObjComp = ''; curObjPin = ''; }
+      if (s === 'TD') {
+        curNetIdx = 0;
+        curObjComp = '';
+        curObjPin = '';
+        curObjCompRot = NaN;
+        curObjCompPkg = '';
+        curObjCompVal = '';
+      }
     } else if (s.startsWith('TO.N,')) {
       const netName = s.slice(5).trim();
       curNetIdx = netReg ? netReg.getOrAdd(netName) : 0;
     } else if (s.startsWith('TO.C,')) {
       curObjComp = s.slice(5).trim();
+    } else if (s.startsWith('TO.CRot,')) {
+      const rVal = parseFloat(s.slice(8).trim());
+      if (Number.isFinite(rVal)) curObjCompRot = rVal;
+    } else if (s.startsWith('TO.CFtp,')) {
+      curObjCompPkg = s.slice(8).trim();
+    } else if (s.startsWith('TO.CVal,')) {
+      curObjCompVal = s.slice(8).trim();
     } else if (s.startsWith('TO.P,')) {
       const pParts = s.slice(5).split(',');
       curObjComp = (pParts[0] || '').trim();
@@ -3492,8 +3760,117 @@ function parseSingleGerber(text, netReg, x2CompMap) {
       curNetIdx = 0;
     } else if (s === 'TD.C') {
       curObjComp = '';
+      curObjCompRot = NaN;
+      curObjCompPkg = '';
+      curObjCompVal = '';
+    } else if (s === 'TD.CRot') {
+      curObjCompRot = NaN;
+    } else if (s === 'TD.CFtp') {
+      curObjCompPkg = '';
+    } else if (s === 'TD.CVal') {
+      curObjCompVal = '';
     } else if (s === 'TD.P') {
       curObjPin = '';
+    }
+  };
+
+  const attachClearContour = (holePts) => {
+    if (!polys.length || holePts.length < 3) return;
+    const len = holePts.length;
+    const effLen = (len > 3 && holePts[0][0] === holePts[len - 1][0] && holePts[0][1] === holePts[len - 1][1]) ? len - 1 : len;
+    let sumX = 0, sumY = 0;
+    let hMinX = Infinity, hMinY = Infinity, hMaxX = -Infinity, hMaxY = -Infinity;
+    for (let k = 0; k < effLen; k++) {
+      const hx = holePts[k][0], hy = holePts[k][1];
+      sumX += hx;
+      sumY += hy;
+      if (hx < hMinX) hMinX = hx;
+      if (hx > hMaxX) hMaxX = hx;
+      if (hy < hMinY) hMinY = hy;
+      if (hy > hMaxY) hMaxY = hy;
+    }
+    const cx = sumX / effLen;
+    const cy = sumY / effLen;
+    const p0x = holePts[0][0], p0y = holePts[0][1];
+
+    for (let pi = polys.length - 1; pi >= 0; pi--) {
+      const poly = polys[pi];
+      if (!poly || !poly.c || !poly.c.length) continue;
+      const island = poly.c.find((cnt) => cnt.i === 1 && cnt.pts && cnt.pts.length >= 3);
+      if (!island) continue;
+      const ipts = island.pts;
+      let iMinX = Infinity, iMinY = Infinity, iMaxX = -Infinity, iMaxY = -Infinity;
+      for (let k = 0; k < ipts.length; k++) {
+        const ix = ipts[k][0], iy = ipts[k][1];
+        if (ix < iMinX) iMinX = ix;
+        if (ix > iMaxX) iMaxX = ix;
+        if (iy < iMinY) iMinY = iy;
+        if (iy > iMaxY) iMaxY = iy;
+      }
+      if (hMaxX < iMinX || hMinX > iMaxX || hMaxY < iMinY || hMinY > iMaxY) continue;
+      if (pointInPoly2D(cx, cy, ipts) || pointInPoly2D(p0x, p0y, ipts)) {
+        poly.c.push({ i: 0, pts: holePts });
+      }
+    }
+  };
+
+  const flushRegion = () => {
+    if (regionPts.length >= 3 && emittedPrimitives < MAX_GERBER_PRIMITIVES) {
+      if (isEffectiveDark()) {
+        polys.push({ n: curNetIdx, c: [{ i: 1, pts: regionPts }] });
+        emittedPrimitives++;
+      } else {
+        attachClearContour(regionPts);
+      }
+    }
+    regionPts = [];
+  };
+
+  const saveState = () => ({
+    curAper,
+    darkPolarity,
+    polarityFlip,
+    aperMirrorX,
+    aperMirrorY,
+    aperRotDeg,
+    aperScale,
+    curMat,
+    interpMode,
+    multiQuad,
+    inRegion,
+    regionPts,
+    curX,
+    curY,
+    lastD,
+  });
+
+  const restoreState = (st) => {
+    curAper = st.curAper;
+    darkPolarity = st.darkPolarity;
+    polarityFlip = st.polarityFlip;
+    aperMirrorX = st.aperMirrorX;
+    aperMirrorY = st.aperMirrorY;
+    aperRotDeg = st.aperRotDeg;
+    aperScale = st.aperScale;
+    curMat = st.curMat;
+    interpMode = st.interpMode;
+    multiQuad = st.multiQuad;
+    inRegion = st.inRegion;
+    regionPts = st.regionPts;
+    curX = st.curX;
+    curY = st.curY;
+    lastD = st.lastD;
+  };
+
+  const replayTokens = (tokens) => {
+    for (let i = 0; i < tokens.length; i++) {
+      if (emittedPrimitives >= MAX_GERBER_PRIMITIVES) break;
+      const tok = tokens[i];
+      if (tok.kind === 'ext') {
+        handleExtended(tok.block);
+      } else if (tok.kind === 'cmd') {
+        if (handleCmd(tok.cmd) === false) break;
+      }
     }
   };
 
@@ -3517,6 +3894,27 @@ function parseSingleGerber(text, netReg, x2CompMap) {
       darkPolarity = true;
     } else if (trimmed.startsWith('LPC')) {
       darkPolarity = false;
+    } else if (trimmed.startsWith('LM')) {
+      const m = trimmed.match(/^LM(XY|YX|X|Y|N)/i);
+      if (m) {
+        const mode = m[1].toUpperCase();
+        aperMirrorX = mode === 'X' || mode === 'XY' || mode === 'YX';
+        aperMirrorY = mode === 'Y' || mode === 'XY' || mode === 'YX';
+      }
+    } else if (trimmed.startsWith('LR')) {
+      const m = trimmed.match(/^LR([+-]?[\d.]+)/i);
+      if (m) {
+        const deg = parseFloat(m[1]);
+        if (Number.isFinite(deg)) aperRotDeg = deg;
+      }
+    } else if (trimmed.startsWith('LS')) {
+      const m = trimmed.match(/^LS([+-]?[\d.]+)/i);
+      if (m) {
+        const sf = parseFloat(m[1]);
+        if (Number.isFinite(sf) && sf > 0) {
+          aperScale = Math.min(Math.max(sf, 1e-4), 100);
+        }
+      }
     } else if (trimmed.startsWith('AM')) {
       const parts = trimmed.slice(2).split('*').map((p) => p.trim()).filter(Boolean);
       if (parts.length >= 2) {
@@ -3528,32 +3926,34 @@ function parseSingleGerber(text, netReg, x2CompMap) {
         const dCode = parseInt(m[1], 10);
         const typeName = m[2];
         const rawParams = m[3] ? m[3].split(/[xX]/).map((v) => parseFloat(v)) : [];
-        const MAX_GERBER_APER_MM = 500;
-        const clampAperDim = (v, minVal = 0) => {
-          if (!Number.isFinite(v)) return minVal;
-          return roundNum(Math.min(Math.max(Math.abs(v), minVal), MAX_GERBER_APER_MM));
-        };
         let aper;
         if (typeName === 'C') {
           const d = clampAperDim((rawParams[0] || 0) * scale);
-          aper = { st: 0, w: d, h: d, isVia: nextAperIsVia };
+          aper = { st: 0, w: d, h: d, ox: 0, oy: 0, isVia: nextAperIsVia };
         } else if (typeName === 'R') {
           const w = clampAperDim((rawParams[0] || 0) * scale);
           const h = clampAperDim((rawParams[1] || rawParams[0] || 0) * scale);
-          aper = { st: 1, w, h, isVia: nextAperIsVia };
+          aper = { st: 1, w, h, ox: 0, oy: 0, isVia: nextAperIsVia };
         } else if (typeName === 'O') {
           const w = clampAperDim((rawParams[0] || 0) * scale);
           const h = clampAperDim((rawParams[1] || rawParams[0] || 0) * scale);
-          aper = { st: 2, w, h, isVia: nextAperIsVia };
+          aper = { st: 2, w, h, ox: 0, oy: 0, isVia: nextAperIsVia };
         } else if (typeName === 'P') {
           const d = clampAperDim((rawParams[0] || 0) * scale);
-          aper = { st: 0, w: d, h: d, isVia: nextAperIsVia };
+          aper = { st: 0, w: d, h: d, ox: 0, oy: 0, isVia: nextAperIsVia };
         } else if (macros.has(typeName)) {
           const ev = evaluateGerberMacro(macros.get(typeName), rawParams, scale);
-          aper = { st: ev.st, w: clampAperDim(ev.w, 0.05), h: clampAperDim(ev.h, 0.05), isVia: nextAperIsVia };
+          aper = {
+            st: ev.st,
+            w: clampAperDim(ev.w, 0.05),
+            h: clampAperDim(ev.h, 0.05),
+            ox: ev.ox || 0,
+            oy: ev.oy || 0,
+            isVia: nextAperIsVia,
+          };
         } else {
           const d = clampAperDim((rawParams[0] || 0.2) * scale, 0.05);
-          aper = { st: 0, w: d, h: d, isVia: nextAperIsVia };
+          aper = { st: 0, w: d, h: d, ox: 0, oy: 0, isVia: nextAperIsVia };
         }
         apertures.set(dCode, aper);
       }
@@ -3562,44 +3962,23 @@ function parseSingleGerber(text, netReg, x2CompMap) {
     }
   };
 
-  const flushRegion = () => {
-    if (regionPts.length >= 3 && darkPolarity) {
-      polys.push({ n: curNetIdx, c: [{ i: 1, pts: regionPts }] });
-    }
-    regionPts = [];
-  };
-
-  while (pos < n) {
-    while (pos < n && text.charCodeAt(pos) <= 32) pos++;
-    if (pos >= n) break;
-    if (text.charCodeAt(pos) === 37) { // '%'
-      const end = text.indexOf('%', pos + 1);
-      if (end < 0) break;
-      handleExtended(text.slice(pos + 1, end));
-      pos = end + 1;
-      continue;
-    }
-    const star = text.indexOf('*', pos);
-    if (star < 0) break;
-    const cmd = text.slice(pos, star).trim();
-    pos = star + 1;
-    if (!cmd) continue;
-
+  const handleCmd = (cmd) => {
+    if (!cmd) return true;
     if (cmd.startsWith('G04')) {
       const x2Idx = cmd.indexOf('#@!');
       if (x2Idx >= 0) handleAttr(cmd.slice(x2Idx + 3).trim());
-      continue;
+      return true;
     }
-    if (cmd === 'M02' || cmd === 'M00') break;
-    if (cmd === 'G36') { inRegion = true; regionPts = []; continue; }
-    if (cmd === 'G37') { flushRegion(); inRegion = false; continue; }
-    if (cmd === 'G74') { multiQuad = false; continue; }
-    if (cmd === 'G75') { multiQuad = true; continue; }
-    if (cmd === 'G70') { scale = INCH_TO_MM; continue; }
-    if (cmd === 'G71') { scale = 1.0; continue; }
+    if (cmd === 'M02' || cmd === 'M00') return false;
+    if (cmd === 'G36') { inRegion = true; regionPts = []; return true; }
+    if (cmd === 'G37') { flushRegion(); inRegion = false; return true; }
+    if (cmd === 'G74') { multiQuad = false; return true; }
+    if (cmd === 'G75') { multiQuad = true; return true; }
+    if (cmd === 'G70') { scale = INCH_TO_MM; return true; }
+    if (cmd === 'G71') { scale = 1.0; return true; }
 
     let work = cmd;
-    // Strip leading G-codes that can prefix coordinate commands (G01, G02, G03, G54)
+    // Strip leading G-codes that can prefix coordinate commands (G01, G02, G03, G54, G74, G75)
     const gMatch = work.match(/^(G0?[123]|G54|G74|G75)/);
     if (gMatch) {
       const gc = gMatch[1];
@@ -3610,7 +3989,7 @@ function parseSingleGerber(text, netReg, x2CompMap) {
       else if (gc === 'G75') multiQuad = true;
       work = work.slice(gc.length);
     }
-    if (!work) continue;
+    if (!work) return true;
 
     // Aperture selection D10+
     const dSel = work.match(/^D(\d+)$/);
@@ -3618,7 +3997,7 @@ function parseSingleGerber(text, netReg, x2CompMap) {
       const dc = parseInt(dSel[1], 10);
       if (dc >= 10) curAper = apertures.get(dc) || curAper;
       else lastD = dc;
-      continue;
+      return true;
     }
 
     // Coordinates X, Y, I, J and operation D01/D02/D03
@@ -3628,7 +4007,7 @@ function parseSingleGerber(text, netReg, x2CompMap) {
     const jm = work.match(/J([+-]?\d+)/);
     const dm = work.match(/D0?([123])$/);
 
-    if (!xm && !ym && !im && !jm && !dm) continue;
+    if (!xm && !ym && !im && !jm && !dm) return true;
 
     const dx = xm ? parseGerberCoord(xm[1], xInt, xDec) : NaN;
     const dy = ym ? parseGerberCoord(ym[1], yInt, yDec) : NaN;
@@ -3642,46 +4021,126 @@ function parseSingleGerber(text, netReg, x2CompMap) {
     if (inRegion) {
       if (op === 2) {
         flushRegion();
-        regionPts.push([roundNum(nx), roundNum(ny)]);
+        const [tx, ty] = matApply(curMat, nx, ny);
+        regionPts.push([roundNum(tx), roundNum(ty)]);
       } else if (op === 1) {
-        if (!regionPts.length) regionPts.push([roundNum(curX), roundNum(curY)]);
+        if (!regionPts.length) {
+          const [sx, sy] = matApply(curMat, curX, curY);
+          regionPts.push([roundNum(sx), roundNum(sy)]);
+        }
         if (interpMode === 1 || (!im && !jm)) {
-          regionPts.push([roundNum(nx), roundNum(ny)]);
+          const [tx, ty] = matApply(curMat, nx, ny);
+          regionPts.push([roundNum(tx), roundNum(ty)]);
         } else {
-          const xc = curX + offI;
-          const yc = curY + offJ;
           const cw = interpMode === 2;
+          const [xc, yc] = resolveGerberArcCenter(curX, curY, nx, ny, offI, offJ, cw, multiQuad);
           const aPts = interpolateArc(curX, curY, nx, ny, xc, yc, cw, 15.0);
-          for (let k = 1; k < aPts.length; k++) regionPts.push([roundNum(aPts[k][0]), roundNum(aPts[k][1])]);
+          for (let k = 0; k < aPts.length; k++) {
+            const [tx, ty] = matApply(curMat, aPts[k][0], aPts[k][1]);
+            regionPts.push([roundNum(tx), roundNum(ty)]);
+          }
         }
       }
-    } else if (darkPolarity) {
+    } else if (op === 3 && curAper && curAper.isBlock) {
+      if (abDepth < MAX_AB_DEPTH && emittedPrimitives < MAX_GERBER_PRIMITIVES) {
+        const sx = aperMirrorX ? -aperScale : aperScale;
+        const sy = aperMirrorY ? -aperScale : aperScale;
+        const rad = (aperRotDeg * Math.PI) / 180;
+        const cs = Math.cos(rad);
+        const sn = Math.sin(rad);
+        const flashMat = [cs * sx, sn * sx, -sn * sy, cs * sy, nx, ny];
+        const nextMat = matMul(curMat, flashMat);
+        const nextFlip = !isEffectiveDark();
+        const saved = saveState();
+        abDepth++;
+        try {
+          curMat = nextMat;
+          polarityFlip = nextFlip;
+          darkPolarity = true;
+          aperMirrorX = false;
+          aperMirrorY = false;
+          aperRotDeg = 0;
+          aperScale = 1.0;
+          inRegion = false;
+          regionPts = [];
+          curX = 0;
+          curY = 0;
+          lastD = 2;
+          replayTokens(curAper.tokens);
+          if (inRegion) flushRegion();
+        } finally {
+          abDepth--;
+          restoreState(saved);
+        }
+      }
+    } else if (isEffectiveDark() && emittedPrimitives < MAX_GERBER_PRIMITIVES) {
+      const mScale = matScaleMag(curMat);
       if (op === 1) {
-        const lw = curAper ? Math.max(curAper.w, 0.05) : 0.1;
+        const lw = curAper ? clampAperDim(Math.max(curAper.w * mScale, 0.05), 0.05) : 0.1;
         if (interpMode === 1 || (!im && !jm)) {
-          const x1 = roundNum(curX), y1 = roundNum(curY), x2 = roundNum(nx), y2 = roundNum(ny);
+          const [tx1, ty1] = matApply(curMat, curX, curY);
+          const [tx2, ty2] = matApply(curMat, nx, ny);
+          const x1 = roundNum(tx1), y1 = roundNum(ty1), x2 = roundNum(tx2), y2 = roundNum(ty2);
           segs.push([x1, y1, x2, y2, lw, curNetIdx]);
           profileRaw.push([[x1, y1], [x2, y2]]);
+          emittedPrimitives++;
         } else {
-          const xc = curX + offI;
-          const yc = curY + offJ;
-          const cw = interpMode === 2 ? 1 : 0;
-          arcs.push([roundNum(curX), roundNum(curY), roundNum(nx), roundNum(ny), roundNum(xc), roundNum(yc), cw, lw, curNetIdx]);
-          profileRaw.push(interpolateArc(curX, curY, nx, ny, xc, yc, cw === 1, 15.0));
+          const cwLocal = interpMode === 2;
+          const [xc, yc] = resolveGerberArcCenter(curX, curY, nx, ny, offI, offJ, cwLocal, multiQuad);
+          const [tsx, tsy] = matApply(curMat, curX, curY);
+          const [tex, tey] = matApply(curMat, nx, ny);
+          const [tcx, tcy] = matApply(curMat, xc, yc);
+          const flipped = matDet(curMat) < 0;
+          const cwWorld = flipped ? !cwLocal : cwLocal;
+          arcs.push([roundNum(tsx), roundNum(tsy), roundNum(tex), roundNum(tey), roundNum(tcx), roundNum(tcy), cwWorld ? 1 : 0, lw, curNetIdx]);
+          profileRaw.push(interpolateArc(tsx, tsy, tex, tey, tcx, tcy, cwWorld, 15.0));
+          emittedPrimitives++;
         }
       } else if (op === 3 && curAper) {
-        const px = roundNum(nx), py = roundNum(ny);
-        pads.push([px, py, curAper.st, curAper.w, curAper.h, 0, curNetIdx, curAper.isVia ? 1 : 0]);
+        const sx = aperMirrorX ? -aperScale : aperScale;
+        const sy = aperMirrorY ? -aperScale : aperScale;
+        const rad = (aperRotDeg * Math.PI) / 180;
+        const cs = Math.cos(rad);
+        const sn = Math.sin(rad);
+        const ox = curAper.ox || 0;
+        const oy = curAper.oy || 0;
+        const lx = nx + (cs * (ox * sx) - sn * (oy * sy));
+        const ly = ny + (sn * (ox * sx) + cs * (oy * sy));
+        const [tx, ty] = matApply(curMat, lx, ly);
+        const px = roundNum(tx), py = roundNum(ty);
+        const pw = clampAperDim(curAper.w * aperScale * mScale);
+        const ph = clampAperDim(curAper.h * aperScale * mScale);
+        const totalRot = roundNum((((aperRotDeg + matRotDeg(curMat)) % 360) + 360) % 360, 2);
+        pads.push([px, py, curAper.st, pw, ph, totalRot, curNetIdx, curAper.isVia ? 1 : 0]);
+        emittedPrimitives++;
         if (x2CompMap && curObjComp) {
           let cObj = x2CompMap.get(curObjComp);
+          const hasExplicitRot = Number.isFinite(curObjCompRot);
+          const compRot = hasExplicitRot ? curObjCompRot : (totalRot || 0);
           if (!cObj) {
-            cObj = { refdes: curObjComp, pins: new Map(), nets: new Set(), minX: px, minY: py, maxX: px, maxY: py };
+            cObj = {
+              refdes: curObjComp,
+              rot: compRot,
+              hasRot: hasExplicitRot || totalRot !== 0,
+              pkg: curObjCompPkg || '',
+              val: curObjCompVal || '',
+              pins: new Map(),
+              nets: new Set(),
+              minX: px,
+              minY: py,
+              maxX: px,
+              maxY: py,
+            };
             x2CompMap.set(curObjComp, cObj);
+          } else {
+            if (hasExplicitRot && !cObj.hasRot) { cObj.rot = curObjCompRot; cObj.hasRot = true; }
+            if (!cObj.pkg && curObjCompPkg) cObj.pkg = curObjCompPkg;
+            if (!cObj.val && curObjCompVal) cObj.val = curObjCompVal;
           }
-          cObj.minX = Math.min(cObj.minX, px - curAper.w * 0.5);
-          cObj.maxX = Math.max(cObj.maxX, px + curAper.w * 0.5);
-          cObj.minY = Math.min(cObj.minY, py - curAper.h * 0.5);
-          cObj.maxY = Math.max(cObj.maxY, py + curAper.h * 0.5);
+          cObj.minX = Math.min(cObj.minX, px - pw * 0.5);
+          cObj.maxX = Math.max(cObj.maxX, px + pw * 0.5);
+          cObj.minY = Math.min(cObj.minY, py - ph * 0.5);
+          cObj.maxY = Math.max(cObj.maxY, py + ph * 0.5);
           const netName = curNetIdx > 0 && netReg ? netReg.netNames[curNetIdx] : '';
           if (netName) cObj.nets.add(netName);
           if (curObjPin) {
@@ -3693,7 +4152,122 @@ function parseSingleGerber(text, netReg, x2CompMap) {
 
     curX = nx;
     curY = ny;
+    return true;
+  };
+
+  // Top-level stream parser with %AB aperture block and %SR step-and-repeat recording
+  const abStack = [];
+  let srActive = null;
+
+  const flushSr = () => {
+    if (!srActive) return;
+    const sr = srActive;
+    srActive = null;
+    const saved = saveState();
+    let stepCount = 0;
+    for (let ix = 0; ix < sr.nx && stepCount < MAX_SR_REPEATS && emittedPrimitives < MAX_GERBER_PRIMITIVES; ix++) {
+      for (let iy = 0; iy < sr.ny && stepCount < MAX_SR_REPEATS && emittedPrimitives < MAX_GERBER_PRIMITIVES; iy++) {
+        stepCount++;
+        restoreState(saved);
+        curMat = matMul(saved.curMat, [1, 0, 0, 1, ix * sr.stepI, iy * sr.stepJ]);
+        inRegion = false;
+        regionPts = [];
+        replayTokens(sr.tokens);
+        if (inRegion) flushRegion();
+      }
+    }
+    restoreState(saved);
+  };
+
+  const n = text.length;
+  let pos = 0;
+
+  while (pos < n) {
+    while (pos < n && text.charCodeAt(pos) <= 32) pos++;
+    if (pos >= n) break;
+    if (text.charCodeAt(pos) === 37) { // '%'
+      const end = text.indexOf('%', pos + 1);
+      if (end < 0) break;
+      const block = text.slice(pos + 1, end);
+      pos = end + 1;
+      const trimmed = block.trim();
+
+      // Handle %AB...% (Aperture Block open/close)
+      const abOpen = trimmed.match(/^ABD(\d+)\*?$/i);
+      const abClose = /^AB\*?$/i.test(trimmed);
+      if (abOpen) {
+        if (abStack.length < MAX_AB_DEPTH) {
+          abStack.push({ dCode: parseInt(abOpen[1], 10), tokens: [], isVia: nextAperIsVia });
+        }
+        continue;
+      }
+      if (abClose) {
+        if (abStack.length > 0) {
+          const finished = abStack.pop();
+          apertures.set(finished.dCode, { isBlock: true, tokens: finished.tokens, isVia: finished.isVia });
+        }
+        continue;
+      }
+      if (abStack.length > 0) {
+        abStack[abStack.length - 1].tokens.push({ kind: 'ext', block });
+        continue;
+      }
+
+      // Handle %SR...% (Step and Repeat open/close)
+      if (/^SR/i.test(trimmed)) {
+        if (srActive) flushSr();
+        const xm = trimmed.match(/X(\d+)/i);
+        const ym = trimmed.match(/Y(\d+)/i);
+        const im = trimmed.match(/I([+-]?[\d.]+)/i);
+        const jm = trimmed.match(/J([+-]?[\d.]+)/i);
+        if (xm || ym || im || jm) {
+          const nx = Math.max(1, xm ? parseInt(xm[1], 10) : 1);
+          const ny = Math.max(1, ym ? parseInt(ym[1], 10) : 1);
+          const stepI = (im ? parseFloat(im[1]) : 0) * scale;
+          const stepJ = (jm ? parseFloat(jm[1]) : 0) * scale;
+          srActive = {
+            nx: Math.min(nx, MAX_SR_REPEATS),
+            ny: Math.min(ny, MAX_SR_REPEATS),
+            stepI: Number.isFinite(stepI) ? stepI : 0,
+            stepJ: Number.isFinite(stepJ) ? stepJ : 0,
+            tokens: [],
+          };
+        }
+        continue;
+      }
+      if (srActive) {
+        srActive.tokens.push({ kind: 'ext', block });
+        continue;
+      }
+
+      handleExtended(block);
+      continue;
+    }
+
+    const star = text.indexOf('*', pos);
+    if (star < 0) break;
+    const cmd = text.slice(pos, star).trim();
+    pos = star + 1;
+    if (!cmd) continue;
+
+    if (abStack.length > 0) {
+      abStack[abStack.length - 1].tokens.push({ kind: 'cmd', cmd });
+      continue;
+    }
+    if (srActive) {
+      if (cmd === 'M02' || cmd === 'M00') {
+        flushSr();
+        break;
+      }
+      srActive.tokens.push({ kind: 'cmd', cmd });
+      continue;
+    }
+
+    if (handleCmd(cmd) === false) break;
   }
+
+  if (srActive) flushSr();
+  if (inRegion) flushRegion();
 
   return { tfFunc, pads, lines: segs, arcs, polys, profileRaw };
 }
@@ -3747,16 +4321,35 @@ function parsePnpText(rawText) {
     return out;
   };
 
-  const parseNumUnit = (s) => {
+  const parseNumUnit = (s, colScale = null) => {
     const str = String(s || '').trim();
-    const m = str.match(/^([+-]?\d*\.?\d+)(mm|mil|in)?$/i);
-    if (!m) return parseFloat(str) * unitScale;
+    const fallbackScale = colScale !== null && colScale !== undefined ? colScale : unitScale;
+    const m = str.match(/^([+-]?\d*\.?\d+)(mm|mil|mils|in|inch|inches)?$/i);
+    if (!m) return parseFloat(str) * fallbackScale;
     const v = parseFloat(m[1]);
     const u = (m[2] || '').toLowerCase();
-    if (u === 'in') return v * INCH_TO_MM;
-    if (u === 'mil') return v * 0.0254;
+    if (u === 'in' || u === 'inch' || u === 'inches') return v * INCH_TO_MM;
+    if (u === 'mil' || u === 'mils') return v * 0.0254;
     if (u === 'mm') return v;
-    return v * unitScale;
+    return v * fallbackScale;
+  };
+
+  const normalizePnpHeader = (rawHdr) => {
+    const str = String(rawHdr || '').trim();
+    let colScale = null;
+    let stripped = str;
+    const uMatch = str.match(/(?:\(|\[|\s)\s*(mm|mil|mils|in|inch|inches)\s*(?:\)|\])?\s*$/i);
+    if (uMatch) {
+      const u = uMatch[1].toLowerCase();
+      if (u === 'mm') colScale = 1.0;
+      else if (u === 'mil' || u === 'mils') colScale = 0.0254;
+      else if (u === 'in' || u === 'inch' || u === 'inches') colScale = INCH_TO_MM;
+      stripped = str.slice(0, uMatch.index).trim();
+    }
+    return {
+      key: stripped.toLowerCase().replace(/[^a-z0-9]/g, ''),
+      scale: colScale,
+    };
   };
 
   for (const raw of lines) {
@@ -3768,7 +4361,8 @@ function parsePnpText(rawText) {
     }
     // CSV detection on first non-comment line
     if (!csvCols && ln.includes(',')) {
-      const hdr = parseCsvRow(ln).map((h) => h.toLowerCase().replace(/[^a-z0-9]/g, ''));
+      const parsedHdrs = parseCsvRow(ln).map(normalizePnpHeader);
+      const hdr = parsedHdrs.map((h) => h.key);
       const refIdx = hdr.findIndex((h) => h === 'ref' || h === 'designator' || h === 'refdes' || h === 'reference');
       const xIdx = hdr.findIndex((h) => h === 'posx' || h === 'midx' || h === 'centerx' || h === 'x');
       const yIdx = hdr.findIndex((h) => h === 'posy' || h === 'midy' || h === 'centery' || h === 'y');
@@ -3779,6 +4373,8 @@ function parsePnpText(rawText) {
           pkg: hdr.findIndex((h) => h === 'package' || h === 'footprint' || h === 'pkg'),
           x: xIdx,
           y: yIdx,
+          xScale: parsedHdrs[xIdx].scale,
+          yScale: parsedHdrs[yIdx].scale,
           rot: hdr.findIndex((h) => h === 'rot' || h === 'rotation'),
           side: hdr.findIndex((h) => h === 'side' || h === 'layer'),
         };
@@ -3790,8 +4386,8 @@ function parsePnpText(rawText) {
       const cols = parseCsvRow(ln);
       const refdes = cols[csvCols.ref] || '';
       if (!refdes || isUnsafeKey(refdes)) continue;
-      const x = parseNumUnit(cols[csvCols.x]);
-      const y = parseNumUnit(cols[csvCols.y]);
+      const x = parseNumUnit(cols[csvCols.x], csvCols.xScale);
+      const y = parseNumUnit(cols[csvCols.y], csvCols.yScale);
       if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
       const rot = csvCols.rot >= 0 ? (parseFloat(cols[csvCols.rot]) || 0) : 0;
       const rawSide = csvCols.side >= 0 ? String(cols[csvCols.side] || '').toLowerCase() : 'top';
@@ -4206,7 +4802,7 @@ function assignLayerPolygonNets(lyr) {
   }
 }
 
-function propagateCopperLayerNets(copperLayers) {
+function propagateCopperLayerNets(copperLayers, drillLayers = []) {
   if (!copperLayers || !copperLayers.length) return;
   const CELL = 2.0; // 2 mm spatial hash cell
   const MAX_COORD_MM = 10000; // ±10 m physical board bound
@@ -4278,9 +4874,43 @@ function propagateCopperLayerNets(copperLayers) {
     gridEntries.set(grid, entries);
   };
 
-  // Build cross-layer via/pad net map so inner layers get nets from through-hole vias/pads
+  // Build plated drill spatial index so cross-layer net propagation only transfers through vias or plated drill holes
+  const platedDrillGrid = new Map();
+  const platedDrillPoints = [];
+  for (const dlyr of drillLayers || []) {
+    if (!dlyr || !Array.isArray(dlyr.pads)) continue;
+    const dName = String(dlyr.name || dlyr.label || '');
+    if (/(?:^|[^a-z0-9])(npth|non[-_]?plated)(?:[^a-z0-9]|$)/i.test(dName)) continue;
+    for (const dp of dlyr.pads) {
+      if (!isValidCoord(dp[0]) || !isValidCoord(dp[1])) continue;
+      const idx = platedDrillPoints.length;
+      platedDrillPoints.push([dp[0], dp[1], dp[6] || 0]);
+      addToGrid(platedDrillGrid, dp[0] - 0.1, dp[1] - 0.1, dp[0] + 0.1, dp[1] + 0.1, idx);
+    }
+  }
+  const hasPlatedDrillAt = (x, y) => {
+    if (!platedDrillPoints.length) return false;
+    const cx = Math.floor(x / CELL);
+    const cy = Math.floor(y / CELL);
+    const cands = platedDrillGrid.get(cellKey(cx, cy));
+    if (!cands) return false;
+    for (let i = 0; i < cands.length; i++) {
+      const dp = platedDrillPoints[cands[i]];
+      if (Math.hypot(x - dp[0], y - dp[1]) <= 0.08) return true;
+    }
+    return false;
+  };
+
+  // Build cross-layer via/plated-drill net map so inner layers get nets only from vias or plated through-holes
   const viaGrid = new Map();
   const viaPoints = [];
+  for (const dp of platedDrillPoints) {
+    if (dp[2] > 0) {
+      const idx = viaPoints.length;
+      viaPoints.push([dp[0], dp[1], dp[2]]);
+      addToGrid(viaGrid, dp[0] - 0.1, dp[1] - 0.1, dp[0] + 0.1, dp[1] + 0.1, idx);
+    }
+  }
   for (const lyr of copperLayers) {
     for (const p of lyr.pads) {
       if (p[6] > 0) {
@@ -4288,6 +4918,7 @@ function propagateCopperLayerNets(copperLayers) {
           warnOnce('out-of-range via pad coordinate');
           continue;
         }
+        if (p[7] !== 1 && !hasPlatedDrillAt(p[0], p[1])) continue;
         const idx = viaPoints.length;
         viaPoints.push([p[0], p[1], p[6]]);
         addToGrid(viaGrid, p[0] - 0.1, p[1] - 0.1, p[0] + 0.1, p[1] + 0.1, idx);
@@ -4718,7 +5349,7 @@ function enrichGerberPcb(pcb, odbBom, pnpItems = [], ipc356Pads = [], edifPartsO
     }
 
     // Propagate pad/via nets across connected Gerber copper traces, arcs, and polygon pours!
-    propagateCopperLayerNets(copperLayers);
+    propagateCopperLayerNets(copperLayers, drillLayers);
   }
 }
 
@@ -4783,8 +5414,43 @@ async function parseGerberFile(file) {
 
   for (const item of rawItems) {
     const isDrill = looksLikeExcellon(item.text, item.name);
-    const geom = isDrill ? parseExcellonDrill(item.text) : parseSingleGerber(item.text, netReg, x2CompMap);
+    const localX2 = isDrill ? null : new Map();
+    const geom = isDrill ? parseExcellonDrill(item.text) : parseSingleGerber(item.text, netReg, localX2);
     const cls = classifyGerberLayer(item.name, geom.tfFunc);
+    if (localX2 && localX2.size > 0) {
+      const layerSide = cls.side === 'top' || cls.side === 'bot' ? cls.side : '';
+      for (const [refdes, lc] of localX2.entries()) {
+        let cObj = x2CompMap.get(refdes);
+        if (!cObj) {
+          cObj = {
+            refdes,
+            side: layerSide || '',
+            rot: lc.rot,
+            pkg: lc.pkg || '',
+            val: lc.val || '',
+            pins: new Map(),
+            nets: new Set(),
+            minX: lc.minX,
+            minY: lc.minY,
+            maxX: lc.maxX,
+            maxY: lc.maxY,
+          };
+          x2CompMap.set(refdes, cObj);
+        } else {
+          if (layerSide && (!cObj.side || cls.group === 'copper')) cObj.side = layerSide;
+          if (lc.hasRot && !cObj.hasRot) { cObj.rot = lc.rot; cObj.hasRot = true; }
+          if (!cObj.pkg && lc.pkg) cObj.pkg = lc.pkg;
+          if (!cObj.val && lc.val) cObj.val = lc.val;
+          cObj.minX = Math.min(cObj.minX, lc.minX);
+          cObj.maxX = Math.max(cObj.maxX, lc.maxX);
+          cObj.minY = Math.min(cObj.minY, lc.minY);
+          cObj.maxY = Math.max(cObj.maxY, lc.maxY);
+        }
+        if (lc.hasRot) cObj.hasRot = true;
+        for (const n of lc.nets) cObj.nets.add(n);
+        for (const [pk, pv] of lc.pins.entries()) cObj.pins.set(pk, pv);
+      }
+    }
     if (cls.isProfile && geom.profileRaw && geom.profileRaw.length) {
       profileSegments.push(...geom.profileRaw);
     }
@@ -4858,12 +5524,12 @@ async function parseGerberFile(file) {
     ];
     components.push({
       refdes: c.refdes,
-      side: 'top',
+      side: c.side || 'top',
       x: cx,
       y: cy,
-      rot: 0,
-      pkg: '',
-      part: '',
+      rot: Number.isFinite(c.rot) ? roundNum(c.rot, 2) : 0,
+      pkg: c.pkg || '',
+      part: c.val || '',
       bbox: [roundNum(c.minX), roundNum(c.minY), roundNum(c.maxX), roundNum(c.maxY)],
       poly,
       pins: Array.from(c.pins.values()),
