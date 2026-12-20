@@ -26,10 +26,86 @@ const INCH_TO_MM = 25.4;
 
 const MAX_DECOMPRESSED_BYTES = 256 * 1024 * 1024;
 const MAX_ARCHIVE_ENTRIES = 25000;
+const MAX_PDF_DECOMPRESSED_STREAMS = 512;
 const MAX_REFDES_RANGE = 5000;
 const MAX_TOTAL_REFDES = 50000;
 const MAX_SEXPR_DEPTH = 256;
 const MAX_PDF_PAGES = 250;
+const MAX_XLSX_COLS = 16384;
+const MAX_XLSX_ROWS = 100000;
+const MAX_XLSX_CELLS = 500000;
+const MAX_3D_VERTICES = 2000000;
+const MAX_3D_ACCESSOR_ELEMENTS = 6000000;
+const MAX_3D_RECURSION_DEPTH = 128;
+const MAX_3D_NODE_VISITS = 50000;
+const MAX_3D_MATRIX_POWER = 1024;
+
+function createResourceLimitError(message) {
+  const err = new Error(message);
+  err.isResourceLimitError = true;
+  return err;
+}
+
+function isResourceLimitError(err) {
+  return Boolean(err && err.isResourceLimitError);
+}
+
+function formatBudgetLimitMb(limit) {
+  return Math.max(1, Math.round(limit / (1024 * 1024)));
+}
+
+function createDecompressionBudget(limit = MAX_DECOMPRESSED_BYTES) {
+  return {
+    used: 0,
+    limit,
+    consume(byteLength, label = 'Archive') {
+      if (!Number.isFinite(byteLength) || byteLength < 0) return;
+      this.used += byteLength;
+      if (this.used > this.limit) {
+        throw createResourceLimitError(
+          `${label} exceeds maximum allowed decompressed size (${formatBudgetLimitMb(this.limit)} MB).`
+        );
+      }
+    },
+  };
+}
+
+function isDecompressionBudgetExhausted(budget) {
+  if (!budget) return false;
+  if (typeof budget.remaining === 'number') return budget.remaining <= 0;
+  if (typeof budget.used === 'number') {
+    const lim = typeof budget.limit === 'number' ? budget.limit : MAX_DECOMPRESSED_BYTES;
+    return budget.used >= lim;
+  }
+  return false;
+}
+
+function consumeDecompressionBudget(budget, byteLength, label = 'Archive') {
+  if (!budget || !Number.isFinite(byteLength) || byteLength < 0) return;
+  if (typeof budget.consume === 'function') {
+    budget.consume(byteLength, label);
+    return;
+  }
+  if (typeof budget.remaining === 'number') {
+    budget.remaining -= byteLength;
+    if (budget.remaining < 0) {
+      const lim = typeof budget.limit === 'number' ? budget.limit : MAX_DECOMPRESSED_BYTES;
+      throw createResourceLimitError(
+        `${label} exceeds maximum allowed decompressed size (${formatBudgetLimitMb(lim)} MB).`
+      );
+    }
+    return;
+  }
+  if (typeof budget.used === 'number') {
+    budget.used += byteLength;
+    const lim = typeof budget.limit === 'number' ? budget.limit : MAX_DECOMPRESSED_BYTES;
+    if (budget.used > lim) {
+      throw createResourceLimitError(
+        `${label} exceeds maximum allowed decompressed size (${formatBudgetLimitMb(lim)} MB).`
+      );
+    }
+  }
+}
 
 function isUnsafeKey(k) {
   return k === '__proto__' || k === 'constructor' || k === 'prototype';
@@ -321,9 +397,15 @@ function inferDesignId(schName, edifName, bomName, pcbName = '', model3dName = '
 // 2. Native Browser Decompression Helpers (GZIP + TAR + ZIP)
 // ─────────────────────────────────────────────────────────────────────────────
 
-async function decompressStreamBytes(uint8, format) {
+async function decompressStreamBytes(uint8, format, budget = null, label = 'Archive') {
   if (typeof DecompressionStream === 'undefined') {
     throw new Error('This browser does not support DecompressionStream. Please use a modern Chromium/Edge/Safari/Firefox browser.');
+  }
+  if (budget && uint8 && uint8.byteLength > 0 && isDecompressionBudgetExhausted(budget)) {
+    const lim = typeof budget.limit === 'number' ? budget.limit : MAX_DECOMPRESSED_BYTES;
+    throw createResourceLimitError(
+      `${label} exceeds maximum allowed decompressed size (${formatBudgetLimitMb(lim)} MB).`
+    );
   }
   const ds = new DecompressionStream(format);
   const writer = ds.writable.getWriter();
@@ -336,10 +418,18 @@ async function decompressStreamBytes(uint8, format) {
     const { done, value } = await reader.read();
     if (done) break;
     total += value.byteLength;
-    if (total > MAX_DECOMPRESSED_BYTES) {
+    if (budget) {
+      try {
+        consumeDecompressionBudget(budget, value.byteLength, label);
+      } catch (err) {
+        await reader.cancel().catch(() => {});
+        await writer.abort().catch(() => {});
+        throw err;
+      }
+    } else if (total > MAX_DECOMPRESSED_BYTES) {
       await reader.cancel().catch(() => {});
       await writer.abort().catch(() => {});
-      throw new Error('Archive exceeds maximum allowed decompressed size (256 MB).');
+      throw createResourceLimitError(`${label} exceeds maximum allowed decompressed size (256 MB).`);
     }
     chunks.push(value);
   }
@@ -451,11 +541,13 @@ async function parseZip(buffer) {
 
   const cdEntries = view.getUint16(eocd + 10, true);
   if (cdEntries > MAX_ARCHIVE_ENTRIES) {
-    throw new Error(`ZIP archive exceeds maximum entry count (${MAX_ARCHIVE_ENTRIES}).`);
+    throw createResourceLimitError(`ZIP archive exceeds maximum entry count (${MAX_ARCHIVE_ENTRIES}).`);
   }
   let cdOffset = view.getUint32(eocd + 16, true);
   const decoder = new TextDecoder('utf-8');
   const entries = new Map();
+  const memberRanges = [];
+  const seenLocalHeaders = new Set();
 
   for (let idx = 0; idx < cdEntries; idx++) {
     if (cdOffset + 46 > n) break;
@@ -484,19 +576,46 @@ async function parseZip(buffer) {
     if (dataStart > n || compSize > n - dataStart) {
       throw new Error(`Truncated ZIP member: ${name}`);
     }
-    const compBytes = bytes.subarray(dataStart, dataStart + compSize);
+    const dataEnd = dataStart + compSize;
+    if (seenLocalHeaders.has(localHeaderOffset)) {
+      throw createResourceLimitError(
+        `Invalid ZIP archive: overlapping member entries reuse local header offset ${localHeaderOffset} ("${name}").`
+      );
+    }
+    seenLocalHeaders.add(localHeaderOffset);
+    memberRanges.push({ start: localHeaderOffset, end: dataEnd, name });
+    const compBytes = bytes.subarray(dataStart, dataEnd);
 
     const norm = normalizeMemberPath(name);
     entries.set(norm, { method, compBytes });
   }
+
+  // Reject any overlapping [localHeaderOffset, dataEnd) member byte ranges
+  if (memberRanges.length > 1) {
+    memberRanges.sort((a, b) => a.start - b.start || a.end - b.end);
+    for (let i = 1; i < memberRanges.length; i++) {
+      if (memberRanges[i].start < memberRanges[i - 1].end) {
+        throw createResourceLimitError(
+          `Invalid ZIP archive: overlapping member byte ranges ("${memberRanges[i - 1].name}" and "${memberRanges[i].name}").`
+        );
+      }
+    }
+  }
+
+  const budget = createDecompressionBudget(MAX_DECOMPRESSED_BYTES);
 
   return {
     names: Array.from(entries.keys()),
     async readBytes(normName) {
       const e = entries.get(normName);
       if (!e) return null;
-      if (e.method === 0) return e.compBytes;
-      if (e.method === 8) return await decompressStreamBytes(e.compBytes, 'deflate-raw');
+      if (e.method === 0) {
+        budget.consume(e.compBytes.byteLength, 'ZIP archive');
+        return e.compBytes;
+      }
+      if (e.method === 8) {
+        return await decompressStreamBytes(e.compBytes, 'deflate-raw', budget, 'ZIP archive');
+      }
       throw new Error(`Unsupported ZIP compression method ${e.method} for ${normName}`);
     },
     async readText(normName) {
@@ -1127,7 +1246,8 @@ async function isOdbZipFile(file) {
     }
     const zip = await parseZip(buf);
     return zip.names.some((n) => n.toLowerCase() === 'matrix/matrix' || n.toLowerCase().endsWith('/matrix/matrix'));
-  } catch (_) {
+  } catch (err) {
+    if (isResourceLimitError(err)) throw err;
     return false;
   }
 }
@@ -2995,7 +3115,8 @@ async function isGerberZipFile(file) {
       if (isGerberFileName(k)) hits++;
     }
     return hits >= 1;
-  } catch (_) {
+  } catch (err) {
+    if (isResourceLimitError(err)) throw err;
     return false;
   }
 }
@@ -4386,7 +4507,9 @@ async function detectFabricationFormat(file) {
           if (/<IPC-2581\b/i.test(head)) return 'ipc2581';
         }
       }
-    } catch (_) { /* ignore */ }
+    } catch (err) {
+      if (isResourceLimitError(err)) throw err;
+    }
     return null;
   }
   // Sniff unknown extensions
@@ -5572,7 +5695,8 @@ async function isNetlistFile(file) {
       return detectNetlistFormat(text) !== null;
     }
     return false;
-  } catch (_) {
+  } catch (err) {
+    if (isResourceLimitError(err)) throw err;
     return false;
   }
 }
@@ -5650,11 +5774,19 @@ function expandRefdesList(spec) {
 function colIdxFromRef(cellRef) {
   const m = String(cellRef || '').match(/^([A-Za-z]+)/);
   if (!m) return 0;
-  let acc = 0;
-  for (const ch of m[1].toUpperCase()) {
-    acc = acc * 26 + (ch.charCodeAt(0) - 64);
+  const letters = m[1].toUpperCase();
+  if (letters.length > 3) {
+    throw new Error(`BOM XLSX column reference "${letters.slice(0, 16)}" exceeds safety limit (${MAX_XLSX_COLS} columns).`);
   }
-  return acc - 1;
+  let acc = 0;
+  for (let i = 0; i < letters.length; i++) {
+    acc = acc * 26 + (letters.charCodeAt(i) - 64);
+  }
+  const idx = acc - 1;
+  if (idx < 0 || idx >= MAX_XLSX_COLS) {
+    throw new Error(`BOM XLSX column reference "${letters}" exceeds safety limit (${MAX_XLSX_COLS} columns).`);
+  }
+  return idx;
 }
 
 async function parseBomXlsxFile(file) {
@@ -5683,16 +5815,22 @@ async function parseBomXlsxFile(file) {
   const sheetXml = await zip.readText(sheetName);
   const sdoc = parser.parseFromString(sheetXml, 'application/xml');
   const rowEls = sdoc.getElementsByTagName('row');
+  if (rowEls.length > MAX_XLSX_ROWS) {
+    throw new Error(`BOM XLSX row count exceeds safety limit (${MAX_XLSX_ROWS}).`);
+  }
   const rows = [];
+  let totalCells = 0;
 
   for (let i = 0; i < rowEls.length; i++) {
     const rowMap = new Map();
-    let maxC = 0;
     const cEls = rowEls[i].getElementsByTagName('c');
+    totalCells += cEls.length;
+    if (totalCells > MAX_XLSX_CELLS) {
+      throw new Error(`BOM XLSX cell count exceeds safety limit (${MAX_XLSX_CELLS}).`);
+    }
     for (let j = 0; j < cEls.length; j++) {
       const c = cEls[j];
       const idx = colIdxFromRef(c.getAttribute('r') || '');
-      if (idx > maxC) maxC = idx;
       const t = c.getAttribute('t');
       const vEl = c.getElementsByTagName('v')[0];
       const isEl = c.getElementsByTagName('is')[0];
@@ -5706,26 +5844,34 @@ async function parseBomXlsxFile(file) {
       rowMap.set(idx, val.trim());
     }
     if (rowMap.size) {
-      const arr = [];
-      for (let c = 0; c <= maxC; c++) arr.push(rowMap.get(c) || '');
-      rows.push(arr);
+      rows.push(rowMap);
     }
   }
 
   let headerIdx = -1;
   const colMap = {};
   for (let i = 0; i < rows.length; i++) {
-    const norm = rows[i].map((c) => c.toLowerCase());
-    if (norm.some((c) => c.includes('designator') || c.includes('refdes'))) {
+    const row = rows[i];
+    let hasHeader = false;
+    for (const val of row.values()) {
+      const cname = val.toLowerCase();
+      if (cname.includes('designator') || cname.includes('refdes')) {
+        hasHeader = true;
+        break;
+      }
+    }
+    if (hasHeader) {
       headerIdx = i;
-      norm.forEach((cname, ci) => {
+      const sortedCols = Array.from(row.keys()).sort((a, b) => a - b);
+      for (const ci of sortedCols) {
+        const cname = row.get(ci).toLowerCase();
         if (cname.includes('designator') || cname.includes('refdes')) colMap.refdes = ci;
         else if (cname.includes('generic') || cname.includes('mpn')) colMap.mpn = ci;
         else if (cname.includes('part number') && !cname.includes('generic') && colMap.partNum === undefined) colMap.partNum = ci;
         else if (cname.includes('manufacturer') || cname.includes('mfg')) colMap.mfg = ci;
         else if (cname.includes('description')) colMap.desc = ci;
         else if (cname.includes('value')) colMap.value = ci;
-      });
+      }
       break;
     }
   }
@@ -5734,15 +5880,16 @@ async function parseBomXlsxFile(file) {
   const out = Object.create(null);
   for (let i = headerIdx + 1; i < rows.length; i++) {
     const row = rows[i];
-    if (colMap.refdes >= row.length) continue;
-    const refs = expandRefdesList(row[colMap.refdes]);
+    const refdesVal = row.get(colMap.refdes);
+    if (!refdesVal) continue;
+    const refs = expandRefdesList(refdesVal);
     if (!refs.length) continue;
-    const partNum = colMap.partNum !== undefined && colMap.partNum < row.length ? row[colMap.partNum] : '';
-    let mpn = colMap.mpn !== undefined && colMap.mpn < row.length ? row[colMap.mpn] : '';
+    const partNum = colMap.partNum !== undefined ? (row.get(colMap.partNum) || '') : '';
+    let mpn = colMap.mpn !== undefined ? (row.get(colMap.mpn) || '') : '';
     if (!mpn && partNum) mpn = partNum;
-    const val = colMap.value !== undefined && colMap.value < row.length ? row[colMap.value] : '';
-    const desc = colMap.desc !== undefined && colMap.desc < row.length ? row[colMap.desc] : '';
-    const mfg = colMap.mfg !== undefined && colMap.mfg < row.length ? row[colMap.mfg] : '';
+    const val = colMap.value !== undefined ? (row.get(colMap.value) || '') : '';
+    const desc = colMap.desc !== undefined ? (row.get(colMap.desc) || '') : '';
+    const mfg = colMap.mfg !== undefined ? (row.get(colMap.mfg) || '') : '';
     const tolM = desc.match(/\b(\d+(?:\.\d+)?%)\b/);
     const voltM = desc.match(/\b(\d+(?:\.\d+)?V)\b/i);
     const pkgM = desc.match(/\b(0201|0402|0603|0805|1206|SOT\d+|WSON-\d+|SC\d+)\b/i);
@@ -8451,6 +8598,15 @@ async function parsePcbCczFile(file, onProgress) {
   return { pcb, cczBom };
 }
 
+function normalizeRadAngle(raw) {
+  if (!Number.isFinite(raw)) return 0;
+  const twoPi = Math.PI * 2;
+  let angle = raw % twoPi;
+  if (angle > Math.PI) angle -= twoPi;
+  else if (angle < -Math.PI) angle += twoPi;
+  return angle === 0 ? 0 : angle;
+}
+
 async function processSchematicCcz(file, validComponents, validNets, compPinsMap, onProgress) {
   const report = (msg) => {
     if (typeof onProgress === 'function') onProgress(msg);
@@ -8623,7 +8779,7 @@ async function processSchematicCcz(file, validComponents, validNets, compPinsMap
         const ax = parseFloat(c.getAttribute('x') || '0') * tscale;
         const ay = parseFloat(c.getAttribute('y') || '0') * tscale;
         const ah = parseFloat(c.getAttribute('height') || '0.1') * tscale;
-        const arot = parseFloat(c.getAttribute('rotation') || '0');
+        const arot = normalizeRadAngle(parseFloat(c.getAttribute('rotation') || '0'));
         const lNum = c.getAttribute('layer') || '8';
         const [wx, wy] = cczTransformPt(ax, ay, tx, ty, tang, tmir);
         const kName = kwMap.get(c.getAttribute('key') || '') || '';
@@ -8636,7 +8792,7 @@ async function processSchematicCcz(file, validComponents, validNets, compPinsMap
           x: wx,
           y: wy,
           height: h,
-          angle: tang + arot,
+          angle: normalizeRadAngle(tang + arot),
           color,
           align: parseInt(c.getAttribute('textAlignment') || '0', 10),
           valign: parseInt(c.getAttribute('lineAlignment') || '3', 10),
@@ -8720,7 +8876,7 @@ async function processSchematicCcz(file, validComponents, validNets, compPinsMap
             const lx = parseFloat(el.getAttribute('x') || '0') * tscale;
             const ly = parseFloat(el.getAttribute('y') || '0') * tscale;
             const th = parseFloat(el.getAttribute('height') || '0.12') * tscale;
-            const tangL = parseFloat(el.getAttribute('angle') || '0');
+            const tangL = normalizeRadAngle(parseFloat(el.getAttribute('angle') || '0'));
             const lNum = el.getAttribute('layer') || '1';
             const [wx, wy] = cczTransformPt(lx, ly, tx, ty, tang, tmir);
             trackPt(wx, wy);
@@ -8729,7 +8885,7 @@ async function processSchematicCcz(file, validComponents, validNets, compPinsMap
               x: wx,
               y: wy,
               height: th > 0.01 ? th : 0.12,
-              angle: tang + tangL,
+              angle: normalizeRadAngle(tang + tangL),
               color: schLayerColor(lNum),
               align: parseInt(el.getAttribute('textAlignment') || '0', 10),
               valign: parseInt(el.getAttribute('lineAlignment') || '3', 10),
@@ -8744,11 +8900,11 @@ async function processSchematicCcz(file, validComponents, validNets, compPinsMap
             const itype = el.getAttribute('insertType') || '';
             const lx = parseFloat(el.getAttribute('x') || '0') * tscale;
             const ly = parseFloat(el.getAttribute('y') || '0') * tscale;
-            const iAng = parseFloat(el.getAttribute('angle') || '0');
+            const iAng = normalizeRadAngle(parseFloat(el.getAttribute('angle') || '0'));
             const iMir = parseInt(el.getAttribute('mirror') || '0', 10);
             const iScale = parseFloat(el.getAttribute('scale') || '1') * tscale;
             const [wx, wy] = cczTransformPt(lx, ly, tx, ty, tang, tmir);
-            const nextAng = tang + (tmir === 1 || tmir === 3 ? -iAng : iAng);
+            const nextAng = normalizeRadAngle(tang + (tmir === 1 || tmir === 3 ? -iAng : iAng));
             const nextMir = (tmir ^ iMir) & 3;
             const childG = geoms.get(childGeomNum);
             const attrs = readCczAttribs(el, kwMap);
@@ -9049,9 +9205,7 @@ async function processSchematicCcz(file, validComponents, validNets, compPinsMap
         const lineStep = fontPx * 1.24;
         ctx.save();
         ctx.translate(px, py);
-        let rot = -(t.angle || 0);
-        while (rot > Math.PI) rot -= Math.PI * 2;
-        while (rot < -Math.PI) rot += Math.PI * 2;
+        let rot = normalizeRadAngle(-(t.angle || 0));
         if (rot > Math.PI * 0.55 || rot < -Math.PI * 0.55) rot += Math.PI;
         if (Math.abs(rot) > 1e-3) ctx.rotate(rot);
         ctx.font = `${t.bold ? '600 ' : ''}${fontPx.toFixed(1)}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
@@ -9202,9 +9356,7 @@ async function processSchematicCcz(file, validComponents, validNets, compPinsMap
       const lineStep = fontPx * 1.24;
       ctx.save();
       ctx.translate(px, py);
-      let rot = -(t.angle || 0);
-      while (rot > Math.PI) rot -= Math.PI * 2;
-      while (rot < -Math.PI) rot += Math.PI * 2;
+      let rot = normalizeRadAngle(-(t.angle || 0));
       if (rot > Math.PI * 0.55 || rot < -Math.PI * 0.55) rot += Math.PI;
       if (Math.abs(rot) > 1e-3) ctx.rotate(rot);
       ctx.font = `${t.bold ? '600 ' : ''}${fontPx.toFixed(1)}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
@@ -10119,6 +10271,9 @@ function parseGlbFile(buffer, fileName) {
       const chunkLen = dv.getUint32(off, true);
       const chunkType = dv.getUint32(off + 4, true);
       off += 8;
+      if (off + chunkLen > bytes.length) {
+        throw new Error(`glTF/GLB chunk exceeds file length: ${fileName}`);
+      }
       if (chunkType === 0x4e4f534a) { // JSON
         json = JSON.parse(new TextDecoder('utf-8').decode(bytes.subarray(off, off + chunkLen)));
       } else if (chunkType === 0x004e4942) { // BIN
@@ -10157,13 +10312,41 @@ function parseGlbFile(buffer, fileName) {
     const buf = buffers[bv.buffer || 0];
     if (!buf) return null;
     const compCnt = typeCounts[acc.type] || 1;
-    const baseOff = (bv.byteOffset || 0) + (acc.byteOffset || 0);
+    const count = acc.count;
+    if (!Number.isInteger(count) || count < 0) {
+      throw new Error(`Invalid glTF accessor count: ${count}`);
+    }
+    if (count > MAX_3D_ACCESSOR_ELEMENTS || count * compCnt > MAX_3D_ACCESSOR_ELEMENTS) {
+      throw new Error(`glTF accessor exceeds maximum element limit (${MAX_3D_ACCESSOR_ELEMENTS})`);
+    }
+    const bvOff = bv.byteOffset || 0;
+    const accOff = acc.byteOffset || 0;
+    const baseOff = bvOff + accOff;
+    if (!Number.isInteger(bvOff) || bvOff < 0 || !Number.isInteger(accOff) || accOff < 0) {
+      throw new Error(`Invalid glTF accessor byte offset: ${baseOff}`);
+    }
     const ct = acc.componentType;
     const elemSize = ct === 5126 || ct === 5125 ? 4 : ct === 5123 || ct === 5122 ? 2 : 1;
-    const stride = bv.byteStride || compCnt * elemSize;
+    const minStride = compCnt * elemSize;
+    const stride = bv.byteStride || minStride;
+    if (!Number.isInteger(stride) || stride < minStride) {
+      throw new Error(`Invalid glTF bufferView byteStride: ${stride}`);
+    }
+    if (count > 0) {
+      const lastEnd = baseOff + (count - 1) * stride + minStride;
+      if (lastEnd > buf.byteLength) {
+        throw new Error(`glTF accessor exceeds buffer length (${lastEnd} > ${buf.byteLength})`);
+      }
+      if (typeof bv.byteLength === 'number') {
+        const bvEnd = bvOff + bv.byteLength;
+        if (lastEnd > bvEnd) {
+          throw new Error(`glTF accessor exceeds bufferView length (${lastEnd} > ${bvEnd})`);
+        }
+      }
+    }
     const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
-    const out = ct === 5126 ? new Float32Array(acc.count * compCnt) : new Uint32Array(acc.count * compCnt);
-    for (let i = 0; i < acc.count; i++) {
+    const out = ct === 5126 ? new Float32Array(count * compCnt) : new Uint32Array(count * compCnt);
+    for (let i = 0; i < count; i++) {
       const row = baseOff + i * stride;
       for (let k = 0; k < compCnt; k++) {
         const p = row + k * elemSize;
@@ -10194,53 +10377,75 @@ function parseGlbFile(buffer, fileName) {
   }
   const unitScale = maxSpan > 0 && maxSpan < 2.5 ? 1000.0 : 1.0;
 
-  const visitNode = (nodeIdx, parentMat, inheritedRefdes) => {
+  const activeNodes = new Set();
+  let visitedNodes = 0;
+  let totalVertices = 0;
+
+  const visitNode = (nodeIdx, parentMat, inheritedRefdes, depth = 0) => {
+    if (depth > MAX_3D_RECURSION_DEPTH) {
+      throw new Error(`glTF node hierarchy exceeds maximum recursion depth (${MAX_3D_RECURSION_DEPTH})`);
+    }
+    if (activeNodes.has(nodeIdx)) {
+      throw new Error(`glTF node hierarchy contains a cycle at node ${nodeIdx}`);
+    }
+    if (++visitedNodes > MAX_3D_NODE_VISITS) {
+      throw new Error(`glTF node hierarchy exceeds maximum node visits (${MAX_3D_NODE_VISITS})`);
+    }
     const node = nodes[nodeIdx];
     if (!node) return;
-    let localMat = m4Identity();
-    if (Array.isArray(node.matrix) && node.matrix.length === 16) {
-      localMat = new Float64Array(node.matrix);
-    } else if (node.translation || node.rotation || node.scale) {
-      localMat = m4FromTRS(node.translation, node.rotation, node.scale);
-    }
-    const worldMat = m4Multiply(parentMat, localMat);
-    const refCandidate = cleanRefdesCandidate(node.name) || inheritedRefdes;
-
-    if (typeof node.mesh === 'number' && json.meshes[node.mesh]) {
-      const meshObj = json.meshes[node.mesh];
-      const pkgName = meshObj.name || '';
-      for (const prim of meshObj.primitives || []) {
-        if (prim.mode !== undefined && prim.mode !== 4) continue; // TRIANGLES only
-        const posArr = readAccessor(prim.attributes?.POSITION);
-        if (!posArr || posArr.length < 9) continue;
-        const idxArr = prim.indices !== undefined ? readAccessor(prim.indices) : null;
-        const nVerts = posArr.length / 3;
-        const xPos = new Float32Array(posArr.length);
-        for (let i = 0; i < nVerts; i++) {
-          const [wx, wy, wz] = m4TransformPoint(worldMat, posArr[i * 3], posArr[i * 3 + 1], posArr[i * 3 + 2]);
-          // Convert Y-up (glTF) -> Z-up (PCB/CAD): X = wx, Y = -wz, Z = wy
-          xPos[i * 3]     = wx * unitScale;
-          xPos[i * 3 + 1] = -wz * unitScale;
-          xPos[i * 3 + 2] = wy * unitScale;
-        }
-        const mat = typeof prim.material === 'number' ? materials[prim.material] : null;
-        const bcf = mat?.pbrMetallicRoughness?.baseColorFactor;
-        const color = Array.isArray(bcf) && bcf.length >= 3
-          ? [Math.pow(Math.max(0, bcf[0]), 1 / 2.2), Math.pow(Math.max(0, bcf[1]), 1 / 2.2), Math.pow(Math.max(0, bcf[2]), 1 / 2.2), bcf[3] ?? 1]
-          : [0.68, 0.72, 0.76, 1.0];
-        rawMeshes.push({
-          name: refCandidate || pkgName || node.name || `Mesh_${node.mesh}`,
-          refdes: refCandidate || '',
-          packageName: pkgName,
-          color,
-          positions: xPos,
-          indices: idxArr ? new Uint32Array(idxArr) : null,
-        });
+    activeNodes.add(nodeIdx);
+    try {
+      let localMat = m4Identity();
+      if (Array.isArray(node.matrix) && node.matrix.length === 16) {
+        localMat = new Float64Array(node.matrix);
+      } else if (node.translation || node.rotation || node.scale) {
+        localMat = m4FromTRS(node.translation, node.rotation, node.scale);
       }
-    }
+      const worldMat = m4Multiply(parentMat, localMat);
+      const refCandidate = cleanRefdesCandidate(node.name) || inheritedRefdes;
 
-    for (const childIdx of node.children || []) {
-      visitNode(childIdx, worldMat, refCandidate);
+      if (typeof node.mesh === 'number' && json.meshes[node.mesh]) {
+        const meshObj = json.meshes[node.mesh];
+        const pkgName = meshObj.name || '';
+        for (const prim of meshObj.primitives || []) {
+          if (prim.mode !== undefined && prim.mode !== 4) continue; // TRIANGLES only
+          const posArr = readAccessor(prim.attributes?.POSITION);
+          if (!posArr || posArr.length < 9) continue;
+          const idxArr = prim.indices !== undefined ? readAccessor(prim.indices) : null;
+          const nVerts = posArr.length / 3;
+          totalVertices += nVerts;
+          if (totalVertices > MAX_3D_VERTICES) {
+            throw new Error(`glTF model exceeds maximum vertex count (${MAX_3D_VERTICES})`);
+          }
+          const xPos = new Float32Array(posArr.length);
+          for (let i = 0; i < nVerts; i++) {
+            const [wx, wy, wz] = m4TransformPoint(worldMat, posArr[i * 3], posArr[i * 3 + 1], posArr[i * 3 + 2]);
+            // Convert Y-up (glTF) -> Z-up (PCB/CAD): X = wx, Y = -wz, Z = wy
+            xPos[i * 3]     = wx * unitScale;
+            xPos[i * 3 + 1] = -wz * unitScale;
+            xPos[i * 3 + 2] = wy * unitScale;
+          }
+          const mat = typeof prim.material === 'number' ? materials[prim.material] : null;
+          const bcf = mat?.pbrMetallicRoughness?.baseColorFactor;
+          const color = Array.isArray(bcf) && bcf.length >= 3
+            ? [Math.pow(Math.max(0, bcf[0]), 1 / 2.2), Math.pow(Math.max(0, bcf[1]), 1 / 2.2), Math.pow(Math.max(0, bcf[2]), 1 / 2.2), bcf[3] ?? 1]
+            : [0.68, 0.72, 0.76, 1.0];
+          rawMeshes.push({
+            name: refCandidate || pkgName || node.name || `Mesh_${node.mesh}`,
+            refdes: refCandidate || '',
+            packageName: pkgName,
+            color,
+            positions: xPos,
+            indices: idxArr ? new Uint32Array(idxArr) : null,
+          });
+        }
+      }
+
+      for (const childIdx of node.children || []) {
+        visitNode(childIdx, worldMat, refCandidate, depth + 1);
+      }
+    } finally {
+      activeNodes.delete(nodeIdx);
     }
   };
 
@@ -10405,7 +10610,11 @@ function parsePlyFile(buffer, fileName) {
       if (m) meta[m[1].trim()] = m[2].trim();
       else if (!meta.comment) meta.comment = line.slice(8).trim();
     } else if (parts[0] === 'element') {
-      curEl = { name: parts[1], count: parseInt(parts[2], 10) || 0, props: [] };
+      const rawCount = Number(parts[2]);
+      if (!Number.isInteger(rawCount) || rawCount < 0) {
+        throw new Error(`Invalid PLY element count for "${parts[1]}": ${parts[2]}`);
+      }
+      curEl = { name: parts[1], count: rawCount, props: [] };
       elements.push(curEl);
     } else if (parts[0] === 'property' && curEl) {
       if (parts[1] === 'list') {
@@ -10419,6 +10628,38 @@ function parsePlyFile(buffer, fileName) {
   const vEl = elements.find((e) => e.name === 'vertex');
   const fEl = elements.find((e) => e.name === 'face');
   if (!vEl) throw new Error(`PLY file has no vertex element: ${fileName}`);
+
+  const plyTypeSize = (t) => {
+    switch (t) {
+      case 'char': case 'int8': case 'uchar': case 'uint8': return 1;
+      case 'short': case 'int16': case 'ushort': case 'uint16': return 2;
+      case 'int': case 'int32': case 'uint': case 'uint32': case 'float': case 'float32': return 4;
+      case 'double': case 'float64': return 8;
+      default: return 1;
+    }
+  };
+
+  if (vEl.count > MAX_3D_VERTICES) {
+    throw new Error(`PLY vertex count (${vEl.count}) exceeds maximum allowed (${MAX_3D_VERTICES}): ${fileName}`);
+  }
+  const remainingBytes = Math.max(0, bytes.length - dataOffset);
+  let minTotalBytes = 0;
+  for (const el of elements) {
+    if (el.count > MAX_3D_ACCESSOR_ELEMENTS) {
+      throw new Error(`PLY element "${el.name}" count (${el.count}) exceeds maximum allowed (${MAX_3D_ACCESSOR_ELEMENTS}): ${fileName}`);
+    }
+    const minRowBytes = format === 'ascii'
+      ? (el.count > 0 ? 1 : 0)
+      : el.props.reduce((sum, pr) => sum + (pr.isList ? plyTypeSize(pr.countType) : plyTypeSize(pr.type)), 0);
+    const needed = el.count * minRowBytes;
+    if (needed > remainingBytes) {
+      throw new Error(`PLY element "${el.name}" count (${el.count}) exceeds remaining input bytes (${remainingBytes}): ${fileName}`);
+    }
+    minTotalBytes += needed;
+    if (minTotalBytes > remainingBytes) {
+      throw new Error(`PLY elements exceed remaining input bytes (${minTotalBytes} > ${remainingBytes}): ${fileName}`);
+    }
+  }
 
   const positions = new Float32Array(vEl.count * 3);
   const normals = new Float32Array(vEl.count * 3);
@@ -10454,7 +10695,9 @@ function parsePlyFile(buffer, fileName) {
     for (const el of elements) {
       if (el === vEl) {
         for (let i = 0; i < el.count; i++) {
-          const p = nextLine().split(/\s+/);
+          const line = nextLine();
+          if (!line) break;
+          const p = line.split(/\s+/);
           positions[i * 3] = parseFloat(p[px]) || 0;
           positions[i * 3 + 1] = parseFloat(p[py]) || 0;
           positions[i * 3 + 2] = parseFloat(p[pz]) || 0;
@@ -10471,17 +10714,25 @@ function parsePlyFile(buffer, fileName) {
         }
       } else if (el === fEl) {
         for (let i = 0; i < el.count; i++) {
-          const p = nextLine().split(/\s+/);
+          const line = nextLine();
+          if (!line) break;
+          const p = line.split(/\s+/);
           const n = parseInt(p[0], 10) || 0;
           if (n >= 3) {
+            const maxN = Math.min(n, p.length - 1);
             const v0 = parseInt(p[1], 10);
-            for (let k = 1; k < n - 1; k++) {
+            for (let k = 1; k < maxN - 1; k++) {
+              if (indicesArr.length + 3 > MAX_3D_ACCESSOR_ELEMENTS) {
+                throw new Error(`PLY face index count exceeds maximum allowed (${MAX_3D_ACCESSOR_ELEMENTS}): ${fileName}`);
+              }
               indicesArr.push(v0, parseInt(p[1 + k], 10), parseInt(p[2 + k], 10));
             }
           }
         }
       } else {
-        for (let i = 0; i < el.count; i++) nextLine();
+        for (let i = 0; i < el.count; i++) {
+          if (!nextLine()) break;
+        }
       }
     }
   } else {
@@ -10490,6 +10741,10 @@ function parsePlyFile(buffer, fileName) {
     const dv = new DataView(buffer, dataOffset);
     let off = 0;
     const readType = (t) => {
+      const sz = plyTypeSize(t);
+      if (off + sz > dv.byteLength) {
+        throw new Error(`Unexpected EOF while reading binary PLY data: ${fileName}`);
+      }
       switch (t) {
         case 'char': case 'int8': return dv.getInt8(off++);
         case 'uchar': case 'uint8': return dv.getUint8(off++);
@@ -10523,10 +10778,18 @@ function parsePlyFile(buffer, fileName) {
           for (const pr of el.props) {
             if (pr.isList) {
               const cnt = readType(pr.countType);
+              if (cnt < 0 || cnt > MAX_3D_ACCESSOR_ELEMENTS || off + cnt * plyTypeSize(pr.itemType) > dv.byteLength) {
+                throw new Error(`Invalid binary PLY list count (${cnt}): ${fileName}`);
+              }
               const vIdx = [];
               for (let k = 0; k < cnt; k++) vIdx.push(readType(pr.itemType));
               if (pr.name.includes('vertex') && vIdx.length >= 3) {
-                for (let k = 1; k < vIdx.length - 1; k++) indicesArr.push(vIdx[0], vIdx[k], vIdx[k + 1]);
+                for (let k = 1; k < vIdx.length - 1; k++) {
+                  if (indicesArr.length + 3 > MAX_3D_ACCESSOR_ELEMENTS) {
+                    throw new Error(`PLY face index count exceeds maximum allowed (${MAX_3D_ACCESSOR_ELEMENTS}): ${fileName}`);
+                  }
+                  indicesArr.push(vIdx[0], vIdx[k], vIdx[k + 1]);
+                }
               }
             } else {
               readType(pr.type);
@@ -10536,8 +10799,15 @@ function parsePlyFile(buffer, fileName) {
       } else {
         for (let i = 0; i < el.count; i++) {
           for (const pr of el.props) {
-            if (pr.isList) { const cnt = readType(pr.countType); for (let k = 0; k < cnt; k++) readType(pr.itemType); }
-            else readType(pr.type);
+            if (pr.isList) {
+              const cnt = readType(pr.countType);
+              if (cnt < 0 || cnt > MAX_3D_ACCESSOR_ELEMENTS || off + cnt * plyTypeSize(pr.itemType) > dv.byteLength) {
+                throw new Error(`Invalid binary PLY list count (${cnt}): ${fileName}`);
+              }
+              for (let k = 0; k < cnt; k++) readType(pr.itemType);
+            } else {
+              readType(pr.type);
+            }
           }
         }
       }
@@ -10602,7 +10872,10 @@ function parseWrlFile(text, fileName) {
   const peek = () => tokens[pos];
   const next = () => tokens[pos++];
 
-  const skipValue = () => {
+  const skipValue = (depth = 0) => {
+    if (depth > MAX_3D_RECURSION_DEPTH) {
+      throw new Error(`VRML scene graph exceeds maximum nesting depth (${MAX_3D_RECURSION_DEPTH})`);
+    }
     const t = peek();
     if (t === '{') {
       next();
@@ -10621,12 +10894,12 @@ function parseWrlFile(text, fileName) {
         else if (x === ']') d--;
       }
     } else if (t === 'DEF') {
-      next(); next(); skipValue();
+      next(); next(); skipValue(depth + 1);
     } else if (t === 'USE') {
       next(); next();
     } else {
       next();
-      if (peek() === '{') skipValue();
+      if (peek() === '{') skipValue(depth + 1);
     }
   };
 
@@ -10646,7 +10919,10 @@ function parseWrlFile(text, fileName) {
     return arr;
   };
 
-  const parseNode = () => {
+  const parseNode = (depth = 0) => {
+    if (depth > MAX_3D_RECURSION_DEPTH) {
+      throw new Error(`VRML scene graph exceeds maximum nesting depth (${MAX_3D_RECURSION_DEPTH})`);
+    }
     let defName = null;
     if (peek() === 'DEF') {
       next();
@@ -10667,17 +10943,19 @@ function parseWrlFile(text, fileName) {
         if (peek() === '[') {
           next();
           while (pos < tokens.length && peek() !== ']') {
-            const child = parseNode();
+            const beforePos = pos;
+            const child = parseNode(depth + 1);
             if (child) kids.push(child);
+            else if (pos === beforePos) pos++;
           }
           if (peek() === ']') next();
         } else {
-          const child = parseNode();
+          const child = parseNode(depth + 1);
           if (child) kids.push(child);
         }
         node.fields.children = kids;
       } else if (field === 'appearance' || field === 'geometry' || field === 'material' || field === 'coord') {
-        node.fields[field] = parseNode();
+        node.fields[field] = parseNode(depth + 1);
       } else if (field === 'point' || field === 'coordIndex') {
         node.fields[field] = readNumberArray();
       } else if (field === 'translation' || field === 'scale' || field === 'center' || field === 'diffuseColor') {
@@ -10687,7 +10965,7 @@ function parseWrlFile(text, fileName) {
       } else if (field === 'transparency') {
         node.fields[field] = parseFloat(next()) || 0;
       } else {
-        skipValue();
+        skipValue(depth + 1);
       }
     }
     if (peek() === '}') next();
@@ -10697,78 +10975,99 @@ function parseWrlFile(text, fileName) {
 
   const roots = [];
   while (pos < tokens.length) {
-    const n = parseNode();
+    const n = parseNode(0);
     if (n) roots.push(n);
     else pos++;
   }
 
   // Group shapes by color so VRML with thousands of FACE_N shapes renders in a handful of draw calls
   const buckets = new Map();
-  const walk = (node, mat) => {
+  const activeWalkNodes = new Set();
+  let visitedNodes = 0;
+  let totalVerts = 0;
+  const walk = (node, mat, depth = 0) => {
     if (!node) return;
-    let curMat = mat;
-    if (node.type === 'Transform') {
-      const t = node.fields.translation;
-      const c = node.fields.center;
-      const r = node.fields.rotation;
-      const s = node.fields.scale;
-      let m = m4Identity();
-      if (t) m = m4Multiply(m, m4FromTranslation(t[0], t[1], t[2]));
-      if (c) m = m4Multiply(m, m4FromTranslation(c[0], c[1], c[2]));
-      if (r && Math.abs(r[3]) > 1e-12) m = m4Multiply(m, m4FromAxisAngle(r[0], r[1], r[2], r[3]));
-      if (s) m = m4Multiply(m, m4FromScale(s[0], s[1], s[2]));
-      if (c) m = m4Multiply(m, m4FromTranslation(-c[0], -c[1], -c[2]));
-      curMat = m4Multiply(mat, m);
-    } else if (node.type === 'Shape') {
-      const geom = node.fields.geometry;
-      if (geom && geom.type === 'IndexedFaceSet') {
-        const pts = geom.fields.coord?.fields?.point;
-        const cidx = geom.fields.coordIndex;
-        if (pts && pts.length >= 9 && cidx && cidx.length >= 3) {
-          const matNode = node.fields.appearance?.fields?.material;
-          const dc = matNode?.fields?.diffuseColor || [0.66, 0.70, 0.75];
-          const alpha = 1 - Math.max(0, Math.min(0.95, matNode?.fields?.transparency || 0));
-          const key = `${Math.round(dc[0] * 255)},${Math.round(dc[1] * 255)},${Math.round(dc[2] * 255)},${Math.round(alpha * 100)}`;
-          let b = buckets.get(key);
-          if (!b) {
-            b = { color: [dc[0], dc[1], dc[2], alpha], coords: [] };
-            buckets.set(key, b);
-          }
-          const xformed = new Float64Array(pts.length);
-          for (let k = 0; k < pts.length; k += 3) {
-            const p = m4TransformPoint(curMat, pts[k], pts[k + 1], pts[k + 2]);
-            xformed[k] = p[0]; xformed[k + 1] = p[1]; xformed[k + 2] = p[2];
-          }
-          let face = [];
-          const flushFace = () => {
-            if (face.length >= 3) {
-              const v0 = face[0] * 3;
-              for (let k = 1; k < face.length - 1; k++) {
-                const v1 = face[k] * 3, v2 = face[k + 1] * 3;
-                if (v0 + 2 < xformed.length && v1 + 2 < xformed.length && v2 + 2 < xformed.length) {
-                  b.coords.push(
-                    xformed[v0], xformed[v0 + 1], xformed[v0 + 2],
-                    xformed[v1], xformed[v1 + 1], xformed[v1 + 2],
-                    xformed[v2], xformed[v2 + 1], xformed[v2 + 2]
-                  );
+    if (depth > MAX_3D_RECURSION_DEPTH) {
+      throw new Error(`VRML scene graph exceeds maximum traversal depth (${MAX_3D_RECURSION_DEPTH})`);
+    }
+    if (activeWalkNodes.has(node)) {
+      throw new Error(`VRML scene graph contains a cyclic node reference`);
+    }
+    if (++visitedNodes > MAX_3D_NODE_VISITS) {
+      throw new Error(`VRML scene graph exceeds maximum node visits (${MAX_3D_NODE_VISITS})`);
+    }
+    activeWalkNodes.add(node);
+    try {
+      let curMat = mat;
+      if (node.type === 'Transform') {
+        const t = node.fields.translation;
+        const c = node.fields.center;
+        const r = node.fields.rotation;
+        const s = node.fields.scale;
+        let m = m4Identity();
+        if (t) m = m4Multiply(m, m4FromTranslation(t[0], t[1], t[2]));
+        if (c) m = m4Multiply(m, m4FromTranslation(c[0], c[1], c[2]));
+        if (r && Math.abs(r[3]) > 1e-12) m = m4Multiply(m, m4FromAxisAngle(r[0], r[1], r[2], r[3]));
+        if (s) m = m4Multiply(m, m4FromScale(s[0], s[1], s[2]));
+        if (c) m = m4Multiply(m, m4FromTranslation(-c[0], -c[1], -c[2]));
+        curMat = m4Multiply(mat, m);
+      } else if (node.type === 'Shape') {
+        const geom = node.fields.geometry;
+        if (geom && geom.type === 'IndexedFaceSet') {
+          const pts = geom.fields.coord?.fields?.point;
+          const cidx = geom.fields.coordIndex;
+          if (pts && pts.length >= 9 && cidx && cidx.length >= 3) {
+            const matNode = node.fields.appearance?.fields?.material;
+            const dc = matNode?.fields?.diffuseColor || [0.66, 0.70, 0.75];
+            const alpha = 1 - Math.max(0, Math.min(0.95, matNode?.fields?.transparency || 0));
+            const key = `${Math.round(dc[0] * 255)},${Math.round(dc[1] * 255)},${Math.round(dc[2] * 255)},${Math.round(alpha * 100)}`;
+            let b = buckets.get(key);
+            if (!b) {
+              b = { color: [dc[0], dc[1], dc[2], alpha], coords: [] };
+              buckets.set(key, b);
+            }
+            const xformed = new Float64Array(pts.length);
+            for (let k = 0; k < pts.length; k += 3) {
+              const p = m4TransformPoint(curMat, pts[k], pts[k + 1], pts[k + 2]);
+              xformed[k] = p[0]; xformed[k + 1] = p[1]; xformed[k + 2] = p[2];
+            }
+            let face = [];
+            const flushFace = () => {
+              if (face.length >= 3) {
+                const v0 = face[0] * 3;
+                for (let k = 1; k < face.length - 1; k++) {
+                  const v1 = face[k] * 3, v2 = face[k + 1] * 3;
+                  if (v0 + 2 < xformed.length && v1 + 2 < xformed.length && v2 + 2 < xformed.length) {
+                    totalVerts += 3;
+                    if (totalVerts > MAX_3D_VERTICES) {
+                      throw new Error(`VRML model exceeds maximum vertex count (${MAX_3D_VERTICES})`);
+                    }
+                    b.coords.push(
+                      xformed[v0], xformed[v0 + 1], xformed[v0 + 2],
+                      xformed[v1], xformed[v1 + 1], xformed[v1 + 2],
+                      xformed[v2], xformed[v2 + 1], xformed[v2 + 2]
+                    );
+                  }
                 }
               }
+              face = [];
+            };
+            for (let k = 0; k < cidx.length; k++) {
+              const iv = cidx[k];
+              if (iv < 0) flushFace();
+              else face.push(iv);
             }
-            face = [];
-          };
-          for (let k = 0; k < cidx.length; k++) {
-            const iv = cidx[k];
-            if (iv < 0) flushFace();
-            else face.push(iv);
+            flushFace();
           }
-          flushFace();
         }
       }
+      for (const child of node.fields.children || []) walk(child, curMat, depth + 1);
+    } finally {
+      activeWalkNodes.delete(node);
     }
-    for (const child of node.fields.children || []) walk(child, curMat);
   };
 
-  for (const r of roots) walk(r, m4Identity());
+  for (const r of roots) walk(r, m4Identity(), 0);
 
   // KiCad VRML scales to meters (0.00254 * 0.1in). If total span < 2.0, convert meters -> mm (*1000).
   let minx = Infinity, maxx = -Infinity, miny = Infinity, maxy = -Infinity;
@@ -10807,14 +11106,31 @@ function parseU3dBuffer(uint8, fileName, formatLabel = 'U3D') {
     throw new Error(`Invalid U3D header in ${fileName}`);
   }
 
+  const MAX_U3D_FACES = 5_000_000;
+  const pad4 = (n) => Math.ceil(n / 4) * 4;
+  const getMaxPlausibleU3dFaces = (tailLength, posCount) => {
+    const safeTail = Math.max(0, tailLength);
+    if (posCount >= 2) {
+      const minBitsPerFace = 3 * Math.min(Math.log2(posCount), 14);
+      return Math.min(MAX_U3D_FACES, Math.floor((safeTail * 8 + 64) / minBitsPerFace) + 1);
+    }
+    return Math.min(MAX_U3D_FACES, safeTail * 8 + 64);
+  };
+
   const readStr = (buf, off) => {
+    if (off + 2 > buf.length) return { s: '', next: buf.length };
     const slen = new DataView(buf.buffer, buf.byteOffset + off, 2).getUint16(0, true);
-    const s = new TextDecoder('utf-8').decode(buf.subarray(off + 2, off + 2 + slen));
-    return { s, next: off + 2 + slen };
+    const end = Math.min(buf.length, off + 2 + slen);
+    const s = new TextDecoder('utf-8').decode(buf.subarray(off + 2, end));
+    return { s, next: end };
   };
 
   // ECMA-363 Section 9.10.2 BitStreamCompressedX arithmetic decoder
   const decodeU3dFaces = (tail, faceCount, posCount) => {
+    const maxAllowedFaces = getMaxPlausibleU3dFaces(tail.length, posCount);
+    if (!Number.isSafeInteger(faceCount) || faceCount < 0 || faceCount > maxAllowedFaces) {
+      throw new Error(`Invalid U3D face count (${faceCount}) in ${fileName}; exceeds limit (${maxAllowedFaces})`);
+    }
     const wordCount = Math.ceil(tail.length / 4) + 2;
     const words = new Uint32Array(wordCount);
     for (let i = 0; i < tail.length; i += 4) {
@@ -10932,65 +11248,74 @@ function parseU3dBuffer(uint8, fileName, formatLabel = 'U3D') {
     const dStart = pos + 12;
     const dEnd = dStart + dsize;
     if (dEnd > uint8.length) break;
+    const nextPos = dStart + pad4(dsize) + pad4(msize);
+    if (nextPos <= pos) break;
     const block = uint8.subarray(dStart, dEnd);
     const bdv = new DataView(block.buffer, block.byteOffset, block.byteLength);
 
     if (btype === 0xffffff14 && dsize >= 16) {
       // Modifier Chain: parse sub-blocks inside chain
       const { s: chainName, next: n1 } = readStr(block, 0);
-      const chainType = bdv.getUint32(n1, true); // 0=Node, 1=ModelResource, 2=Texture
-      // Pad to 4-byte boundary after chainAttributes + padding
-      let off = n1 + 8;
-      off = (off + 3) & ~3;
-      const modCount = off + 4 <= block.length ? bdv.getUint32(off, true) : 0;
-      off += 4;
-      for (let m = 0; m < modCount && off + 12 <= block.length; m++) {
-        const subType = bdv.getUint32(off, true);
-        const subDsize = bdv.getUint32(off + 4, true);
-        const subMsize = bdv.getUint32(off + 8, true);
-        const subStart = off + 12;
-        const subBuf = block.subarray(subStart, Math.min(block.length, subStart + subDsize));
-        const sdv = new DataView(subBuf.buffer, subBuf.byteOffset, subBuf.byteLength);
-        if ((subType === 0xffffff21 || subType === 0xffffff22) && subBuf.length >= 6) {
-          // Group Node (0xFFFFFF21) or Model Node (0xFFFFFF22)
-          const r1 = readStr(subBuf, 0);
-          let so = r1.next;
-          const parentCnt = so + 4 <= subBuf.length ? sdv.getUint32(so, true) : 0;
-          so += 4;
-          let parentName = '';
-          let mat = m4Identity();
-          if (parentCnt > 0 && so + 2 <= subBuf.length) {
-            const rp = readStr(subBuf, so);
-            parentName = rp.s;
-            so = rp.next;
-            if (so + 64 <= subBuf.length) {
-              mat = new Float64Array(16);
-              for (let k = 0; k < 16; k++) mat[k] = sdv.getFloat32(so + k * 4, true);
-              so += 64;
-            }
-          }
-          let resName = '';
-          if (subType === 0xffffff22 && so + 2 <= subBuf.length) {
-            resName = readStr(subBuf, so).s;
-          }
-          nodes[r1.s] = { name: r1.s, parent: parentName, matrix: mat, resourceName: resName, isModel: subType === 0xffffff22 };
-        } else if (subType === 0xffffff45 && subBuf.length >= 12) {
-          // Shading Modifier: maps node -> shader name
-          const r1 = readStr(subBuf, 0);
-          let so = r1.next + 8; // chainIndex + shadingAttributes
-          const listCnt = so + 4 <= subBuf.length ? sdv.getUint32(so, true) : 0;
-          so += 4;
-          if (listCnt > 0 && so + 4 <= subBuf.length) {
-            const shCnt = sdv.getUint32(so, true);
+      if (n1 + 8 <= block.length) {
+        const chainType = bdv.getUint32(n1, true); // 0=Node, 1=ModelResource, 2=Texture
+        // Pad to 4-byte boundary after chainAttributes + padding
+        let off = pad4(n1 + 8);
+        const rawModCount = off + 4 <= block.length ? bdv.getUint32(off, true) : 0;
+        off += 4;
+        const maxMods = off < block.length ? Math.floor((block.length - off) / 12) : 0;
+        const modCount = Math.min(rawModCount, maxMods);
+        for (let m = 0; m < modCount && off + 12 <= block.length; m++) {
+          const subType = bdv.getUint32(off, true);
+          const subDsize = bdv.getUint32(off + 4, true);
+          const subMsize = bdv.getUint32(off + 8, true);
+          const subStart = off + 12;
+          if (subStart + subDsize > block.length) break;
+          const nextOff = subStart + pad4(subDsize) + pad4(subMsize);
+          if (nextOff <= off) break;
+          const subBuf = block.subarray(subStart, subStart + subDsize);
+          const sdv = new DataView(subBuf.buffer, subBuf.byteOffset, subBuf.byteLength);
+          if ((subType === 0xffffff21 || subType === 0xffffff22) && subBuf.length >= 6) {
+            // Group Node (0xFFFFFF21) or Model Node (0xFFFFFF22)
+            const r1 = readStr(subBuf, 0);
+            let so = r1.next;
+            const parentCnt = so + 4 <= subBuf.length ? sdv.getUint32(so, true) : 0;
             so += 4;
-            if (shCnt > 0 && so + 2 <= subBuf.length) {
-              modelShaders[r1.s] = readStr(subBuf, so).s;
+            let parentName = '';
+            let mat = m4Identity();
+            if (parentCnt > 0 && so + 2 <= subBuf.length) {
+              const rp = readStr(subBuf, so);
+              parentName = rp.s;
+              so = rp.next;
+              if (so + 64 <= subBuf.length) {
+                mat = new Float64Array(16);
+                for (let k = 0; k < 16; k++) mat[k] = sdv.getFloat32(so + k * 4, true);
+                so += 64;
+              }
+            }
+            let resName = '';
+            if (subType === 0xffffff22 && so + 2 <= subBuf.length) {
+              resName = readStr(subBuf, so).s;
+            }
+            nodes[r1.s] = { name: r1.s, parent: parentName, matrix: mat, resourceName: resName, isModel: subType === 0xffffff22 };
+          } else if (subType === 0xffffff45 && subBuf.length >= 12) {
+            // Shading Modifier: maps node -> shader name
+            const r1 = readStr(subBuf, 0);
+            let so = r1.next + 8; // chainIndex + shadingAttributes
+            const listCnt = so + 4 <= subBuf.length ? sdv.getUint32(so, true) : 0;
+            so += 4;
+            if (listCnt > 0 && so + 4 <= subBuf.length) {
+              const shCnt = sdv.getUint32(so, true);
+              so += 4;
+              if (shCnt > 0 && so + 2 <= subBuf.length) {
+                modelShaders[r1.s] = readStr(subBuf, so).s;
+              }
             }
           }
+          if (nextOff >= block.length) break;
+          off = nextOff;
         }
-        off = subStart + ((subDsize + 3) & ~3) + ((subMsize + 3) & ~3);
+        void chainName; void chainType;
       }
-      void chainName; void chainType;
     } else if (btype === 0xffffff53 && dsize >= 16) {
       // Lit Texture Shader -> Material name
       const r1 = readStr(block, 0);
@@ -11029,18 +11354,23 @@ function parseU3dBuffer(uint8, fileName, formatLabel = 'U3D') {
         const texCount = bdv.getUint32(o + 24, true);
         o += 28;
         if (posCount > 0 && faceCount > 0 && o + posCount * 12 <= block.length) {
-          const positions = new Float32Array(posCount * 3);
-          for (let i = 0; i < posCount * 3; i++) positions[i] = bdv.getFloat32(o + i * 4, true);
-          o += posCount * 12 + normCount * 12 + diffCount * 16 + specCount * 16 + texCount * 16;
-          if (o < block.length) {
-            const indices = decodeU3dFaces(block.subarray(o), faceCount, posCount);
+          const faceOffset = o + posCount * 12 + normCount * 12 + diffCount * 16 + specCount * 16 + texCount * 16;
+          if (Number.isSafeInteger(faceOffset) && faceOffset < block.length) {
+            const maxAllowedFaces = getMaxPlausibleU3dFaces(block.length - faceOffset, posCount);
+            if (faceCount > maxAllowedFaces) {
+              throw new Error(`U3D mesh "${r1.s || 'unnamed'}" face count (${faceCount}) exceeds limit (${maxAllowedFaces}) in ${fileName}`);
+            }
+            const positions = new Float32Array(posCount * 3);
+            for (let i = 0; i < posCount * 3; i++) positions[i] = bdv.getFloat32(o + i * 4, true);
+            const indices = decodeU3dFaces(block.subarray(faceOffset), faceCount, posCount);
             meshData[r1.s] = { positions, indices };
           }
         }
       }
     }
 
-    pos = dStart + ((dsize + 3) & ~3) + ((msize + 3) & ~3);
+    if (nextPos >= uint8.length) break;
+    pos = nextPos;
   }
 
   // Compute world matrix & ancestor RefDes for each model node
@@ -11127,6 +11457,8 @@ async function parse3dPdfFile(buffer, fileName) {
   const streamRe = /stream\r?\n/g;
   let m;
   let foundPrc = false;
+  const budget = createDecompressionBudget(MAX_DECOMPRESSED_BYTES);
+  let decompressedStreams = 0;
   while ((m = streamRe.exec(latin)) !== null) {
     const start = m.index + m[0].length;
     const end = latin.indexOf('endstream', start);
@@ -11142,15 +11474,23 @@ async function parse3dPdfFile(buffer, fileName) {
     }
     // Try zlib/deflate decompression if header looks like zlib (0x78 ...)
     if (chunk.length > 16 && chunk[0] === 0x78) {
+      if (decompressedStreams >= MAX_PDF_DECOMPRESSED_STREAMS) {
+        throw createResourceLimitError(
+          `3D PDF (${fileName}) exceeds maximum decompressed stream count (${MAX_PDF_DECOMPRESSED_STREAMS}).`
+        );
+      }
+      decompressedStreams++;
       try {
-        const dec = await decompressStreamBytes(chunk, 'deflate');
+        const dec = await decompressStreamBytes(chunk, 'deflate', budget, `3D PDF (${fileName})`);
         if (dec.length >= 12 && dec[0] === 0x55 && dec[1] === 0x33 && dec[2] === 0x44 && dec[3] === 0x00) {
           return parseU3dBuffer(dec, fileName, '3D-PDF');
         }
         if (dec.length >= 4 && dec[0] === 0x50 && dec[1] === 0x52 && dec[2] === 0x43) {
           foundPrc = true;
         }
-      } catch (_) {}
+      } catch (err) {
+        if (isResourceLimitError(err)) throw err;
+      }
     }
   }
   if (foundPrc) {
@@ -11379,12 +11719,20 @@ function parseBrepText(text, fileName, formatLabel = 'BREP', extraMeta = {}) {
     if (!raw) continue;
     if (raw.startsWith('Locations ')) {
       const cnt = parseInt(raw.split(/\s+/)[1], 10) || 0;
+      if (cnt < 0 || cnt > MAX_3D_ACCESSOR_ELEMENTS) {
+        throw new Error(`BREP Locations count (${cnt}) exceeds maximum allowed (${MAX_3D_ACCESSOR_ELEMENTS})`);
+      }
       for (let i = 1; i <= cnt; i++) {
         const typ = nextNonEmpty();
+        if (!typ) break;
         if (typ === '1') {
-          const r0 = nextNonEmpty().split(/\s+/).map(Number);
-          const r1 = nextNonEmpty().split(/\s+/).map(Number);
-          const r2 = nextNonEmpty().split(/\s+/).map(Number);
+          const l0 = nextNonEmpty();
+          const l1 = nextNonEmpty();
+          const l2 = nextNonEmpty();
+          if (!l0 || !l1 || !l2) break;
+          const r0 = l0.split(/\s+/).map(Number);
+          const r1 = l1.split(/\s+/).map(Number);
+          const r2 = l2.split(/\s+/).map(Number);
           // Column-major 4x4 from 3x4 row-major
           locations[i] = new Float64Array([
             r0[0], r1[0], r2[0], 0,
@@ -11393,13 +11741,24 @@ function parseBrepText(text, fileName, formatLabel = 'BREP', extraMeta = {}) {
             r0[3], r1[3], r2[3], 1,
           ]);
         } else if (typ === '2') {
-          const toks = nextNonEmpty().split(/\s+/).map(Number);
+          const lToks = nextNonEmpty();
+          if (!lToks) break;
+          const toks = lToks.split(/\s+/).map(Number);
           let m = m4Identity();
           for (let k = 0; k + 1 < toks.length && toks[k] !== 0; k += 2) {
             const lm = locations[toks[k]];
             const pow = toks[k + 1] || 1;
             if (lm && pow > 0) {
-              for (let p = 0; p < pow; p++) m = m4Multiply(m, lm);
+              if (!Number.isInteger(pow) || pow > MAX_3D_MATRIX_POWER) {
+                throw new Error(`BREP location power (${pow}) exceeds maximum allowed (${MAX_3D_MATRIX_POWER})`);
+              }
+              let base = lm;
+              let exp = pow;
+              while (exp > 0) {
+                if (exp & 1) m = m4Multiply(m, base);
+                exp >>= 1;
+                if (exp > 0) base = m4Multiply(base, base);
+              }
             }
           }
           locations[i] = m;
@@ -11409,6 +11768,9 @@ function parseBrepText(text, fileName, formatLabel = 'BREP', extraMeta = {}) {
       }
     } else if (raw.startsWith('Curves ')) {
       const cnt = parseInt(raw.split(/\s+/)[1], 10) || 0;
+      if (cnt < 0 || cnt > MAX_3D_ACCESSOR_ELEMENTS) {
+        throw new Error(`BREP Curves count (${cnt}) exceeds maximum allowed (${MAX_3D_ACCESSOR_ELEMENTS})`);
+      }
       for (let i = 1; i <= cnt; i++) {
         const cLine = nextNonEmpty();
         if (!cLine) break;
@@ -11457,13 +11819,18 @@ function parseBrepText(text, fileName, formatLabel = 'BREP', extraMeta = {}) {
         return subs;
       };
       tshapeTotal = parseInt(raw.split(/\s+/)[1], 10) || 0;
+      if (tshapeTotal < 0 || tshapeTotal > MAX_3D_ACCESSOR_ELEMENTS) {
+        throw new Error(`BREP TShapes count (${tshapeTotal}) exceeds maximum allowed (${MAX_3D_ACCESSOR_ELEMENTS})`);
+      }
       for (let idx = tshapeTotal; idx >= 1; idx--) {
         const kind = nextNonEmpty();
         if (!kind) break;
         const shape = { kind, subs: [] };
         if (kind === 'Ve') {
           nextNonEmpty(); // tolerance
-          const xyz = nextNonEmpty().split(/\s+/).map(Number);
+          const xyzLine = nextNonEmpty();
+          if (!xyzLine) break;
+          const xyz = xyzLine.split(/\s+/).map(Number);
           shape.pt = [xyz[0] || 0, xyz[1] || 0, xyz[2] || 0];
           while (li < lines.length) {
             const l = lines[li++].trim();
@@ -11539,8 +11906,12 @@ function parseBrepText(text, fileName, formatLabel = 'BREP', extraMeta = {}) {
   };
 
   const coords = [];
+  let visitedShapes = 0;
   const visitShape = (id, mat, depth = 0) => {
     if (depth > 16) return;
+    if (++visitedShapes > MAX_3D_NODE_VISITS) {
+      throw new Error(`BREP shape hierarchy exceeds maximum node visits (${MAX_3D_NODE_VISITS})`);
+    }
     const sh = tshapes[id];
     if (!sh) return;
     if (sh.kind === 'Fa') {
@@ -11668,13 +12039,25 @@ function parseStepText(text, fileName, formatLabel = 'STEP') {
 
   // Cached Cartesian points & directions & placements
   const ptCache = Object.create(null);
-  const getPt = (id) => {
+  const ptVisiting = new Set();
+  const getPt = (id, depth = 0) => {
     if (ptCache[id]) return ptCache[id];
+    if (depth > MAX_3D_RECURSION_DEPTH) {
+      throw new Error(`STEP point reference exceeds maximum recursion depth (${MAX_3D_RECURSION_DEPTH})`);
+    }
+    if (ptVisiting.has(id)) {
+      throw new Error(`STEP point reference contains a cycle at #${id}`);
+    }
     const e = entities[id];
     if (!e) return [0, 0, 0];
     if (e.type === 'VERTEX_POINT') {
-      const r = refsIn(e.args);
-      return (ptCache[id] = r.length ? getPt(r[0]) : [0, 0, 0]);
+      ptVisiting.add(id);
+      try {
+        const r = refsIn(e.args);
+        return (ptCache[id] = r.length ? getPt(r[0], depth + 1) : [0, 0, 0]);
+      } finally {
+        ptVisiting.delete(id);
+      }
     }
     const inner = e.args.slice(e.args.indexOf('('));
     const n = numsIn(inner);
@@ -11893,8 +12276,12 @@ function parseStepText(text, fileName, formatLabel = 'STEP') {
   const allRepIds = Object.keys(entities).filter((id) => entities[id].type.includes('SHAPE_REPRESENTATION'));
   const rootReps = allRepIds.filter((id) => !childReps.has(id) && (childrenByRep[id]?.length || getRepGeoms(id).length));
 
+  let visitedStepNodes = 0;
   const walkStep = (repId, worldMat, refdes, pkgName, depth = 0) => {
     if (depth > 16) return;
+    if (++visitedStepNodes > MAX_3D_NODE_VISITS) {
+      throw new Error(`STEP assembly hierarchy exceeds maximum node visits (${MAX_3D_NODE_VISITS})`);
+    }
     const geoms = getRepGeoms(repId);
     for (const g of geoms) {
       const positions = new Float32Array(g.coords.length);
