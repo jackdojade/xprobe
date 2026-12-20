@@ -8455,6 +8455,15 @@ async function parsePcbCczFile(file, onProgress) {
   return { pcb, cczBom };
 }
 
+function normalizeRadAngle(raw) {
+  if (!Number.isFinite(raw)) return 0;
+  const twoPi = Math.PI * 2;
+  let angle = raw % twoPi;
+  if (angle > Math.PI) angle -= twoPi;
+  else if (angle < -Math.PI) angle += twoPi;
+  return angle === 0 ? 0 : angle;
+}
+
 async function processSchematicCcz(file, validComponents, validNets, compPinsMap, onProgress) {
   const report = (msg) => {
     if (typeof onProgress === 'function') onProgress(msg);
@@ -8611,7 +8620,7 @@ async function processSchematicCcz(file, validComponents, validNets, compPinsMap
         const ax = parseFloat(c.getAttribute('x') || '0') * tscale;
         const ay = parseFloat(c.getAttribute('y') || '0') * tscale;
         const ah = parseFloat(c.getAttribute('height') || '0.1') * tscale;
-        const arot = parseFloat(c.getAttribute('rotation') || '0');
+        const arot = normalizeRadAngle(parseFloat(c.getAttribute('rotation') || '0'));
         const lNum = c.getAttribute('layer') || '8';
         const [wx, wy] = cczTransformPt(ax, ay, tx, ty, tang, tmir);
         const kName = kwMap.get(c.getAttribute('key') || '') || '';
@@ -8624,7 +8633,7 @@ async function processSchematicCcz(file, validComponents, validNets, compPinsMap
           x: wx,
           y: wy,
           height: h,
-          angle: tang + arot,
+          angle: normalizeRadAngle(tang + arot),
           color,
           align: parseInt(c.getAttribute('textAlignment') || '0', 10),
           valign: parseInt(c.getAttribute('lineAlignment') || '3', 10),
@@ -8693,7 +8702,7 @@ async function processSchematicCcz(file, validComponents, validNets, compPinsMap
           const lx = parseFloat(el.getAttribute('x') || '0') * tscale;
           const ly = parseFloat(el.getAttribute('y') || '0') * tscale;
           const th = parseFloat(el.getAttribute('height') || '0.12') * tscale;
-          const tangL = parseFloat(el.getAttribute('angle') || '0');
+          const tangL = normalizeRadAngle(parseFloat(el.getAttribute('angle') || '0'));
           const lNum = el.getAttribute('layer') || '1';
           const [wx, wy] = cczTransformPt(lx, ly, tx, ty, tang, tmir);
           trackPt(wx, wy);
@@ -8702,7 +8711,7 @@ async function processSchematicCcz(file, validComponents, validNets, compPinsMap
             x: wx,
             y: wy,
             height: th > 0.01 ? th : 0.12,
-            angle: tang + tangL,
+            angle: normalizeRadAngle(tang + tangL),
             color: schLayerColor(lNum),
             align: parseInt(el.getAttribute('textAlignment') || '0', 10),
             valign: parseInt(el.getAttribute('lineAlignment') || '3', 10),
@@ -8712,11 +8721,11 @@ async function processSchematicCcz(file, validComponents, validNets, compPinsMap
           const itype = el.getAttribute('insertType') || '';
           const lx = parseFloat(el.getAttribute('x') || '0') * tscale;
           const ly = parseFloat(el.getAttribute('y') || '0') * tscale;
-          const iAng = parseFloat(el.getAttribute('angle') || '0');
+          const iAng = normalizeRadAngle(parseFloat(el.getAttribute('angle') || '0'));
           const iMir = parseInt(el.getAttribute('mirror') || '0', 10);
           const iScale = parseFloat(el.getAttribute('scale') || '1') * tscale;
           const [wx, wy] = cczTransformPt(lx, ly, tx, ty, tang, tmir);
-          const nextAng = tang + (tmir === 1 || tmir === 3 ? -iAng : iAng);
+          const nextAng = normalizeRadAngle(tang + (tmir === 1 || tmir === 3 ? -iAng : iAng));
           const nextMir = (tmir ^ iMir) & 3;
           const childG = geoms.get(el.getAttribute('geomNum') || '');
           const attrs = readCczAttribs(el, kwMap);
@@ -9001,9 +9010,7 @@ async function processSchematicCcz(file, validComponents, validNets, compPinsMap
         const lineStep = fontPx * 1.24;
         ctx.save();
         ctx.translate(px, py);
-        let rot = -(t.angle || 0);
-        while (rot > Math.PI) rot -= Math.PI * 2;
-        while (rot < -Math.PI) rot += Math.PI * 2;
+        let rot = normalizeRadAngle(-(t.angle || 0));
         if (rot > Math.PI * 0.55 || rot < -Math.PI * 0.55) rot += Math.PI;
         if (Math.abs(rot) > 1e-3) ctx.rotate(rot);
         ctx.font = `${t.bold ? '600 ' : ''}${fontPx.toFixed(1)}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
@@ -9154,9 +9161,7 @@ async function processSchematicCcz(file, validComponents, validNets, compPinsMap
       const lineStep = fontPx * 1.24;
       ctx.save();
       ctx.translate(px, py);
-      let rot = -(t.angle || 0);
-      while (rot > Math.PI) rot -= Math.PI * 2;
-      while (rot < -Math.PI) rot += Math.PI * 2;
+      let rot = normalizeRadAngle(-(t.angle || 0));
       if (rot > Math.PI * 0.55 || rot < -Math.PI * 0.55) rot += Math.PI;
       if (Math.abs(rot) > 1e-3) ctx.rotate(rot);
       ctx.font = `${t.bold ? '600 ' : ''}${fontPx.toFixed(1)}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
