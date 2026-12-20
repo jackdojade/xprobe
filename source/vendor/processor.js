@@ -1649,6 +1649,53 @@ function chainProfileSegments(rawPolylines, tol = 0.05) {
       contours.push({ i: 1, pts: chain });
     }
   }
+  if (contours.length > 1) {
+    const contourAbsArea = (pts) => {
+      let a = 0;
+      const n = pts.length;
+      for (let i = 0, j = n - 1; i < n; j = i++) {
+        a += (pts[j][0] + pts[i][0]) * (pts[j][1] - pts[i][1]);
+      }
+      return Math.abs(a) * 0.5;
+    };
+    const pointInContour = (px, py, pts) => {
+      let inside = false;
+      const n = pts.length;
+      for (let i = 0, j = n - 1; i < n; j = i++) {
+        const xi = pts[i][0], yi = pts[i][1];
+        const xj = pts[j][0], yj = pts[j][1];
+        if (((yi > py) !== (yj > py)) && (px < ((xj - xi) * (py - yi)) / (yj - yi) + xi)) {
+          inside = !inside;
+        }
+      }
+      return inside;
+    };
+    const meta = contours.map((c) => {
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (const [x, y] of c.pts) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+      return { area: contourAbsArea(c.pts), minX, minY, maxX, maxY };
+    });
+    for (let k = 0; k < contours.length; k++) {
+      const pts = contours[k].pts;
+      if (!pts.length) continue;
+      const [tx, ty] = pts[0];
+      const ak = meta[k].area;
+      let depth = 0;
+      for (let m = 0; m < contours.length; m++) {
+        if (m === k) continue;
+        const mm = meta[m];
+        if (mm.area <= ak + 1e-6) continue;
+        if (tx < mm.minX || tx > mm.maxX || ty < mm.minY || ty > mm.maxY) continue;
+        if (pointInContour(tx, ty, contours[m].pts)) depth++;
+      }
+      contours[k].i = (depth % 2 === 1) ? 0 : 1;
+    }
+  }
   return contours;
 }
 
@@ -3321,7 +3368,21 @@ function classifyGerberLayer(fileName, tfFunction) {
     if (f0 === 'soldermask') return { group: 'solder_mask', type: 'SOLDER_MASK', side: f1 === 'bot' ? 'bot' : 'top', order: f1 === 'bot' ? 210 : -10, isProfile: false };
     if (f0 === 'paste') return { group: 'solder_paste', type: 'SOLDER_PASTE', side: f1 === 'bot' ? 'bot' : 'top', order: f1 === 'bot' ? 220 : -20, isProfile: false };
     if (f0 === 'legend') return { group: 'silk_screen', type: 'SILK_SCREEN', side: f1 === 'bot' ? 'bot' : 'top', order: f1 === 'bot' ? 230 : -30, isProfile: false };
-    if (f0 === 'plated' || f0 === 'nonplated') return { group: 'drill', type: 'DRILL', side: 'both', order: 500, isProfile: false };
+    if (f0 === 'plated' || f0 === 'nonplated') {
+      const mFrom = (parts[1] || '').match(/^l?(\d+)$/i);
+      const mTo = (parts[2] || '').match(/^l?(\d+)$/i);
+      const spanFrom = mFrom ? parseInt(mFrom[1], 10) : 0;
+      const spanTo = mTo ? parseInt(mTo[1], 10) : 0;
+      return {
+        group: 'drill',
+        type: 'DRILL',
+        side: 'both',
+        order: 500,
+        isProfile: false,
+        spanFrom: spanFrom > 0 ? spanFrom : 0,
+        spanTo: spanTo > 0 ? spanTo : 0,
+      };
+    }
     const side = f1 === 'top' ? 'top' : f1 === 'bot' ? 'bot' : 'both';
     return { group: 'document', type: 'DOCUMENT', side, order: 700, isProfile: false };
   }
@@ -3348,12 +3409,22 @@ function parseExcellonDrill(text) {
   let hasUnits = false;
   let trailingZero = true;
   let decDigits = 4;
+  let absMode = true;
   let tfFunc = '';
   const tools = new Map();
   let curTool = null;
   let nextAperIsVia = false;
   const pads = [];
+  const segs = [];
+  const arcs = [];
   let inHeader = true;
+
+  // Modal position & routing state machine (G00/G01/G02/G03/G05, M15/M16/M17)
+  let routeMode = false;
+  let interpMode = 0; // 0 = rapid (G00), 1 = linear (G01), 2 = CW arc (G02), 3 = CCW arc (G03)
+  let toolDown = false;
+  let curX = 0;
+  let curY = 0;
 
   const parseCoord = (raw) => {
     if (!raw) return NaN;
@@ -3364,8 +3435,23 @@ function parseExcellonDrill(text) {
     if (trailingZero) {
       return sign * (parseInt(digits, 10) / Math.pow(10, decDigits)) * scale;
     }
-    const padded = digits.padEnd(2 + decDigits, '0');
+    const intDigits = scale === 1.0 && decDigits === 3 ? 3 : 2;
+    const padded = digits.padEnd(intDigits + decDigits, '0');
     return sign * (parseInt(padded, 10) / Math.pow(10, decDigits)) * scale;
+  };
+
+  const applyUnits = (newScale, defaultDec, ln) => {
+    if (!hasUnits) {
+      for (const t of tools.values()) {
+        t.d = roundNum(t.rawD * newScale);
+      }
+    }
+    scale = newScale;
+    hasUnits = true;
+    const fmt = ln.match(/0+\.(0+)/);
+    decDigits = fmt ? fmt[1].length : defaultDec;
+    if (ln.includes('LZ')) trailingZero = false;
+    else if (ln.includes('TZ')) trailingZero = true;
   };
 
   for (const raw of lines) {
@@ -3379,49 +3465,132 @@ function parseExcellonDrill(text) {
     }
     if (ln === 'M48') { inHeader = true; continue; }
     if (ln === '%' || ln === 'M95') { inHeader = false; continue; }
-    if (/^M30\b/.test(ln)) break;
+    if (/^M30\b/i.test(ln)) break;
 
-    if (/^METRIC/i.test(ln)) {
-      scale = 1.0;
-      hasUnits = true;
-      decDigits = 3;
-      if (ln.includes('LZ')) trailingZero = false;
-      else if (ln.includes('TZ')) trailingZero = true;
+    if (/^METRIC\b/i.test(ln) || /^M71\b/i.test(ln)) {
+      applyUnits(1.0, 3, ln);
       continue;
     }
-    if (/^INCH/i.test(ln)) {
-      scale = INCH_TO_MM;
-      hasUnits = true;
-      decDigits = 4;
-      if (ln.includes('LZ')) trailingZero = false;
-      else if (ln.includes('TZ')) trailingZero = true;
+    if (/^INCH\b/i.test(ln) || /^M72\b/i.test(ln)) {
+      applyUnits(INCH_TO_MM, 4, ln);
       continue;
     }
+    if (/^G90\b/i.test(ln)) { absMode = true; continue; }
+    if (/^G91\b/i.test(ln)) { absMode = false; continue; }
 
     const tDef = ln.match(/^T(\d+)[A-Z0-9.]*C([\d.]+)/i);
     if (tDef) {
-      const d = (parseFloat(tDef[2]) || 0) * (hasUnits ? scale : 1.0);
-      tools.set(parseInt(tDef[1], 10), { d: roundNum(d), isVia: nextAperIsVia });
+      const rawD = parseFloat(tDef[2]) || 0;
+      const d = rawD * (hasUnits ? scale : 1.0);
+      tools.set(parseInt(tDef[1], 10), { d: roundNum(d), rawD, isVia: nextAperIsVia });
       nextAperIsVia = false;
       continue;
     }
     if (inHeader) continue;
 
-    const tSel = ln.match(/^T(\d+)\s*$/i);
+    if (/^M15\b/i.test(ln)) { toolDown = true; continue; }
+    if (/^M1[67]\b/i.test(ln)) { toolDown = false; continue; }
+
+    const tSel = ln.match(/^T(\d+)(?:[FS][\d.]+)*\s*$/i);
     if (tSel) {
       curTool = tools.get(parseInt(tSel[1], 10)) || null;
       continue;
     }
-    const xy = ln.match(/X([+-]?[\d.]+)Y([+-]?[\d.]+)/i);
-    if (xy && curTool && curTool.d > 0) {
-      const x = roundNum(parseCoord(xy[1]));
-      const y = roundNum(parseCoord(xy[2]));
-      if (Number.isFinite(x) && Number.isFinite(y)) {
-        pads.push([x, y, 0, curTool.d, curTool.d, 0, 0, curTool.isVia ? 1 : 0]);
+
+    // G85 canned linear slot: [X1][Y1]G85[X2][Y2]
+    if (/G85/i.test(ln)) {
+      const [leftPart, rightPart = ''] = ln.split(/G85/i);
+      const lx = leftPart.match(/X([+-]?[\d.]+)/i);
+      const ly = leftPart.match(/Y([+-]?[\d.]+)/i);
+      const x1 = lx ? (absMode ? parseCoord(lx[1]) : curX + parseCoord(lx[1])) : curX;
+      const y1 = ly ? (absMode ? parseCoord(ly[1]) : curY + parseCoord(ly[1])) : curY;
+      const rx = rightPart.match(/X([+-]?[\d.]+)/i);
+      const ry = rightPart.match(/Y([+-]?[\d.]+)/i);
+      const x2 = rx ? (absMode ? parseCoord(rx[1]) : x1 + parseCoord(rx[1])) : x1;
+      const y2 = ry ? (absMode ? parseCoord(ry[1]) : y1 + parseCoord(ry[1])) : y1;
+      if (Number.isFinite(x1) && Number.isFinite(y1) && Number.isFinite(x2) && Number.isFinite(y2)) {
+        if (curTool && curTool.d > 0) {
+          segs.push([roundNum(x1), roundNum(y1), roundNum(x2), roundNum(y2), curTool.d, 0]);
+        }
+        curX = x2;
+        curY = y2;
       }
+      continue;
+    }
+
+    // Routing / drill mode G-codes (may stand alone or prefix coordinates)
+    let work = ln;
+    const gMatch = work.match(/^(G0?[01235])(?![0-9])/i);
+    if (gMatch) {
+      const gc = gMatch[1].toUpperCase();
+      if (gc === 'G00' || gc === 'G0') { routeMode = true; interpMode = 0; }
+      else if (gc === 'G01' || gc === 'G1') { routeMode = true; interpMode = 1; }
+      else if (gc === 'G02' || gc === 'G2') { routeMode = true; interpMode = 2; }
+      else if (gc === 'G03' || gc === 'G3') { routeMode = true; interpMode = 3; }
+      else if (gc === 'G05' || gc === 'G5') { routeMode = false; toolDown = false; interpMode = 0; }
+      work = work.slice(gc.length).trim();
+    }
+    if (!work) continue;
+
+    const xm = work.match(/X([+-]?[\d.]+)/i);
+    const ym = work.match(/Y([+-]?[\d.]+)/i);
+    if (!xm && !ym) continue;
+
+    const dx = xm ? parseCoord(xm[1]) : NaN;
+    const dy = ym ? parseCoord(ym[1]) : NaN;
+    const nx = Number.isFinite(dx) ? (absMode ? dx : curX + dx) : curX;
+    const ny = Number.isFinite(dy) ? (absMode ? dy : curY + dy) : curY;
+
+    if (Number.isFinite(nx) && Number.isFinite(ny)) {
+      if (routeMode) {
+        if (toolDown && curTool && curTool.d > 0) {
+          if (interpMode === 1) {
+            if (Math.hypot(nx - curX, ny - curY) > 1e-6) {
+              segs.push([roundNum(curX), roundNum(curY), roundNum(nx), roundNum(ny), curTool.d, 0]);
+            }
+          } else if (interpMode === 2 || interpMode === 3) {
+            const cw = interpMode === 2 ? 1 : 0;
+            const am = work.match(/A([+-]?[\d.]+)/i);
+            const im = work.match(/I([+-]?[\d.]+)/i);
+            const jm = work.match(/J([+-]?[\d.]+)/i);
+            let xc = NaN;
+            let yc = NaN;
+            if (im || jm) {
+              const offI = im ? parseCoord(im[1]) : 0;
+              const offJ = jm ? parseCoord(jm[1]) : 0;
+              xc = curX + offI;
+              yc = curY + offJ;
+            } else if (am) {
+              const rad = parseCoord(am[1]);
+              const vx = nx - curX;
+              const vy = ny - curY;
+              const chord = Math.hypot(vx, vy);
+              if (chord > 1e-6 && Number.isFinite(rad) && Math.abs(rad) > 1e-6) {
+                const absR = Math.max(Math.abs(rad), chord * 0.5);
+                const h = Math.sqrt(Math.max(0, absR * absR - (chord * 0.5) * (chord * 0.5)));
+                const mx = (curX + nx) * 0.5;
+                const my = (curY + ny) * 0.5;
+                // CW minor arc center is to the right of (cur -> next); CCW minor arc center is to the left
+                const sideSign = (cw ? 1 : -1) * (rad >= 0 ? 1 : -1);
+                xc = mx + sideSign * (vy / chord) * h;
+                yc = my - sideSign * (vx / chord) * h;
+              }
+            }
+            if (Number.isFinite(xc) && Number.isFinite(yc)) {
+              arcs.push([roundNum(curX), roundNum(curY), roundNum(nx), roundNum(ny), roundNum(xc), roundNum(yc), cw, curTool.d, 0]);
+            } else if (Math.hypot(nx - curX, ny - curY) > 1e-6) {
+              segs.push([roundNum(curX), roundNum(curY), roundNum(nx), roundNum(ny), curTool.d, 0]);
+            }
+          }
+        }
+      } else if (curTool && curTool.d > 0) {
+        pads.push([roundNum(nx), roundNum(ny), 0, curTool.d, curTool.d, 0, 0, curTool.isVia ? 1 : 0]);
+      }
+      curX = nx;
+      curY = ny;
     }
   }
-  return { tfFunc, pads, lines: [], arcs: [], polys: [] };
+  return { tfFunc, pads, lines: segs, arcs, polys: [] };
 }
 
 function parseSingleGerber(text, netReg, x2CompMap) {
@@ -4804,9 +4973,19 @@ async function parseGerberFile(file) {
   let drillIdx = 0;
   let docColorIdx = 0;
 
+  const resolveDrillSpanLayer = (idx) => {
+    if (!(idx >= 1)) return '';
+    if (copperList.length > 0) {
+      return idx <= copperList.length ? copperList[idx - 1].name : '';
+    }
+    return `L${idx}`;
+  };
+
   for (const item of parsedLayers) {
     const { cls, geom } = item;
     let color, label;
+    let startLayer = '';
+    let endLayer = '';
     if (cls.group === 'copper') {
       color = COPPER_COLORS[copperIdx % COPPER_COLORS.length];
       copperIdx++;
@@ -4815,6 +4994,12 @@ async function parseGerberFile(file) {
       color = DRILL_COLORS[drillIdx % DRILL_COLORS.length];
       drillIdx++;
       label = `${item.name} (Drill)`;
+      if (cls.spanFrom > 0 && cls.spanTo > 0) {
+        const lo = Math.min(cls.spanFrom, cls.spanTo);
+        const hi = Math.max(cls.spanFrom, cls.spanTo);
+        startLayer = resolveDrillSpanLayer(lo);
+        endLayer = resolveDrillSpanLayer(hi);
+      }
     } else {
       const low = item.name.toLowerCase();
       if (cls.group === 'silk_screen') color = cls.side === 'bot' ? (MISC_LAYER_COLORS.silk_bottom || '#94a3b8') : (MISC_LAYER_COLORS.silk_top || '#e2e8f0');
@@ -4835,8 +5020,8 @@ async function parseGerberFile(file) {
       group: cls.group,
       side: cls.side,
       color,
-      start_layer: '',
-      end_layer: '',
+      start_layer: startLayer,
+      end_layer: endLayer,
       pads: geom.pads,
       lines: geom.lines,
       arcs: geom.arcs,
