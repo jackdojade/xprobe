@@ -479,7 +479,7 @@ function makeFile(name, hex) {
         res = self._run_node(script, payload)
         self.assertIsNotNone(res["corruptOdb"], "Corrupted deflate stream must reject")
         self.assertIsNotNone(res["noMatrix"], "Missing matrix/matrix must reject")
-        self.assertIn("No matrix/matrix", res["noMatrix"])
+        self.assertIn("Unsupported or unrecognized PCB fabrication format", res["noMatrix"])
         self.assertIsNotNone(res["emptyGerber"], "ZIP without Gerber/ODB++ files must reject")
 
 

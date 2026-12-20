@@ -194,6 +194,23 @@ function isGerberFileName(name) {
   return /\.(gbr|ger|gtl|gbl|gts|gbs|gto|gbo|gtp|gbp|gta|gba|gko|gml|gm\d+|gp\d+|gl\d+|g\d+|drl|xln|exc)$/i.test(String(name || ''));
 }
 
+function isPnpFileName(name) {
+  return /\.(pos|cpl|xy)$/i.test(String(name || ''));
+}
+
+function isLikelyPnpCsvName(name) {
+  const low = String(name || '').toLowerCase();
+  return low.endsWith('.csv') && /(?:^|[^a-z0-9])(pos|cpl|pnp|pick.?and.?place|placement|centroid|xy)(?:[^a-z0-9]|$)/i.test(low);
+}
+
+function isIgnoredDesignFile(file) {
+  if (!file || !file.name) return true;
+  if (file.name.startsWith('~$') || file.name.startsWith('.')) return true;
+  const rel = String(file.webkitRelativePath || file.name).replace(/\\/g, '/');
+  const parts = rel.split('/').filter(Boolean);
+  return parts.some((p) => p === '__MACOSX' || p.startsWith('.') || p.startsWith('~$'));
+}
+
 function isGencadFileName(name) {
   return /\.(cad|gcd)$/i.test(String(name || ''));
 }
@@ -247,13 +264,8 @@ function discoverDesignFiles(fileList) {
   const firstRel = (allFiles[0].webkitRelativePath || allFiles[0].name).replace(/\\/g, '/');
   const rootFolder = firstRel.includes('/') ? firstRel.split('/')[0] : firstRel;
 
-  // Inspect direct files in the selected folder only (omit nested subfolders & Office lockfiles)
-  const files = allFiles.filter((f) => {
-    if (!f || !f.name || f.name.startsWith('~$') || f.name.startsWith('.')) return false;
-    const rel = (f.webkitRelativePath || f.name).replace(/\\/g, '/');
-    const parts = rel.split('/').filter(Boolean);
-    return parts.length <= 2;
-  });
+  // Traverse all nested export folders while omitting hidden files/dirs, __MACOSX, and Office lockfiles
+  const files = allFiles.filter((f) => !isIgnoredDesignFile(f));
   const omittedCount = allFiles.length - files.length;
 
   const isPowerTree = (name) => {
@@ -289,34 +301,41 @@ function discoverDesignFiles(fileList) {
   const model3d = model3dCandidates[0] || null;
   const model3dLib = files.find((f) => is3dLibFileName(f.name)) || null;
 
-  // Fabrication output file: ODB++, IPC-2581, GenCAD, or Gerber (.zip or loose Gerber/Excellon set)
+  // Fabrication output file: unambiguous ODB++ archives, GenCAD, or loose Gerber/Excellon + PnP set.
+  // .zip and .xml/.cvg candidates are classified by content sniffing via detectFabricationFormat().
   let odb =
-    files.find(
-      (f) =>
-        /\.(tgz|tar\.gz|tar|odb)$/i.test(f.name) ||
-        (/\.zip$/i.test(f.name) && /(?:odb|gerber|gbr|ipc.?2581|gencad)/i.test(f.name))
-    ) ||
-    files.find((f) => isIpc2581FileName(f.name) && /ipc|2581|pcb|board|brd/i.test(f.name)) ||
+    files.find((f) => /\.(tgz|tar\.gz|tar|odb)$/i.test(f.name)) ||
     files.find((f) => isGencadFileName(f.name)) ||
-    files.find((f) => isIpc2581FileName(f.name)) ||
     null;
 
   if (!odb) {
     const gerberLoose = files.filter((f) => isGerberFileName(f.name));
-    if (gerberLoose.length === 1) {
-      odb = gerberLoose[0];
-    } else if (gerberLoose.length > 1) {
-      odb = {
-        name: `${rootFolder || 'gerber'}_gerber_set (${gerberLoose.length} files)`,
-        isGerberSet: true,
-        files: gerberLoose,
-        size: gerberLoose.reduce((acc, gf) => acc + (gf.size || 0), 0),
-      };
+    if (gerberLoose.length) {
+      const pnpLoose = files.filter((f) => isPnpFileName(f.name));
+      const combined = [...gerberLoose, ...pnpLoose];
+      if (combined.length === 1) {
+        odb = combined[0];
+      } else {
+        odb = {
+          name: `${rootFolder || 'gerber'}_gerber_set (${combined.length} files)`,
+          isGerberSet: true,
+          files: combined,
+          size: combined.reduce((acc, gf) => acc + (gf.size || 0), 0),
+        };
+      }
     }
   }
 
   const xlsxCandidates = files.filter((f) => f.name.toLowerCase().endsWith('.xlsx'));
-  const bom = xlsxCandidates.find((f) => f.name.toUpperCase().includes('BOM')) || xlsxCandidates[0] || null;
+  const csvBomCandidates = files.filter(
+    (f) => f.name.toLowerCase().endsWith('.csv') && !isLikelyPnpCsvName(f.name)
+  );
+  const bom =
+    xlsxCandidates.find((f) => f.name.toUpperCase().includes('BOM')) ||
+    xlsxCandidates[0] ||
+    csvBomCandidates.find((f) => f.name.toUpperCase().includes('BOM')) ||
+    csvBomCandidates[0] ||
+    null;
 
   const netlist = files.find((f) => /\.(edn|edf|net|frp|asc|tel|d356|356|ipc)$/i.test(f.name)) || null;
 
@@ -1728,7 +1747,32 @@ async function isGencadFile(file) {
 }
 
 async function parseGencadFile(file) {
-  const text = typeof file.text === 'function' ? await file.text() : new TextDecoder('utf-8').decode(await file.arrayBuffer());
+  let text = '';
+  const lowName = String(file.name || '').toLowerCase();
+  if (lowName.endsWith('.zip')) {
+    const buf = await file.arrayBuffer();
+    const z = await parseZip(buf);
+    for (const k of z.names) {
+      if (k.includes('__MACOSX') || k.endsWith('/')) continue;
+      const base = k.split('/').pop() || '';
+      if (base.startsWith('.')) continue;
+      if (isGencadFileName(k)) {
+        const bytes = await z.readBytes(k);
+        if (bytes) {
+          const head = new TextDecoder('latin1').decode(bytes.subarray(0, 2048));
+          if (/\$HEADER\b/i.test(head) && /\bGENCAD\b/i.test(head)) {
+            text = new TextDecoder('utf-8').decode(bytes);
+            break;
+          }
+        }
+      }
+    }
+    if (!text) {
+      throw new Error(`No valid GenCAD (.cad/.gcd) file found inside "${file.name}".`);
+    }
+  } else {
+    text = typeof file.text === 'function' ? await file.text() : new TextDecoder('utf-8').decode(await file.arrayBuffer());
+  }
   const lines = text.split(/\r?\n/);
 
   let scale = INCH_TO_MM;
@@ -3698,14 +3742,83 @@ function parseSingleGerber(text, netReg, x2CompMap) {
   return { tfFunc, pads, lines: segs, arcs, polys, profileRaw };
 }
 
+function splitCsvLineSimple(ln, delim = ',') {
+  const out = [];
+  let cur = '';
+  let inQ = false;
+  for (let i = 0; i < ln.length; i++) {
+    const ch = ln[i];
+    if (ch === '"') {
+      if (inQ && ln[i + 1] === '"') { cur += '"'; i++; }
+      else inQ = !inQ;
+    } else if (ch === delim && !inQ) {
+      out.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  out.push(cur.trim());
+  return out;
+}
+
 function looksLikePnp(text, fileName = '') {
   const low = String(fileName || '').toLowerCase();
   if (/\.(pos|cpl|xy)$/i.test(low)) return true;
   if (/\.csv$/i.test(low)) {
-    const head = text.slice(0, 600).toLowerCase();
-    return (head.includes('ref') || head.includes('designator')) && (head.includes('posx') || head.includes('mid x') || head.includes('center-x') || head.includes('x'));
+    const sample = String(text || '').replace(/^\uFEFF/, '').slice(0, 4096);
+    const lines = sample.split(/\r?\n/).slice(0, 15);
+    for (const raw of lines) {
+      const ln = raw.trim();
+      if (!ln || ln.startsWith('#')) continue;
+      const delim = ln.includes(',') ? ',' : (ln.includes(';') ? ';' : null);
+      if (!delim) continue;
+      const hdr = splitCsvLineSimple(ln, delim).map((h) => h.toLowerCase().replace(/[^a-z0-9]/g, ''));
+      const hasRef = hdr.some((h) => h === 'ref' || h === 'designator' || h === 'refdes' || h === 'reference');
+      const hasX = hdr.some((h) => h === 'posx' || h === 'midx' || h === 'centerx' || h === 'x');
+      const hasY = hdr.some((h) => h === 'posy' || h === 'midy' || h === 'centery' || h === 'y');
+      if (hasRef && hasX && hasY) return true;
+      break;
+    }
+    return false;
   }
-  return /###\s*Footprint positions/i.test(text.slice(0, 300));
+  return /###\s*Footprint positions/i.test(String(text || '').slice(0, 300));
+}
+
+async function readFileHeadText(file, maxBytes = 8192) {
+  if (!file) return '';
+  try {
+    const headBuf = typeof file.slice === 'function'
+      ? await file.slice(0, maxBytes).arrayBuffer()
+      : await file.arrayBuffer();
+    return new TextDecoder('utf-8').decode(new Uint8Array(headBuf, 0, Math.min(headBuf.byteLength, maxBytes)));
+  } catch (_) {
+    try {
+      const txt = typeof file.text === 'function' ? await file.text() : '';
+      return txt.slice(0, maxBytes);
+    } catch (_e) {
+      return '';
+    }
+  }
+}
+
+async function isPnpFile(file) {
+  if (!file || !file.name) return false;
+  if (isPnpFileName(file.name)) return true;
+  if (/\.csv$/i.test(file.name)) {
+    const head = await readFileHeadText(file, 4096);
+    return looksLikePnp(head, file.name);
+  }
+  return false;
+}
+
+async function isBomCsvFile(file) {
+  if (!file || !/\.csv$/i.test(String(file.name || ''))) return false;
+  const head = await readFileHeadText(file, 8192);
+  if (!head) return false;
+  if (looksLikePnp(head, file.name)) return false;
+  const rows = parseCsvToRowMaps(head, 25);
+  return findBomHeaderSpec(rows) !== null;
 }
 
 function looksLikeIpcD356(text, fileName = '') {
@@ -4904,7 +5017,9 @@ async function detectFabricationFormat(file) {
   if (file.isGerberSet) return 'gerber';
   const low = String(file.name || '').toLowerCase();
   if (/\.(tgz|tar\.gz|tar|odb)$/.test(low)) return 'odb';
-  if (isGencadFileName(low)) return 'gencad';
+  if (isGencadFileName(low)) {
+    return (await isGencadFile(file)) ? 'gencad' : null;
+  }
   if (isIpc2581FileName(low)) {
     if (await isIpc2581File(file)) return 'ipc2581';
     return null;
@@ -4913,14 +5028,21 @@ async function detectFabricationFormat(file) {
   if (low.endsWith('.zip')) {
     if (await isOdbZipFile(file)) return 'odb';
     if (await isGerberZipFile(file)) return 'gerber';
-    // Check if zip contains an IPC-2581 XML
+    // Check if zip contains an IPC-2581 XML or GenCAD (.cad/.gcd)
     try {
       const z = await parseZip(await file.arrayBuffer());
       for (const k of z.names) {
-        if (/\.(xml|cvg)$/i.test(k) && !k.includes('__MACOSX')) {
+        if (k.includes('__MACOSX') || k.endsWith('/')) continue;
+        const base = k.split('/').pop() || '';
+        if (base.startsWith('.')) continue;
+        if (/\.(xml|cvg)$/i.test(k)) {
           const bytes = await z.readBytes(k);
-          const head = bytes ? new TextDecoder('utf-8').decode(bytes.subarray(0, 1024)) : '';
+          const head = bytes ? new TextDecoder('utf-8').decode(bytes.subarray(0, 2048)) : '';
           if (/<IPC-2581\b/i.test(head)) return 'ipc2581';
+        } else if (isGencadFileName(k)) {
+          const bytes = await z.readBytes(k);
+          const head = bytes ? new TextDecoder('latin1').decode(bytes.subarray(0, 2048)) : '';
+          if (/\$HEADER\b/i.test(head) && /\bGENCAD\b/i.test(head)) return 'gencad';
         }
       }
     } catch (err) {
@@ -4939,7 +5061,8 @@ async function parseFabricationFile(file) {
   if (fmt === 'gencad') return await parseGencadFile(file);
   if (fmt === 'ipc2581') return await parseIpc2581File(file);
   if (fmt === 'gerber') return await parseGerberFile(file);
-  return await parseOdbFile(file);
+  if (fmt === 'odb') return await parseOdbFile(file);
+  throw new Error(`Unsupported or unrecognized PCB fabrication format for "${file?.name || 'unknown file'}".`);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -6205,7 +6328,159 @@ function colIdxFromRef(cellRef) {
   return idx;
 }
 
+function findBomHeaderSpec(rows) {
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    let hasHeader = false;
+    for (const val of row.values()) {
+      const cname = String(val || '').trim().toLowerCase();
+      if (cname.includes('designator') || cname.includes('refdes') || cname === 'reference' || cname === 'ref') {
+        hasHeader = true;
+        break;
+      }
+    }
+    if (hasHeader) {
+      const colMap = {};
+      const sortedCols = Array.from(row.keys()).sort((a, b) => a - b);
+      for (const ci of sortedCols) {
+        const cname = String(row.get(ci) || '').trim().toLowerCase();
+        if (cname.includes('designator') || cname.includes('refdes') || cname === 'reference' || cname === 'ref') {
+          if (colMap.refdes === undefined) colMap.refdes = ci;
+        }
+        else if (cname.includes('generic') || cname.includes('mpn')) colMap.mpn = ci;
+        else if (cname.includes('part number') && !cname.includes('generic') && colMap.partNum === undefined) colMap.partNum = ci;
+        else if (cname.includes('manufacturer') || cname.includes('mfg')) colMap.mfg = ci;
+        else if (cname.includes('description')) colMap.desc = ci;
+        else if (cname.includes('value')) colMap.value = ci;
+      }
+      if (colMap.refdes !== undefined) return { headerIdx: i, colMap };
+    }
+  }
+  return null;
+}
+
+function mapBomRowsToDict(rows) {
+  const spec = findBomHeaderSpec(rows);
+  if (!spec) return {};
+  const { headerIdx, colMap } = spec;
+
+  const out = Object.create(null);
+  for (let i = headerIdx + 1; i < rows.length; i++) {
+    const row = rows[i];
+    const refdesVal = row.get(colMap.refdes);
+    if (!refdesVal) continue;
+    const refs = expandRefdesList(refdesVal);
+    if (!refs.length) continue;
+    const partNum = colMap.partNum !== undefined ? (row.get(colMap.partNum) || '') : '';
+    let mpn = colMap.mpn !== undefined ? (row.get(colMap.mpn) || '') : '';
+    if (!mpn && partNum) mpn = partNum;
+    const val = colMap.value !== undefined ? (row.get(colMap.value) || '') : '';
+    const desc = colMap.desc !== undefined ? (row.get(colMap.desc) || '') : '';
+    const mfg = colMap.mfg !== undefined ? (row.get(colMap.mfg) || '') : '';
+    const tolM = desc.match(/\b(\d+(?:\.\d+)?%)\b/);
+    const voltM = desc.match(/\b(\d+(?:\.\d+)?V)\b/i);
+    const pkgM = desc.match(/\b(0201|0402|0603|0805|1206|SOT\d+|WSON-\d+|SC\d+)\b/i);
+
+    for (const ref of refs) {
+      if (isUnsafeKey(ref)) continue;
+      out[ref] = {
+        mpn,
+        mfg,
+        value: val,
+        tolerance: tolM ? tolM[1] : '',
+        voltage: voltM ? voltM[1].toUpperCase() : '',
+        dielectric: '',
+        package: pkgM ? pkgM[1].toUpperCase() : '',
+        desc,
+        status: 'POPULATED',
+        block: '',
+        library: '',
+        cell: '',
+        in_bom: true,
+        in_edif: false,
+        pin_count: 0,
+      };
+    }
+  }
+  return out;
+}
+
+function parseCsvToRowMaps(rawText, maxRows = MAX_XLSX_ROWS) {
+  const text = String(rawText || '').replace(/^\uFEFF/, '');
+  // Detect delimiter from first non-empty line (comma default, semicolon fallback)
+  let delim = ',';
+  const firstNonEmpty = text.split(/\r?\n/).find((l) => l.trim().length > 0) || '';
+  if (!firstNonEmpty.includes(',') && firstNonEmpty.includes(';')) {
+    delim = ';';
+  }
+  const rows = [];
+  let rowMap = new Map();
+  let colIdx = 0;
+  let cur = '';
+  let inQ = false;
+  let totalCells = 0;
+
+  const pushCell = () => {
+    const trimmed = cur.trim();
+    if (trimmed) {
+      rowMap.set(colIdx, trimmed);
+    }
+    colIdx++;
+    totalCells++;
+    if (totalCells > MAX_XLSX_CELLS) {
+      throw new Error(`BOM CSV cell count exceeds safety limit (${MAX_XLSX_CELLS}).`);
+    }
+    cur = '';
+  };
+
+  const pushRow = () => {
+    if (rowMap.size) {
+      rows.push(rowMap);
+      if (rows.length >= maxRows) return true;
+    }
+    rowMap = new Map();
+    colIdx = 0;
+    return false;
+  };
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '"') {
+      if (inQ && text[i + 1] === '"') {
+        cur += '"';
+        i++;
+      } else {
+        inQ = !inQ;
+      }
+    } else if (ch === delim && !inQ) {
+      pushCell();
+    } else if ((ch === '\n' || ch === '\r') && !inQ) {
+      if (ch === '\r' && text[i + 1] === '\n') i++;
+      pushCell();
+      if (pushRow()) break;
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.length > 0 || colIdx > 0) {
+    pushCell();
+    pushRow();
+  }
+  return rows;
+}
+
+async function parseBomCsvFile(file) {
+  const text = typeof file.text === 'function'
+    ? await file.text()
+    : new TextDecoder('utf-8').decode(await file.arrayBuffer());
+  const rows = parseCsvToRowMaps(text);
+  return mapBomRowsToDict(rows);
+}
+
 async function parseBomXlsxFile(file) {
+  if (String(file?.name || '').toLowerCase().endsWith('.csv')) {
+    return await parseBomCsvFile(file);
+  }
   const buf = await file.arrayBuffer();
   const zip = await parseZip(buf);
   const parser = new DOMParser();
@@ -6264,74 +6539,7 @@ async function parseBomXlsxFile(file) {
     }
   }
 
-  let headerIdx = -1;
-  const colMap = {};
-  for (let i = 0; i < rows.length; i++) {
-    const row = rows[i];
-    let hasHeader = false;
-    for (const val of row.values()) {
-      const cname = val.toLowerCase();
-      if (cname.includes('designator') || cname.includes('refdes')) {
-        hasHeader = true;
-        break;
-      }
-    }
-    if (hasHeader) {
-      headerIdx = i;
-      const sortedCols = Array.from(row.keys()).sort((a, b) => a - b);
-      for (const ci of sortedCols) {
-        const cname = row.get(ci).toLowerCase();
-        if (cname.includes('designator') || cname.includes('refdes')) colMap.refdes = ci;
-        else if (cname.includes('generic') || cname.includes('mpn')) colMap.mpn = ci;
-        else if (cname.includes('part number') && !cname.includes('generic') && colMap.partNum === undefined) colMap.partNum = ci;
-        else if (cname.includes('manufacturer') || cname.includes('mfg')) colMap.mfg = ci;
-        else if (cname.includes('description')) colMap.desc = ci;
-        else if (cname.includes('value')) colMap.value = ci;
-      }
-      break;
-    }
-  }
-  if (headerIdx < 0 || colMap.refdes === undefined) return {};
-
-  const out = Object.create(null);
-  for (let i = headerIdx + 1; i < rows.length; i++) {
-    const row = rows[i];
-    const refdesVal = row.get(colMap.refdes);
-    if (!refdesVal) continue;
-    const refs = expandRefdesList(refdesVal);
-    if (!refs.length) continue;
-    const partNum = colMap.partNum !== undefined ? (row.get(colMap.partNum) || '') : '';
-    let mpn = colMap.mpn !== undefined ? (row.get(colMap.mpn) || '') : '';
-    if (!mpn && partNum) mpn = partNum;
-    const val = colMap.value !== undefined ? (row.get(colMap.value) || '') : '';
-    const desc = colMap.desc !== undefined ? (row.get(colMap.desc) || '') : '';
-    const mfg = colMap.mfg !== undefined ? (row.get(colMap.mfg) || '') : '';
-    const tolM = desc.match(/\b(\d+(?:\.\d+)?%)\b/);
-    const voltM = desc.match(/\b(\d+(?:\.\d+)?V)\b/i);
-    const pkgM = desc.match(/\b(0201|0402|0603|0805|1206|SOT\d+|WSON-\d+|SC\d+)\b/i);
-
-    for (const ref of refs) {
-      if (isUnsafeKey(ref)) continue;
-      out[ref] = {
-        mpn,
-        mfg,
-        value: val,
-        tolerance: tolM ? tolM[1] : '',
-        voltage: voltM ? voltM[1].toUpperCase() : '',
-        dielectric: '',
-        package: pkgM ? pkgM[1].toUpperCase() : '',
-        desc,
-        status: 'POPULATED',
-        block: '',
-        library: '',
-        cell: '',
-        in_bom: true,
-        in_edif: false,
-        pin_count: 0,
-      };
-    }
-  }
-  return out;
+  return mapBomRowsToDict(rows);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -13234,10 +13442,15 @@ async function clearLocalOpfsData() {
 
 global.__XPROBE_PROCESSOR__ = {
   discoverDesignFiles,
+  isIgnoredDesignFile,
   classifyCczFile,
   isOdbZipFile,
   isGerberZipFile,
   isGerberFileName,
+  isPnpFileName,
+  looksLikePnp,
+  isPnpFile,
+  isBomCsvFile,
   isIpc2581File,
   isGencadFile,
   is3dModelFileName,
@@ -13246,6 +13459,8 @@ global.__XPROBE_PROCESSOR__ = {
   parse3dModelFile,
   detectFabricationFormat,
   parseFabricationFile,
+  parseBomXlsxFile,
+  parseBomCsvFile,
   isNetlistFile,
   parseNetlistFile,
   processDesignFilesOffline,

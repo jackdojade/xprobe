@@ -24603,19 +24603,25 @@ GEMINI_SHELL_JS = r"""
       };
       pump();
     });
+    const MAX_DROP_DEPTH = 8;
+    const MAX_DROP_FILES = 5000;
     const walkEntry = async (entry, depth = 0) => {
-      if (!entry || depth > 8) return;
+      if (!entry || depth > MAX_DROP_DEPTH || collected.length >= MAX_DROP_FILES) return;
+      const entryName = String(entry.name || '');
+      if (entryName === '__MACOSX' || entryName.startsWith('.') || entryName.startsWith('~$')) return;
       if (entry.isFile) {
         const f = await readFileEntry(entry);
-        if (f) collected.push(f);
+        if (f && collected.length < MAX_DROP_FILES) collected.push(f);
       } else if (entry.isDirectory) {
         const children = await readDirEntries(entry);
         for (const child of children) {
+          if (collected.length >= MAX_DROP_FILES) break;
           await walkEntry(child, depth + 1);
         }
       }
     };
     for (const entry of syncEntries) {
+      if (collected.length >= MAX_DROP_FILES) break;
       await walkEntry(entry, 0);
     }
     return collected.length >= fallbackFiles.length ? collected : fallbackFiles;
@@ -24795,18 +24801,33 @@ GEMINI_SHELL_JS = r"""
     if (!proc) return;
 
     const found = proc.discoverDesignFiles(allFiles);
+    const candidateFiles = typeof proc.isIgnoredDesignFile === 'function'
+      ? allFiles.filter((f) => !proc.isIgnoredDesignFile(f))
+      : allFiles;
     const allSlotKeys = ['sch', 'odb', 'bom', 'netlist', 'schCcz', 'pcbCcz', 'model3d', 'model3dLib'];
     let addedCount = 0;
+    let bomAddedFromFound = false;
+    let odbAddedFromFound = false;
     for (const key of allSlotKeys) {
       if (found.files[key]) {
+        if (
+          key === 'bom' &&
+          stagedFiles.bom &&
+          /\.xlsx$/i.test(stagedFiles.bom.name) &&
+          /\.csv$/i.test(found.files.bom.name)
+        ) {
+          continue;
+        }
         stagedFiles[key] = found.files[key];
         addedCount++;
+        if (key === 'bom') bomAddedFromFound = true;
+        if (key === 'odb') odbAddedFromFound = true;
       }
     }
 
     // Re-classify any PDF that actually embeds a 3D U3D/PRC stream into model3d instead of sch
     if (typeof proc.is3dPdfFile === 'function') {
-      for (const pf of allFiles) {
+      for (const pf of candidateFiles) {
         if (pf && /\.pdf$/i.test(pf.name)) {
           try {
             if (await proc.is3dPdfFile(pf)) {
@@ -24834,13 +24855,121 @@ GEMINI_SHELL_JS = r"""
       }
     }
 
-    // Also detect Fabrication output archives/files whose filename didn't match extension heuristics
-    if (!stagedFiles.odb && typeof proc.detectFabricationFormat === 'function') {
-      for (const zf of allFiles) {
-        if (zf && /\.(zip|xml|cvg|cad|gcd)$/i.test(zf.name) && zf !== found.files.odb) {
+    // Verify & detect Fabrication output archives/files by content sniffing before finalizing stagedFiles.odb
+    if (typeof proc.detectFabricationFormat === 'function') {
+      if (stagedFiles.odb && !stagedFiles.odb.isGerberSet && /\.(zip|xml|cvg|cad|gcd)$/i.test(stagedFiles.odb.name)) {
+        try {
+          const verifiedFmt = await proc.detectFabricationFormat(stagedFiles.odb);
+          if (!verifiedFmt) {
+            stagedFiles.odb = null;
+            if (odbAddedFromFound) {
+              addedCount = Math.max(0, addedCount - 1);
+              odbAddedFromFound = false;
+            }
+          }
+        } catch (_) {
+          stagedFiles.odb = null;
+          if (odbAddedFromFound) {
+            addedCount = Math.max(0, addedCount - 1);
+            odbAddedFromFound = false;
+          }
+        }
+      }
+      if (!stagedFiles.odb) {
+        for (const zf of candidateFiles) {
+          if (zf && /\.(zip|xml|cvg|cad|gcd)$/i.test(zf.name)) {
+            try {
+              if (await proc.detectFabricationFormat(zf)) {
+                stagedFiles.odb = zf;
+                addedCount++;
+                break;
+              }
+            } catch (_) {}
+          }
+        }
+      }
+    }
+
+    // Stage loose Pick & Place (.pos, .cpl, .xy, PnP .csv) into loose Gerber sets and disambiguate .csv BOMs
+    const loosePnpFiles = [];
+    const nonPnpCsvFiles = [];
+    for (const cf of candidateFiles) {
+      if (!cf || !cf.name) continue;
+      const isPnpExt = typeof proc.isPnpFileName === 'function'
+        ? proc.isPnpFileName(cf.name)
+        : /\.(pos|cpl|xy)$/i.test(cf.name);
+      const isCsv = /\.csv$/i.test(cf.name);
+      if (!isPnpExt && !isCsv) continue;
+      let matchedPnp = isPnpExt;
+      if (!matchedPnp && isCsv && typeof proc.isPnpFile === 'function') {
+        try { matchedPnp = await proc.isPnpFile(cf); } catch (_) { matchedPnp = false; }
+      }
+      if (matchedPnp) {
+        loosePnpFiles.push(cf);
+        if (stagedFiles.bom === cf) {
+          stagedFiles.bom = null;
+          if (bomAddedFromFound) {
+            addedCount = Math.max(0, addedCount - 1);
+            bomAddedFromFound = false;
+          }
+        }
+      } else if (isCsv) {
+        nonPnpCsvFiles.push(cf);
+      }
+    }
+
+    if (
+      loosePnpFiles.length &&
+      stagedFiles.odb &&
+      (stagedFiles.odb.isGerberSet ||
+        (typeof proc.isGerberFileName === 'function' && proc.isGerberFileName(stagedFiles.odb.name)))
+    ) {
+      const existingList = stagedFiles.odb.isGerberSet
+        ? [...stagedFiles.odb.files]
+        : [stagedFiles.odb];
+      const hasFile = (list, f) =>
+        list.some((x) => x === f || (x && f && x.name === f.name && (x.size || 0) === (f.size || 0)));
+      let attached = 0;
+      for (const pf of loosePnpFiles) {
+        if (!hasFile(existingList, pf)) {
+          existingList.push(pf);
+          attached++;
+        }
+      }
+      if (attached > 0) {
+        const baseLabel = found.rootFolder || (stagedFiles.odb.name ? stagedFiles.odb.name.replace(/_gerber_set.*$/, '') : 'gerber');
+        stagedFiles.odb = {
+          name: `${baseLabel}_gerber_set (${existingList.length} files)`,
+          isGerberSet: true,
+          files: existingList,
+          size: existingList.reduce((acc, gf) => acc + (gf.size || 0), 0),
+        };
+        addedCount += attached;
+      }
+    }
+
+    if (typeof proc.isBomCsvFile === 'function') {
+      if (stagedFiles.bom && /\.csv$/i.test(stagedFiles.bom.name)) {
+        let validCsvBom = false;
+        try { validCsvBom = await proc.isBomCsvFile(stagedFiles.bom); } catch (_) { validCsvBom = false; }
+        if (!validCsvBom) {
+          stagedFiles.bom = null;
+          if (bomAddedFromFound) {
+            addedCount = Math.max(0, addedCount - 1);
+            bomAddedFromFound = false;
+          }
+        }
+      }
+      if (!stagedFiles.bom && nonPnpCsvFiles.length) {
+        const orderedCsv = [...nonPnpCsvFiles].sort((a, b) => {
+          const aBom = a.name.toUpperCase().includes('BOM') ? 0 : 1;
+          const bBom = b.name.toUpperCase().includes('BOM') ? 0 : 1;
+          return aBom - bBom;
+        });
+        for (const cf of orderedCsv) {
           try {
-            if (await proc.detectFabricationFormat(zf)) {
-              stagedFiles.odb = zf;
+            if (await proc.isBomCsvFile(cf)) {
+              stagedFiles.bom = cf;
               addedCount++;
               break;
             }
@@ -24851,7 +24980,7 @@ GEMINI_SHELL_JS = r"""
 
     // Also detect Allegro / multi-format netlists packaged as .zip or .txt
     if (!stagedFiles.netlist && typeof proc.isNetlistFile === 'function') {
-      for (const nf of allFiles) {
+      for (const nf of candidateFiles) {
         if (nf && /\.(zip|txt)$/i.test(nf.name) && nf !== stagedFiles.odb && nf !== found.files.odb) {
           try {
             if (await proc.isNetlistFile(nf)) {
