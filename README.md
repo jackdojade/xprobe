@@ -5,7 +5,7 @@ Engineered by Viktar Hryhoryeu (with Google Gemini) | v1.14.11
 
 # xprobe
 
-**xprobe** is an offline Schematic, PCB, 3D model, and Live AR cross-probing app for hardware engineers. You can open **Siemens VisECAD** files (`*_SCH.ccz`, `*_PCB.ccz`), standard CAD outputs (Schematic `.pdf`, ODB++, IPC-2581, GenCAD, Gerber/Excellon, BOM `.xlsx`, and netlists), and optional 3D models (`.glb`, `.gltf`, `.step`, `.stpz`, `.u3d`, 3D `.pdf`, `.wrl`, `.ply`, `.stl`, `.brep`, `.xao`, `.emn/.emp`). The app does all parsing, rendering, camera tracking, and cross-probing locally on your device. No remote server, cloud upload, or terminal window is necessary.
+**xprobe** is an offline Schematic, PCB, 3D model, and Live AR cross-probing app for hardware engineers. You can open **native open EDA** files directly — **KiCad** (`.kicad_sch`, `.kicad_pcb`), **EAGLE / Fusion XML** (`.sch`, `.brd`), **EasyEDA** (`.esch`, `.epcb`), and **Specctra** (`.dsn`) — as well as **Siemens VisECAD** files (`*_SCH.ccz`, `*_PCB.ccz`), standard CAD outputs (Schematic `.pdf`, ODB++, IPC-2581, GenCAD, Gerber/Excellon, BOM `.xlsx`, and netlists), and optional 3D models (`.glb`, `.gltf`, `.step`, `.stpz`, `.u3d`, 3D `.pdf`, `.wrl`, `.ply`, `.stl`, `.brep`, `.xao`, `.emn/.emp`). The app does all parsing, rendering, camera tracking, and cross-probing locally on your device. No remote server, cloud upload, or terminal window is necessary.
 
 ## Repository Structure
 
