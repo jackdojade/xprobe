@@ -2493,8 +2493,10 @@ async function parseIpc2581File(file) {
   }
 
   const contentEl = xmlChild(root, 'Content');
+  const logisticHeaderEl = xmlChild(root, 'LogisticHeader');
   const ecadEl = xmlChild(root, 'Ecad');
   const bomEl = xmlChild(root, 'Bom');
+  const avlEls = xmlChildren(root, 'Avl');
   if (!ecadEl) throw new Error(`No <Ecad> section found in IPC-2581 file "${file.name}".`);
 
   const cadHeader = xmlChild(ecadEl, 'CadHeader');
@@ -2502,12 +2504,16 @@ async function parseIpc2581File(file) {
   const cadData = xmlChild(ecadEl, 'CadData');
   if (!cadData) throw new Error(`No <CadData> section found in IPC-2581 file "${file.name}".`);
 
-  // Dictionaries (in Content)
+  // ── Pass 1: Global Dictionaries, Enterprises, AVL, and BOM ────────────────
   const lineDescMap = new Map();
   const stdPrimMap = new Map();
   const userPrimMap = new Map();
+  const contentStepRefs = [];
 
   if (contentEl) {
+    for (const sr of xmlChildren(contentEl, 'StepRef')) {
+      if (sr.attrs.name) contentStepRefs.push(sr.attrs.name);
+    }
     const dLine = xmlChild(contentEl, 'DictionaryLineDesc');
     if (dLine) {
       const s = ipcUnitsScale(dLine.attrs.units || cadHeader?.attrs?.units);
@@ -2538,11 +2544,78 @@ async function parseIpc2581File(file) {
     }
   }
 
-  // Extract BOM metadata from <Bom>
+  // Enterprise lookup from <LogisticHeader><Enterprise>
+  const enterpriseMap = new Map();
+  if (logisticHeaderEl) {
+    for (const ent of xmlChildren(logisticHeaderEl, 'Enterprise')) {
+      const eid = ent.attrs.id || '';
+      const ename = ent.attrs.name || ent.attrs.code || eid;
+      if (eid && ename) enterpriseMap.set(eid, ename);
+      if (ent.attrs.code && ename && !enterpriseMap.has(ent.attrs.code)) {
+        enterpriseMap.set(ent.attrs.code, ename);
+      }
+    }
+  }
+
+  // Parse <Avl> to map OEMDesignNumber -> { mfg, mpn }
+  const avlMap = new Map();
+  for (const avlEl of avlEls) {
+    for (const item of xmlChildren(avlEl, 'AvlItem')) {
+      const oem = item.attrs.OEMDesignNumber || item.attrs.OEMDesignNumberRef || '';
+      if (!oem) continue;
+      let bestCandidate = null;
+      for (const vmpn of xmlChildren(item, 'AvlVmpn')) {
+        const chosen = String(vmpn.attrs.chosen || '').toLowerCase() === 'true';
+        const qualified = String(vmpn.attrs.qualified || 'true').toLowerCase() !== 'false';
+        const mpnEls = xmlChildren(vmpn, 'AvlMpn');
+        const vendorEls = xmlChildren(vmpn, 'AvlVendor');
+
+        let mpnName = vmpn.attrs.evplMpn || '';
+        let rank = Number.POSITIVE_INFINITY;
+        for (const me of mpnEls) {
+          const r = me.attrs.rank !== undefined ? parseFloat(me.attrs.rank) : Number.POSITIVE_INFINITY;
+          const rVal = Number.isFinite(r) ? r : Number.POSITIVE_INFINITY;
+          if (!mpnName || rVal < rank) {
+            if (me.attrs.name) mpnName = me.attrs.name;
+            rank = rVal;
+          }
+        }
+
+        let mfgName = '';
+        for (const ve of vendorEls) {
+          const ref = ve.attrs.enterpriseRef || '';
+          const resolved = (ref && enterpriseMap.get(ref)) || ve.attrs.name || ve.attrs.code || ref;
+          if (resolved) {
+            mfgName = resolved;
+            break;
+          }
+        }
+        if (!mfgName && vmpn.attrs.evplVendor) {
+          mfgName = enterpriseMap.get(vmpn.attrs.evplVendor) || vmpn.attrs.evplVendor;
+        }
+        if (!mpnName && !mfgName) continue;
+
+        const score = (chosen ? 4 : 0) + (qualified ? 2 : 0);
+        if (
+          !bestCandidate ||
+          score > bestCandidate.score ||
+          (score === bestCandidate.score && rank < bestCandidate.rank)
+        ) {
+          bestCandidate = { mfg: mfgName, mpn: mpnName, score, rank };
+        }
+      }
+      if (bestCandidate && !avlMap.has(oem)) {
+        avlMap.set(oem, { mfg: bestCandidate.mfg, mpn: bestCandidate.mpn });
+      }
+    }
+  }
+
+  // Extract BOM metadata from <Bom>, enriched with <Avl>
   const odbBom = Object.create(null);
   if (bomEl) {
     for (const item of xmlChildren(bomEl, 'BomItem')) {
       const oem = item.attrs.OEMDesignNumberRef || '';
+      const avlEntry = oem ? avlMap.get(oem) : null;
       const desc = item.attrs.description || '';
       const pinCnt = parseInt(item.attrs.pinCount || '0', 10) || 0;
       for (const rd of xmlChildren(item, 'RefDes')) {
@@ -2550,8 +2623,8 @@ async function parseIpc2581File(file) {
         if (!ref || isUnsafeKey(ref)) continue;
         const pop = String(rd.attrs.populate || 'true').toLowerCase() !== 'false';
         odbBom[ref] = {
-          mpn: oem,
-          mfg: '',
+          mpn: (avlEntry && avlEntry.mpn) || oem,
+          mfg: (avlEntry && avlEntry.mfg) || '',
           value: oem.split('_').pop() || '',
           tolerance: '',
           voltage: '',
@@ -2571,9 +2644,10 @@ async function parseIpc2581File(file) {
     }
   }
 
-  // Layer metadata from <CadData><Layer>
+  // ── Pass 2: Layer Metadata, <Span>, <Stackup>, and <Step> Indexing ────────
   const layerMeta = new Map();
   const layerOrder = [];
+  const layerSpans = new Map();
   const skipFuncs = new Set(['DIELPREG', 'DIELCORE', 'DIELBASE', 'DIELADH', 'COATINGNONCOND', 'COATINGCOND']);
   const copperFuncs = new Set(['CONDUCTOR', 'SIGNAL', 'PLANE', 'MIXED', 'POWER_GROUND', 'CONDFILM']);
 
@@ -2584,11 +2658,133 @@ async function parseIpc2581File(file) {
     const rawSide = (lEl.attrs.side || 'NONE').toUpperCase();
     layerMeta.set(lname, { name: lname, func, side: rawSide });
     layerOrder.push(lname);
+    const spanEl = xmlChild(lEl, 'Span');
+    if (spanEl) {
+      const fromL = spanEl.attrs.fromLayer || '';
+      const toL = spanEl.attrs.toLayer || '';
+      if (fromL || toL) {
+        layerSpans.set(lname, { start_layer: fromL, end_layer: toL });
+      }
+    }
   }
 
-  const stepEl = xmlChild(cadData, 'Step');
-  if (!stepEl) throw new Error(`No <Step> section found in IPC-2581 file "${file.name}".`);
-  const boardStep = stepEl.attrs.name || String(file.name || 'ipc2581').replace(/\.[^.]+$/, '');
+  // Also support direct <Span> children under <CadData> if present
+  for (const spEl of xmlChildren(cadData, 'Span')) {
+    const targetLayer = spEl.attrs.layerRef || spEl.attrs.drillLayerRef || spEl.attrs.name || '';
+    const fromL = spEl.attrs.fromLayer || '';
+    const toL = spEl.attrs.toLayer || '';
+    if (targetLayer && (fromL || toL) && !layerSpans.has(targetLayer)) {
+      layerSpans.set(targetLayer, { start_layer: fromL, end_layer: toL });
+    }
+  }
+
+  // Parse <Stackup> for canonical top-to-bottom physical layer ordering
+  const stackupOrder = [];
+  const stackupSeen = new Set();
+  const collectStackupLayers = (node) => {
+    if (!node || !node.children) return;
+    const directLayers = [];
+    for (let i = 0; i < node.children.length; i++) {
+      const ch = node.children[i];
+      if (ch.tag === 'StackupLayer') {
+        const seqRaw = ch.attrs.sequence;
+        const seqNum = seqRaw !== undefined ? parseFloat(seqRaw) : NaN;
+        directLayers.push({
+          ref: ch.attrs.layerOrGroupRef || ch.attrs.name || '',
+          seq: Number.isFinite(seqNum) ? seqNum : null,
+          idx: i,
+        });
+      }
+    }
+    if (directLayers.length) {
+      const hasSeq = directLayers.some((d) => d.seq !== null);
+      if (hasSeq) {
+        directLayers.sort((a, b) => {
+          const sa = a.seq !== null ? a.seq : Number.POSITIVE_INFINITY;
+          const sb = b.seq !== null ? b.seq : Number.POSITIVE_INFINITY;
+          return sa !== sb ? sa - sb : a.idx - b.idx;
+        });
+      }
+      for (const d of directLayers) {
+        if (d.ref && !stackupSeen.has(d.ref)) {
+          stackupSeen.add(d.ref);
+          stackupOrder.push(d.ref);
+        }
+      }
+    }
+    for (const ch of node.children) {
+      if (ch.tag === 'StackupGroup') collectStackupLayers(ch);
+    }
+  };
+  for (const suEl of xmlChildren(cadData, 'Stackup')) {
+    collectStackupLayers(suEl);
+  }
+
+  const canonicalLayerOrder = [
+    ...stackupOrder,
+    ...layerOrder.filter((k) => !stackupSeen.has(k)),
+  ];
+  const canonicalLayerRank = new Map();
+  for (let i = 0; i < canonicalLayerOrder.length; i++) {
+    canonicalLayerRank.set(canonicalLayerOrder[i], i);
+  }
+  const canonicalCopperOrder = canonicalLayerOrder.filter((k) => {
+    const lm = layerMeta.get(k);
+    return lm && copperFuncs.has(lm.func);
+  });
+  const canonicalTopCopper = canonicalCopperOrder[0] || '';
+  const canonicalBotCopper =
+    canonicalCopperOrder.length >= 2
+      ? canonicalCopperOrder[canonicalCopperOrder.length - 1]
+      : canonicalTopCopper;
+
+  // Index all <Step> elements under <CadData>
+  const allSteps = xmlChildren(cadData, 'Step');
+  if (!allSteps.length) throw new Error(`No <Step> section found in IPC-2581 file "${file.name}".`);
+  const stepMap = new Map();
+  const referencedSteps = new Set();
+  for (const sEl of allSteps) {
+    const sName = sEl.attrs.name || '';
+    if (sName && !stepMap.has(sName)) stepMap.set(sName, sEl);
+    for (const sr of xmlChildren(sEl, 'StepRepeat')) {
+      if (sr.attrs.stepRef) referencedSteps.add(sr.attrs.stepRef);
+    }
+  }
+
+  // Select root <Step>: prefer top-level step containing <StepRepeat>, then <Content><StepRef>, then first unreferenced <Step>
+  let rootStepEl = null;
+  for (const sEl of allSteps) {
+    const sName = sEl.attrs.name || '';
+    if (!referencedSteps.has(sName) && xmlChildren(sEl, 'StepRepeat').length > 0) {
+      rootStepEl = sEl;
+      break;
+    }
+  }
+  if (!rootStepEl) {
+    for (const srName of contentStepRefs) {
+      if (stepMap.has(srName) && !referencedSteps.has(srName)) {
+        rootStepEl = stepMap.get(srName);
+        break;
+      }
+    }
+  }
+  if (!rootStepEl) {
+    rootStepEl = allSteps.find((sEl) => !referencedSteps.has(sEl.attrs.name || '')) || allSteps[0];
+  }
+  const boardStep = rootStepEl.attrs.name || String(file.name || 'ipc2581').replace(/\.[^.]+$/, '');
+
+  // ── Geometry & Transform Helpers ──────────────────────────────────────────
+  const composeXform = (parent, child) => {
+    const [rx, ry] = rotatePointCcw(child.tx, child.ty, parent.rot, parent.mirror);
+    const rot = parent.mirror ? parent.rot - child.rot : parent.rot + child.rot;
+    const mirror = parent.mirror ? !child.mirror : child.mirror;
+    return {
+      tx: parent.tx + rx,
+      ty: parent.ty + ry,
+      rot: ((rot % 360) + 360) % 360,
+      mirror,
+    };
+  };
 
   const readPolyPoints = (polyNode, scale, tx = 0, ty = 0, ccwRot = 0, mirrorX = false) => {
     const pts = [];
@@ -2613,7 +2809,7 @@ async function parseIpc2581File(file) {
         const cy = parseFloat(ch.attrs.centerY || '0') || 0;
         const cw = String(ch.attrs.clockwise || 'false').toLowerCase() === 'true';
         const arcPts = interpolateArc(curX, curY, nx, ny, cx, cy, cw, 15.0);
-        for (let k = 1; k < arcPts.length; k++) pts.push(xform(arcPts[k][0], arcPts[k][1]));
+        for (let k = 0; k < arcPts.length; k++) pts.push(xform(arcPts[k][0], arcPts[k][1]));
         curX = nx;
         curY = ny;
       }
@@ -2621,25 +2817,8 @@ async function parseIpc2581File(file) {
     return pts;
   };
 
-  // Profile
-  const profileContours = [];
-  const profileEl = xmlChild(stepEl, 'Profile');
-  if (profileEl) {
-    for (const polyEl of xmlChildren(profileEl, 'Polygon')) {
-      const pts = readPolyPoints(polyEl, cadScale);
-      if (pts.length >= 3) profileContours.push({ i: 1, pts });
-    }
-    for (const cutEl of xmlChildren(profileEl, 'Cutout')) {
-      const pts = readPolyPoints(cutEl, cadScale);
-      if (pts.length >= 3) profileContours.push({ i: 0, pts });
-    }
-  }
-
-  // Packages (for component outlines)
-  const pkgBboxMap = new Map();
-  for (const pkgEl of xmlChildren(stepEl, 'Package')) {
-    const pname = pkgEl.attrs.name || '';
-    if (!pname) continue;
+  // Pre-index <Package> (outline + <Pin>) and <PadStackDef> across steps & CadData
+  const parsePackageNode = (pkgEl) => {
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     const outlineEl = xmlChild(pkgEl, 'Outline');
     if (outlineEl) {
@@ -2654,96 +2833,208 @@ async function parseIpc2581File(file) {
         }
       }
     }
-    if (Number.isFinite(minX)) {
-      pkgBboxMap.set(pname, { minX, minY, maxX, maxY });
-    }
-  }
-
-  // Components
-  const compMap = new Map();
-  const components = [];
-  for (const cEl of xmlChildren(stepEl, 'Component')) {
-    const refdes = cEl.attrs.refDes || '';
-    if (!refdes) continue;
-    const pkgRef = cEl.attrs.packageRef || '';
-    const part = cEl.attrs.part || '';
-    const lRef = cEl.attrs.layerRef || '';
-    const locEl = xmlChild(cEl, 'Location');
-    const xfEl = xmlChild(cEl, 'Xform');
-    const cx = (parseFloat(locEl?.attrs?.x || '0') || 0) * cadScale;
-    const cy = (parseFloat(locEl?.attrs?.y || '0') || 0) * cadScale;
-    const ccwRot = parseFloat(xfEl?.attrs?.rotation || '0') || 0;
-    const mirror = String(xfEl?.attrs?.mirror || 'false').toLowerCase() === 'true';
-    const lm = layerMeta.get(lRef);
-    const side = lm?.side === 'BOTTOM' || mirror || /^b[._]/i.test(lRef) ? 'bot' : 'top';
-    const cwRot = roundNum((-ccwRot % 360 + 360) % 360, 2);
-
-    const pb = pkgBboxMap.get(pkgRef) || { minX: -0.5, minY: -0.5, maxX: 0.5, maxY: 0.5 };
-    const corners = [
-      [pb.minX, pb.minY],
-      [pb.maxX, pb.minY],
-      [pb.maxX, pb.maxY],
-      [pb.minX, pb.maxY],
-    ];
-    const poly = corners.map(([lx, ly]) => {
-      const [rx, ry] = rotatePointCcw(lx, ly, ccwRot, mirror);
-      return [roundNum(cx + rx), roundNum(cy + ry)];
-    });
-    const xs = poly.map((p) => p[0]);
-    const ys = poly.map((p) => p[1]);
-
-    const compObj = {
-      refdes,
-      side,
-      x: roundNum(cx),
-      y: roundNum(cy),
-      rot: cwRot,
-      pkg: pkgRef,
-      part,
-      bbox: [roundNum(Math.min(...xs)), roundNum(Math.min(...ys)), roundNum(Math.max(...xs)), roundNum(Math.max(...ys))],
-      poly,
-      pins: [],
-      nets: [],
-    };
-    Object.defineProperty(compObj, '_pinMap', { value: new Map(), enumerable: false });
-    components.push(compObj);
-    compMap.set(refdes, compObj);
-
-    if (!isUnsafeKey(refdes) && !Object.prototype.hasOwnProperty.call(odbBom, refdes)) {
-      odbBom[refdes] = {
-        mpn: part,
-        mfg: '',
-        value: part.split('_').pop() || '',
-        tolerance: '',
-        voltage: '',
-        dielectric: '',
-        package: pkgRef,
-        desc: '',
-        status: 'POPULATED',
-        block: '',
-        library: '',
-        cell: pkgRef,
-        dxdb_lib: '',
-        in_bom: false,
-        in_odb: true,
-        pin_count: 0,
-      };
-    }
-  }
-
-  const netReg = createNetRegistry();
-  // Optional <LogicalNet> pin-to-net mapping
-  const logicalPinNet = new Map();
-  for (const lnEl of xmlChildren(stepEl, 'LogicalNet')) {
-    const nName = lnEl.attrs.name || '';
-    if (!nName) continue;
-    netReg.getOrAdd(nName);
-    for (const pr of xmlChildren(lnEl, 'PinRef')) {
-      if (pr.attrs.componentRef && pr.attrs.pin) {
-        logicalPinNet.set(`${pr.attrs.componentRef}\0${pr.attrs.pin}`, nName);
+    const pins = [];
+    for (const pinEl of xmlChildren(pkgEl, 'Pin')) {
+      const pinName = pinEl.attrs.number || pinEl.attrs.name || pinEl.attrs.cadPin || '';
+      if (!pinName) continue;
+      const locEl = xmlChild(pinEl, 'Location');
+      const px = (parseFloat(locEl?.attrs?.x || '0') || 0) * cadScale;
+      const py = (parseFloat(locEl?.attrs?.y || '0') || 0) * cadScale;
+      pins.push({ pin: pinName, x: px, y: py });
+      if (!Number.isFinite(minX)) {
+        // Track pin extent only if outline is absent later
       }
     }
+    if (!Number.isFinite(minX) && pins.length) {
+      for (const p of pins) {
+        if (p.x < minX) minX = p.x;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.y > maxY) maxY = p.y;
+      }
+      minX -= 0.25;
+      minY -= 0.25;
+      maxX += 0.25;
+      maxY += 0.25;
+    }
+    return {
+      bbox: Number.isFinite(minX) ? { minX, minY, maxX, maxY } : null,
+      pins,
+    };
+  };
+
+  const parsePadStackDefNode = (psdEl) => {
+    const pads = [];
+    const holes = [];
+    for (const ch of psdEl.children) {
+      if (ch.tag === 'PadstackPadDef' || ch.tag === 'PadStackPadDef') {
+        const layerRef = ch.attrs.layerRef || '';
+        const padUse = (ch.attrs.padUse || 'REGULAR').toUpperCase();
+        if (!layerRef || padUse === 'ANTIPAD') continue;
+        const locEl = xmlChild(ch, 'Location');
+        const xfEl = xmlChild(ch, 'Xform');
+        const lx = (parseFloat(locEl?.attrs?.x || '0') || 0) * cadScale;
+        const ly = (parseFloat(locEl?.attrs?.y || '0') || 0) * cadScale;
+        const rot = parseFloat(xfEl?.attrs?.rotation || '0') || 0;
+        const mirror = String(xfEl?.attrs?.mirror || 'false').toLowerCase() === 'true';
+        const geomNodes = ch.children.filter((c) => c.tag !== 'Location' && c.tag !== 'Xform');
+        pads.push({ layerRef, padUse, lx, ly, rot, mirror, geomNodes });
+      } else if (ch.tag === 'PadstackHoleDef' || ch.tag === 'PadStackHoleDef') {
+        const diameter = (parseFloat(ch.attrs.diameter || '0') || 0) * cadScale;
+        if (diameter <= 0) continue;
+        const hx = (parseFloat(ch.attrs.x || '0') || 0) * cadScale;
+        const hy = (parseFloat(ch.attrs.y || '0') || 0) * cadScale;
+        const platingStatus = (ch.attrs.platingStatus || 'PLATED').toUpperCase();
+        const spanEl = xmlChild(ch, 'Span');
+        const fromLayer = spanEl?.attrs?.fromLayer || ch.attrs.fromLayer || '';
+        const toLayer = spanEl?.attrs?.toLayer || ch.attrs.toLayer || '';
+        holes.push({
+          name: ch.attrs.name || '',
+          diameter,
+          x: hx,
+          y: hy,
+          platingStatus,
+          fromLayer,
+          toLayer,
+        });
+      }
+    }
+    return { name: psdEl.attrs.name || '', pads, holes };
+  };
+
+  const globalPkgMap = new Map();
+  const stepPkgMaps = new Map();
+  const globalPadStackDefMap = new Map();
+  const stepPadStackDefMaps = new Map();
+
+  for (const psdEl of xmlChildren(cadData, 'PadStackDef')) {
+    const pname = psdEl.attrs.name || '';
+    if (pname) globalPadStackDefMap.set(pname, parsePadStackDefNode(psdEl));
   }
+  for (const sEl of allSteps) {
+    const sPkgs = new Map();
+    for (const pkgEl of xmlChildren(sEl, 'Package')) {
+      const pname = pkgEl.attrs.name || '';
+      if (!pname) continue;
+      const parsed = parsePackageNode(pkgEl);
+      sPkgs.set(pname, parsed);
+      if (!globalPkgMap.has(pname)) globalPkgMap.set(pname, parsed);
+    }
+    stepPkgMaps.set(sEl, sPkgs);
+
+    const sPsds = new Map();
+    for (const psdEl of xmlChildren(sEl, 'PadStackDef')) {
+      const pname = psdEl.attrs.name || '';
+      if (!pname) continue;
+      const parsed = parsePadStackDefNode(psdEl);
+      sPsds.set(pname, parsed);
+      if (!globalPadStackDefMap.has(pname)) globalPadStackDefMap.set(pname, parsed);
+    }
+    stepPadStackDefMaps.set(sEl, sPsds);
+  }
+
+  // ── Pass 3: Shared Output Containers & Geometry Emitters ──────────────────
+  const profileContours = [];
+  const rootHasProfile = Boolean(xmlChild(rootStepEl, 'Profile'));
+  const compMap = new Map();
+  const components = [];
+  const netReg = createNetRegistry();
+  const pinNetMap = new Map();
+  const phyNetPointMap = new Map();
+  const layerBuckets = new Map();
+
+  const getOrCreateBucket = (lRef) => {
+    let bucket = layerBuckets.get(lRef);
+    if (!bucket) {
+      bucket = { name: lRef, pads: [], lines: [], arcs: [], polys: [] };
+      layerBuckets.set(lRef, bucket);
+    }
+    return bucket;
+  };
+
+  const lookupPhyNet = (lRef, x, y) => {
+    const rx = roundNum(x);
+    const ry = roundNum(y);
+    return phyNetPointMap.get(`${lRef}\0${rx}\0${ry}`) || phyNetPointMap.get(`*\0${rx}\0${ry}`) || '';
+  };
+
+  const resolveDrillLayerForHole = (holeDef, psd) => {
+    let fromL = holeDef.fromLayer || '';
+    let toL = holeDef.toLayer || '';
+    if (!fromL || !toL) {
+      // Infer copper span from PadstackPadDef copper layers in canonical stackup order
+      const padCopperLayers = [];
+      const seen = new Set();
+      for (const p of psd.pads) {
+        const lm = layerMeta.get(p.layerRef);
+        if (lm && copperFuncs.has(lm.func) && !seen.has(p.layerRef)) {
+          seen.add(p.layerRef);
+          padCopperLayers.push(p.layerRef);
+        }
+      }
+      if (padCopperLayers.length >= 2) {
+        padCopperLayers.sort((a, b) => {
+          const ra = canonicalLayerRank.has(a) ? canonicalLayerRank.get(a) : Number.POSITIVE_INFINITY;
+          const rb = canonicalLayerRank.has(b) ? canonicalLayerRank.get(b) : Number.POSITIVE_INFINITY;
+          return ra - rb;
+        });
+        fromL = fromL || padCopperLayers[0];
+        toL = toL || padCopperLayers[padCopperLayers.length - 1];
+      } else if (padCopperLayers.length === 1) {
+        fromL = fromL || padCopperLayers[0];
+        toL = toL || padCopperLayers[0];
+      } else {
+        fromL = fromL || canonicalTopCopper;
+        toL = toL || canonicalBotCopper;
+      }
+    }
+
+    // Try to match an existing declared DRILL layer with the exact same span
+    let fallbackUnspannedDrill = '';
+    for (const lname of canonicalLayerOrder) {
+      const lm = layerMeta.get(lname);
+      if (!lm || lm.func !== 'DRILL') continue;
+      const sp = layerSpans.get(lname);
+      if (sp && sp.start_layer && sp.end_layer) {
+        if (
+          (sp.start_layer === fromL && sp.end_layer === toL) ||
+          (sp.start_layer === toL && sp.end_layer === fromL)
+        ) {
+          return lname;
+        }
+      } else if (!fallbackUnspannedDrill) {
+        fallbackUnspannedDrill = lname;
+      }
+    }
+
+    // If full-board through-hole (or no distinct blind/buried span), reuse an unspanned DRILL layer
+    const isFullSpan =
+      (!fromL && !toL) ||
+      (fromL === canonicalTopCopper && toL === canonicalBotCopper) ||
+      (fromL === canonicalBotCopper && toL === canonicalTopCopper);
+    if (isFullSpan && fallbackUnspannedDrill) {
+      if (fromL && toL && !layerSpans.has(fallbackUnspannedDrill)) {
+        layerSpans.set(fallbackUnspannedDrill, { start_layer: fromL, end_layer: toL });
+      }
+      return fallbackUnspannedDrill;
+    }
+
+    // Otherwise create or reuse a span-tagged drill layer
+    const drillName =
+      fromL && toL
+        ? fromL === toL
+          ? `DRILL_${fromL}`
+          : `DRILL_${fromL}_${toL}`
+        : 'DRILL';
+    if (!layerMeta.has(drillName)) {
+      layerMeta.set(drillName, { name: drillName, func: 'DRILL', side: 'ALL' });
+      layerOrder.push(drillName);
+    }
+    if ((fromL || toL) && !layerSpans.has(drillName)) {
+      layerSpans.set(drillName, { start_layer: fromL, end_layer: toL });
+    }
+    return drillName;
+  };
 
   const getLineWidth = (node, scale) => {
     const refEl = xmlChild(node, 'LineDescRef');
@@ -2757,11 +3048,13 @@ async function parseIpc2581File(file) {
   const IPC2581_MAX_PRIMITIVES_PER_FILE = 250000;
   const IPC2581_MAX_EXPANSION_VISITS = 10000;
   const IPC2581_MAX_EXPANSION_PRIMITIVES = 10000;
+  const IPC2581_MAX_STEP_REPEAT_DEPTH = 8;
   let totalGeomVisits = 0;
   let totalEmittedPrimitives = 0;
   let fileBudgetExceeded = false;
   let expansionBudgetExceededCount = 0;
   let cycleSkippedCount = 0;
+  let stepCycleSkippedCount = 0;
 
   const canEmitPrimitive = (expState, depth) => {
     if (fileBudgetExceeded) return false;
@@ -2794,7 +3087,7 @@ async function parseIpc2581File(file) {
     }
   };
 
-  const emitStandardPrim = (primNode, scale, bucket, wx, wy, ccwRot, netIdx, isVia, expState = null, depth = 0) => {
+  const emitStandardPrim = (primNode, scale, bucket, wx, wy, ccwRot, mirrorX, netIdx, isVia, expState = null, depth = 0) => {
     if (!primNode || !canEmitPrimitive(expState, depth)) return;
     const t = primNode.tag;
     const cwRot = roundNum((-ccwRot % 360 + 360) % 360, 1);
@@ -2824,7 +3117,7 @@ async function parseIpc2581File(file) {
       const x2 = (parseFloat(primNode.attrs.upperRightX || '0') || 0) * scale;
       const y2 = (parseFloat(primNode.attrs.upperRightY || '0') || 0) * scale;
       const w = Math.abs(x2 - x1), h = Math.abs(y2 - y1);
-      const [rx, ry] = rotatePointCcw((x1 + x2) * 0.5, (y1 + y2) * 0.5, ccwRot, false);
+      const [rx, ry] = rotatePointCcw((x1 + x2) * 0.5, (y1 + y2) * 0.5, ccwRot, mirrorX);
       if (w > 0 && h > 0) {
         bucket.pads.push([roundNum(wx + rx), roundNum(wy + ry), 1, roundNum(w), roundNum(h), cwRot, netIdx, isVia ? 1 : 0]);
         recordEmittedPrimitive(expState, depth);
@@ -2847,10 +3140,10 @@ async function parseIpc2581File(file) {
       const contours = [];
       for (const ch of primNode.children) {
         if (ch.tag === 'Polygon') {
-          const pts = readPolyPoints(ch, scale, wx, wy, ccwRot, false);
+          const pts = readPolyPoints(ch, scale, wx, wy, ccwRot, mirrorX);
           if (pts.length >= 3) contours.push({ i: 1, pts });
         } else if (ch.tag === 'Cutout') {
-          const pts = readPolyPoints(ch, scale, wx, wy, ccwRot, false);
+          const pts = readPolyPoints(ch, scale, wx, wy, ccwRot, mirrorX);
           if (pts.length >= 3) contours.push({ i: 0, pts });
         }
       }
@@ -2859,7 +3152,7 @@ async function parseIpc2581File(file) {
         recordEmittedPrimitive(expState, depth);
       }
     } else if (t === 'Polygon') {
-      const pts = readPolyPoints(primNode, scale, wx, wy, ccwRot, false);
+      const pts = readPolyPoints(primNode, scale, wx, wy, ccwRot, mirrorX);
       if (pts.length >= 3) {
         bucket.polys.push({ n: netIdx, c: [{ i: 1, pts }] });
         recordEmittedPrimitive(expState, depth);
@@ -2924,7 +3217,7 @@ async function parseIpc2581File(file) {
       }
     } else if (t === 'StandardPrimitiveRef') {
       const entry = stdPrimMap.get(node.attrs.id);
-      if (entry) emitStandardPrim(entry.node, entry.scale, bucket, ox, oy, ccwRot, netIdx, isVia, localExp, depth);
+      if (entry) emitStandardPrim(entry.node, entry.scale, bucket, ox, oy, ccwRot, mirrorX, netIdx, isVia, localExp, depth);
     } else if (t === 'Line') {
       if (!canEmitPrimitive(localExp, depth)) return;
       const lw = Math.max(getLineWidth(node, scale), 0.02);
@@ -2974,95 +3267,444 @@ async function parseIpc2581File(file) {
         recordEmittedPrimitive(localExp, depth);
       }
     } else {
-      emitStandardPrim(node, scale, bucket, ox, oy, ccwRot, netIdx, isVia, localExp, depth);
+      emitStandardPrim(node, scale, bucket, ox, oy, ccwRot, mirrorX, netIdx, isVia, localExp, depth);
     }
   };
 
-  // Parse <LayerFeature>
-  const layerBuckets = new Map();
-  for (const lf of xmlChildren(stepEl, 'LayerFeature')) {
-    const lRef = lf.attrs.layerRef || '';
-    if (!lRef) continue;
-    const lm = layerMeta.get(lRef);
-    if (lm && skipFuncs.has(lm.func)) continue;
-    const isCopper = lm ? copperFuncs.has(lm.func) : false;
-
-    let bucket = layerBuckets.get(lRef);
-    if (!bucket) {
-      bucket = { name: lRef, pads: [], lines: [], arcs: [], polys: [] };
-      layerBuckets.set(lRef, bucket);
+  // Recursive <Step> & <StepRepeat> semantic resolver
+  const processStep = (stepEl, stepXform, depth, activeSteps, refdesSuffix) => {
+    if (!stepEl || fileBudgetExceeded) return;
+    if (depth > IPC2581_MAX_STEP_REPEAT_DEPTH) {
+      stepCycleSkippedCount++;
+      return;
     }
+    const stepName = stepEl.attrs.name || `#step_${depth}`;
+    if (activeSteps.has(stepName)) {
+      stepCycleSkippedCount++;
+      return;
+    }
+    activeSteps.add(stepName);
 
-    for (const setEl of xmlChildren(lf, 'Set')) {
-      const setNetName = setEl.attrs.net || '';
-      const netIdx = netReg.getOrAdd(setNetName);
-      const isVia = String(setEl.attrs.padUsage || '').toUpperCase() === 'VIA';
+    try {
+      const mapRefDes = (rawRef) => (refdesSuffix ? `${rawRef}${refdesSuffix}` : rawRef);
+      const localPkgMap = stepPkgMaps.get(stepEl) || globalPkgMap;
+      const localPsdMap = stepPadStackDefMaps.get(stepEl) || globalPadStackDefMap;
 
-      for (const ch of setEl.children) {
-        if (ch.tag === 'Pad') {
-          const loc = xmlChild(ch, 'Location');
-          const xf = xmlChild(ch, 'Xform');
-          const px = (parseFloat(loc?.attrs?.x || '0') || 0) * cadScale;
-          const py = (parseFloat(loc?.attrs?.y || '0') || 0) * cadScale;
-          const prot = parseFloat(xf?.attrs?.rotation || '0') || 0;
-          const pmir = String(xf?.attrs?.mirror || 'false').toLowerCase() === 'true';
-
-          for (const pc of ch.children) {
-            if (pc.tag === 'Location' || pc.tag === 'Xform' || pc.tag === 'PinRef') continue;
-            emitGeometryNode(pc, cadScale, bucket, px, py, prot, pmir, netIdx, isVia, 0);
-          }
-
-          const pinRef = xmlChild(ch, 'PinRef');
-          if (pinRef && pinRef.attrs.componentRef && pinRef.attrs.pin) {
-            const comp = compMap.get(pinRef.attrs.componentRef);
-            if (comp) {
-              const pinName = pinRef.attrs.pin;
-              const pNet = setNetName || logicalPinNet.get(`${comp.refdes}\0${pinName}`) || '';
-              const existing = comp._pinMap.get(pinName);
-              if (!existing || (isCopper && !existing._copper) || (!existing.net && pNet)) {
-                comp._pinMap.set(pinName, {
-                  pin: pinName,
-                  x: roundNum(px),
-                  y: roundNum(py),
-                  net: pNet !== '$NONE$' ? pNet : '',
-                  _copper: isCopper,
-                });
-              }
-              if (pNet && pNet !== '$NONE$' && !comp.nets.includes(pNet)) {
-                comp.nets.push(pNet);
-              }
-            }
-          }
-        } else if (ch.tag === 'Hole') {
-          if (canEmitPrimitive(null, 0)) {
-            const hx = (parseFloat(ch.attrs.x || '0') || 0) * cadScale;
-            const hy = (parseFloat(ch.attrs.y || '0') || 0) * cadScale;
-            const hd = (parseFloat(ch.attrs.diameter || '0') || 0) * cadScale;
-            const hVia = String(ch.attrs.platingStatus || '').toUpperCase() === 'VIA' ? 1 : 0;
-            if (hd > 0) {
-              bucket.pads.push([roundNum(hx), roundNum(hy), 0, roundNum(hd), roundNum(hd), 0, netIdx, hVia]);
-              recordEmittedPrimitive(null, 0);
-            }
-          }
-        } else if (ch.tag === 'Features') {
-          const loc = xmlChild(ch, 'Location');
-          const xf = xmlChild(ch, 'Xform');
-          const fx = (parseFloat(loc?.attrs?.x || '0') || 0) * cadScale;
-          const fy = (parseFloat(loc?.attrs?.y || '0') || 0) * cadScale;
-          const frot = parseFloat(xf?.attrs?.rotation || '0') || 0;
-          const fmir = String(xf?.attrs?.mirror || 'false').toLowerCase() === 'true';
-          for (const fc of ch.children) {
-            if (fc.tag === 'Location' || fc.tag === 'Xform') continue;
-            emitGeometryNode(fc, cadScale, bucket, fx, fy, frot, fmir, netIdx, isVia, 0);
+      // 3a. Nets: <LogicalNet> + <PhyNetGroup>
+      for (const lnEl of xmlChildren(stepEl, 'LogicalNet')) {
+        const nName = lnEl.attrs.name || '';
+        if (!nName) continue;
+        netReg.getOrAdd(nName);
+        for (const pr of xmlChildren(lnEl, 'PinRef')) {
+          if (pr.attrs.componentRef && pr.attrs.pin) {
+            pinNetMap.set(`${mapRefDes(pr.attrs.componentRef)}\0${pr.attrs.pin}`, nName);
           }
         }
       }
-    }
-  }
 
-  if (cycleSkippedCount > 0 || fileBudgetExceeded || expansionBudgetExceededCount > 0) {
+      for (const pngEl of xmlChildren(stepEl, 'PhyNetGroup')) {
+        for (const pnEl of xmlChildren(pngEl, 'PhyNet')) {
+          const nName = pnEl.attrs.name || '';
+          if (!nName) continue;
+          netReg.getOrAdd(nName);
+          for (const pr of xmlChildren(pnEl, 'PinRef')) {
+            if (pr.attrs.componentRef && pr.attrs.pin) {
+              pinNetMap.set(`${mapRefDes(pr.attrs.componentRef)}\0${pr.attrs.pin}`, nName);
+            }
+          }
+          for (const ptEl of xmlChildren(pnEl, 'PhyNetPoint')) {
+            const pRefEl = xmlChild(ptEl, 'PinRef');
+            const compRef = ptEl.attrs.componentRef || pRefEl?.attrs?.componentRef || '';
+            const pinName = ptEl.attrs.pin || pRefEl?.attrs?.pin || '';
+            if (compRef && pinName) {
+              pinNetMap.set(`${mapRefDes(compRef)}\0${pinName}`, nName);
+            }
+            if (ptEl.attrs.x !== undefined && ptEl.attrs.y !== undefined) {
+              const lx = (parseFloat(ptEl.attrs.x) || 0) * cadScale;
+              const ly = (parseFloat(ptEl.attrs.y) || 0) * cadScale;
+              const [rx, ry] = rotatePointCcw(lx, ly, stepXform.rot, stepXform.mirror);
+              const wx = roundNum(stepXform.tx + rx);
+              const wy = roundNum(stepXform.ty + ry);
+              const lRef = ptEl.attrs.layerRef || '';
+              if (lRef) phyNetPointMap.set(`${lRef}\0${wx}\0${wy}`, nName);
+              phyNetPointMap.set(`*\0${wx}\0${wy}`, nName);
+            }
+          }
+        }
+      }
+
+      // 3b. <Profile>
+      if (depth === 0 || !rootHasProfile) {
+        const profileEl = xmlChild(stepEl, 'Profile');
+        if (profileEl) {
+          for (const polyEl of xmlChildren(profileEl, 'Polygon')) {
+            const pts = readPolyPoints(polyEl, cadScale, stepXform.tx, stepXform.ty, stepXform.rot, stepXform.mirror);
+            if (pts.length >= 3) profileContours.push({ i: 1, pts });
+          }
+          for (const cutEl of xmlChildren(profileEl, 'Cutout')) {
+            const pts = readPolyPoints(cutEl, cadScale, stepXform.tx, stepXform.ty, stepXform.rot, stepXform.mirror);
+            if (pts.length >= 3) profileContours.push({ i: 0, pts });
+          }
+        }
+      }
+
+      // 3c. <Component> + <Package><Pin> expansion
+      for (const cEl of xmlChildren(stepEl, 'Component')) {
+        const rawRefdes = cEl.attrs.refDes || '';
+        if (!rawRefdes) continue;
+        let refdes = mapRefDes(rawRefdes);
+        if (compMap.has(refdes)) {
+          let dupIdx = 2;
+          while (compMap.has(`${refdes}_${dupIdx}`)) dupIdx++;
+          refdes = `${refdes}_${dupIdx}`;
+        }
+        const pkgRef = cEl.attrs.packageRef || '';
+        const part = cEl.attrs.part || '';
+        const lRef = cEl.attrs.layerRef || '';
+        const locEl = xmlChild(cEl, 'Location');
+        const xfEl = xmlChild(cEl, 'Xform');
+        const cx = (parseFloat(locEl?.attrs?.x || '0') || 0) * cadScale;
+        const cy = (parseFloat(locEl?.attrs?.y || '0') || 0) * cadScale;
+        const ccwRot = parseFloat(xfEl?.attrs?.rotation || '0') || 0;
+        const mirror = String(xfEl?.attrs?.mirror || 'false').toLowerCase() === 'true';
+        const compXform = composeXform(stepXform, { tx: cx, ty: cy, rot: ccwRot, mirror });
+
+        const lm = layerMeta.get(lRef);
+        const side = lm?.side === 'BOTTOM' || compXform.mirror || /^b[._]/i.test(lRef) ? 'bot' : 'top';
+        const cwRot = roundNum((-compXform.rot % 360 + 360) % 360, 2);
+
+        const pkgInfo = localPkgMap.get(pkgRef) || globalPkgMap.get(pkgRef) || null;
+        const pb = pkgInfo?.bbox || { minX: -0.5, minY: -0.5, maxX: 0.5, maxY: 0.5 };
+        const corners = [
+          [pb.minX, pb.minY],
+          [pb.maxX, pb.minY],
+          [pb.maxX, pb.maxY],
+          [pb.minX, pb.maxY],
+        ];
+        const poly = corners.map(([lx, ly]) => {
+          const [rx, ry] = rotatePointCcw(lx, ly, compXform.rot, compXform.mirror);
+          return [roundNum(compXform.tx + rx), roundNum(compXform.ty + ry)];
+        });
+        const xs = poly.map((p) => p[0]);
+        const ys = poly.map((p) => p[1]);
+
+        const compObj = {
+          refdes,
+          side,
+          x: roundNum(compXform.tx),
+          y: roundNum(compXform.ty),
+          rot: cwRot,
+          pkg: pkgRef,
+          part,
+          bbox: [roundNum(Math.min(...xs)), roundNum(Math.min(...ys)), roundNum(Math.max(...xs)), roundNum(Math.max(...ys))],
+          poly,
+          pins: [],
+          nets: [],
+        };
+        Object.defineProperty(compObj, '_pinMap', { value: new Map(), enumerable: false });
+        Object.defineProperty(compObj, '_layerRef', { value: lRef, enumerable: false });
+        components.push(compObj);
+        compMap.set(refdes, compObj);
+
+        // Expand <Package><Pin> definitions into compObj._pinMap
+        if (pkgInfo && pkgInfo.pins.length) {
+          for (const pp of pkgInfo.pins) {
+            const [rx, ry] = rotatePointCcw(pp.x, pp.y, compXform.rot, compXform.mirror);
+            const wx = roundNum(compXform.tx + rx);
+            const wy = roundNum(compXform.ty + ry);
+            const pNet =
+              pinNetMap.get(`${refdes}\0${pp.pin}`) ||
+              lookupPhyNet(lRef, wx, wy) ||
+              '';
+            const cleanNet = pNet && pNet !== '$NONE$' ? pNet : '';
+            compObj._pinMap.set(pp.pin, {
+              pin: pp.pin,
+              x: wx,
+              y: wy,
+              net: cleanNet,
+              _copper: false,
+            });
+            if (cleanNet && !compObj.nets.includes(cleanNet)) {
+              compObj.nets.push(cleanNet);
+            }
+          }
+        }
+
+        // Populate/clone odbBom entry (preserving AVL metadata for disambiguated StepRepeat components)
+        if (!isUnsafeKey(refdes) && !Object.prototype.hasOwnProperty.call(odbBom, refdes)) {
+          if (refdes !== rawRefdes && !isUnsafeKey(rawRefdes) && Object.prototype.hasOwnProperty.call(odbBom, rawRefdes)) {
+            odbBom[refdes] = { ...odbBom[rawRefdes] };
+          } else {
+            const avlEntry = part ? avlMap.get(part) : null;
+            odbBom[refdes] = {
+              mpn: (avlEntry && avlEntry.mpn) || part,
+              mfg: (avlEntry && avlEntry.mfg) || '',
+              value: part.split('_').pop() || '',
+              tolerance: '',
+              voltage: '',
+              dielectric: '',
+              package: pkgRef,
+              desc: '',
+              status: 'POPULATED',
+              block: '',
+              library: '',
+              cell: pkgRef,
+              dxdb_lib: '',
+              in_bom: false,
+              in_odb: true,
+              pin_count: 0,
+            };
+          }
+        }
+      }
+
+      // 3d. <PadStackInstance> expansion
+      for (const ch of stepEl.children) {
+        if (ch.tag !== 'PadStackInstance' && ch.tag !== 'PadstackInstance') continue;
+        if (fileBudgetExceeded) break;
+        const psdRef = ch.attrs.padstackDefRef || ch.attrs.padStackDefRef || '';
+        const psd = localPsdMap.get(psdRef) || globalPadStackDefMap.get(psdRef);
+        if (!psd) continue;
+
+        const loc = xmlChild(ch, 'Location');
+        const xf = xmlChild(ch, 'Xform');
+        const ix = (parseFloat(loc?.attrs?.x || '0') || 0) * cadScale;
+        const iy = (parseFloat(loc?.attrs?.y || '0') || 0) * cadScale;
+        const irot = parseFloat(xf?.attrs?.rotation || '0') || 0;
+        const imir = String(xf?.attrs?.mirror || 'false').toLowerCase() === 'true';
+        const instXform = composeXform(stepXform, { tx: ix, ty: iy, rot: irot, mirror: imir });
+
+        const pinRef = xmlChild(ch, 'PinRef');
+        const mappedCompRef = pinRef && pinRef.attrs.componentRef ? mapRefDes(pinRef.attrs.componentRef) : '';
+        const pinName = pinRef?.attrs?.pin || '';
+        let instNet = ch.attrs.net || '';
+        if (!instNet && mappedCompRef && pinName) {
+          instNet = pinNetMap.get(`${mappedCompRef}\0${pinName}`) || '';
+        }
+        if (!instNet) {
+          instNet = lookupPhyNet('', instXform.tx, instXform.ty) || '';
+        }
+        const netIdx = netReg.getOrAdd(instNet);
+        const hasViaHole = psd.holes.some((h) => h.platingStatus === 'VIA');
+        const hasPlatedHole = psd.holes.some((h) => h.platingStatus !== 'NONPLATED');
+        const isVia = hasViaHole || (!pinRef && hasPlatedHole);
+
+        // Emit <PadstackPadDef> geometry onto referenced layers
+        for (const padDef of psd.pads) {
+          const lm = layerMeta.get(padDef.layerRef);
+          if (lm && skipFuncs.has(lm.func)) continue;
+          const bucket = getOrCreateBucket(padDef.layerRef);
+          const padXform = composeXform(instXform, {
+            tx: padDef.lx,
+            ty: padDef.ly,
+            rot: padDef.rot,
+            mirror: padDef.mirror,
+          });
+          for (const gNode of padDef.geomNodes) {
+            emitGeometryNode(gNode, cadScale, bucket, padXform.tx, padXform.ty, padXform.rot, padXform.mirror, netIdx, isVia, 0);
+          }
+        }
+
+        // Emit <PadstackHoleDef> drills onto matching or span-tagged drill layers
+        for (const holeDef of psd.holes) {
+          if (!canEmitPrimitive(null, 0)) break;
+          const drillLayerName = resolveDrillLayerForHole(holeDef, psd);
+          const drillBucket = getOrCreateBucket(drillLayerName);
+          const [rhx, rhy] = rotatePointCcw(holeDef.x, holeDef.y, instXform.rot, instXform.mirror);
+          const hVia = holeDef.platingStatus === 'VIA' ? 1 : 0;
+          drillBucket.pads.push([
+            roundNum(instXform.tx + rhx),
+            roundNum(instXform.ty + rhy),
+            0,
+            roundNum(holeDef.diameter),
+            roundNum(holeDef.diameter),
+            0,
+            netIdx,
+            hVia,
+          ]);
+          recordEmittedPrimitive(null, 0);
+        }
+
+        // Link <PinRef> to component if present
+        if (mappedCompRef && pinName) {
+          const comp = compMap.get(mappedCompRef);
+          if (comp) {
+            const cleanNet = instNet && instNet !== '$NONE$' ? instNet : '';
+            const existing = comp._pinMap.get(pinName);
+            if (!existing || !existing._copper || (!existing.net && cleanNet)) {
+              comp._pinMap.set(pinName, {
+                pin: pinName,
+                x: roundNum(instXform.tx),
+                y: roundNum(instXform.ty),
+                net: cleanNet || existing?.net || '',
+                _copper: true,
+              });
+            }
+            if (cleanNet && !comp.nets.includes(cleanNet)) {
+              comp.nets.push(cleanNet);
+            }
+          }
+        }
+      }
+
+      // 3e. <LayerFeature>
+      for (const lf of xmlChildren(stepEl, 'LayerFeature')) {
+        const lRef = lf.attrs.layerRef || '';
+        if (!lRef) continue;
+        const lm = layerMeta.get(lRef);
+        if (lm && skipFuncs.has(lm.func)) continue;
+        const isCopper = lm ? copperFuncs.has(lm.func) : false;
+        const bucket = getOrCreateBucket(lRef);
+
+        for (const setEl of xmlChildren(lf, 'Set')) {
+          const setNetName = setEl.attrs.net || '';
+          const setNetIdx = netReg.getOrAdd(setNetName);
+          const isVia = String(setEl.attrs.padUsage || '').toUpperCase() === 'VIA';
+
+          for (const ch of setEl.children) {
+            if (ch.tag === 'Pad') {
+              const loc = xmlChild(ch, 'Location');
+              const xf = xmlChild(ch, 'Xform');
+              const px = (parseFloat(loc?.attrs?.x || '0') || 0) * cadScale;
+              const py = (parseFloat(loc?.attrs?.y || '0') || 0) * cadScale;
+              const prot = parseFloat(xf?.attrs?.rotation || '0') || 0;
+              const pmir = String(xf?.attrs?.mirror || 'false').toLowerCase() === 'true';
+              const padXform = composeXform(stepXform, { tx: px, ty: py, rot: prot, mirror: pmir });
+
+              let effNetName = setNetName;
+              let effNetIdx = setNetIdx;
+              if (!effNetName) {
+                const recovered = lookupPhyNet(lRef, padXform.tx, padXform.ty);
+                if (recovered) {
+                  effNetName = recovered;
+                  effNetIdx = netReg.getOrAdd(recovered);
+                }
+              }
+
+              for (const pc of ch.children) {
+                if (pc.tag === 'Location' || pc.tag === 'Xform' || pc.tag === 'PinRef') continue;
+                emitGeometryNode(pc, cadScale, bucket, padXform.tx, padXform.ty, padXform.rot, padXform.mirror, effNetIdx, isVia, 0);
+              }
+
+              const pinRef = xmlChild(ch, 'PinRef');
+              if (pinRef && pinRef.attrs.componentRef && pinRef.attrs.pin) {
+                const comp = compMap.get(mapRefDes(pinRef.attrs.componentRef));
+                if (comp) {
+                  const pinName = pinRef.attrs.pin;
+                  const pNet =
+                    effNetName ||
+                    pinNetMap.get(`${comp.refdes}\0${pinName}`) ||
+                    lookupPhyNet(lRef, padXform.tx, padXform.ty) ||
+                    '';
+                  const cleanNet = pNet && pNet !== '$NONE$' ? pNet : '';
+                  const existing = comp._pinMap.get(pinName);
+                  if (!existing || (isCopper && !existing._copper) || (!existing.net && cleanNet)) {
+                    comp._pinMap.set(pinName, {
+                      pin: pinName,
+                      x: roundNum(padXform.tx),
+                      y: roundNum(padXform.ty),
+                      net: cleanNet || existing?.net || '',
+                      _copper: isCopper || Boolean(existing?._copper),
+                    });
+                  }
+                  if (cleanNet && !comp.nets.includes(cleanNet)) {
+                    comp.nets.push(cleanNet);
+                  }
+                }
+              }
+            } else if (ch.tag === 'Hole') {
+              if (canEmitPrimitive(null, 0)) {
+                const hx = (parseFloat(ch.attrs.x || '0') || 0) * cadScale;
+                const hy = (parseFloat(ch.attrs.y || '0') || 0) * cadScale;
+                const hd = (parseFloat(ch.attrs.diameter || '0') || 0) * cadScale;
+                const hVia = String(ch.attrs.platingStatus || '').toUpperCase() === 'VIA' ? 1 : 0;
+                if (hd > 0) {
+                  const [rhx, rhy] = rotatePointCcw(hx, hy, stepXform.rot, stepXform.mirror);
+                  const wx = stepXform.tx + rhx;
+                  const wy = stepXform.ty + rhy;
+                  let hNetIdx = setNetIdx;
+                  if (!setNetName) {
+                    const recovered = lookupPhyNet(lRef, wx, wy);
+                    if (recovered) hNetIdx = netReg.getOrAdd(recovered);
+                  }
+                  bucket.pads.push([roundNum(wx), roundNum(wy), 0, roundNum(hd), roundNum(hd), 0, hNetIdx, hVia]);
+                  recordEmittedPrimitive(null, 0);
+                }
+              }
+            } else if (ch.tag === 'Features') {
+              const loc = xmlChild(ch, 'Location');
+              const xf = xmlChild(ch, 'Xform');
+              const fx = (parseFloat(loc?.attrs?.x || '0') || 0) * cadScale;
+              const fy = (parseFloat(loc?.attrs?.y || '0') || 0) * cadScale;
+              const frot = parseFloat(xf?.attrs?.rotation || '0') || 0;
+              const fmir = String(xf?.attrs?.mirror || 'false').toLowerCase() === 'true';
+              const featXform = composeXform(stepXform, { tx: fx, ty: fy, rot: frot, mirror: fmir });
+              for (const fc of ch.children) {
+                if (fc.tag === 'Location' || fc.tag === 'Xform') continue;
+                emitGeometryNode(fc, cadScale, bucket, featXform.tx, featXform.ty, featXform.rot, featXform.mirror, setNetIdx, isVia, 0);
+              }
+            }
+          }
+        }
+      }
+
+      // 3f. Recursive <StepRepeat> expansion
+      const stepRepeats = xmlChildren(stepEl, 'StepRepeat');
+      if (stepRepeats.length) {
+        let totalPlacements = 0;
+        for (const sr of stepRepeats) {
+          const nx = Math.max(1, parseInt(sr.attrs.nx || '1', 10) || 1);
+          const ny = Math.max(1, parseInt(sr.attrs.ny || '1', 10) || 1);
+          totalPlacements += nx * ny;
+        }
+        const needDisambiguation = totalPlacements > 1 || Boolean(refdesSuffix);
+        let instCounter = 0;
+
+        for (const sr of stepRepeats) {
+          if (fileBudgetExceeded) break;
+          const targetRef = sr.attrs.stepRef || '';
+          const targetStep = stepMap.get(targetRef);
+          if (!targetStep) continue;
+          const baseX = (parseFloat(sr.attrs.x || '0') || 0) * cadScale;
+          const baseY = (parseFloat(sr.attrs.y || '0') || 0) * cadScale;
+          const nx = Math.max(1, parseInt(sr.attrs.nx || '1', 10) || 1);
+          const ny = Math.max(1, parseInt(sr.attrs.ny || '1', 10) || 1);
+          const dx = (parseFloat(sr.attrs.dx || '0') || 0) * cadScale;
+          const dy = (parseFloat(sr.attrs.dy || '0') || 0) * cadScale;
+          const angle = parseFloat(sr.attrs.angle || sr.attrs.rotation || '0') || 0;
+          const mirror = String(sr.attrs.mirror || 'false').toLowerCase() === 'true';
+
+          for (let ix = 0; ix < nx; ix++) {
+            for (let iy = 0; iy < ny; iy++) {
+              if (fileBudgetExceeded) break;
+              instCounter++;
+              const childXform = composeXform(stepXform, {
+                tx: baseX + ix * dx,
+                ty: baseY + iy * dy,
+                rot: angle,
+                mirror,
+              });
+              const childSuffix = needDisambiguation
+                ? refdesSuffix
+                  ? `${refdesSuffix}_${instCounter}`
+                  : `#${instCounter}`
+                : '';
+              processStep(targetStep, childXform, depth + 1, activeSteps, childSuffix);
+            }
+          }
+        }
+      }
+    } finally {
+      activeSteps.delete(stepName);
+    }
+  };
+
+  processStep(rootStepEl, { tx: 0, ty: 0, rot: 0, mirror: false }, 0, new Set(), '');
+
+  if (cycleSkippedCount > 0 || stepCycleSkippedCount > 0 || fileBudgetExceeded || expansionBudgetExceededCount > 0) {
     const reasons = [];
     if (cycleSkippedCount > 0) reasons.push(`skipped ${cycleSkippedCount} cyclic UserPrimitiveRef reference(s)`);
+    if (stepCycleSkippedCount > 0) reasons.push(`skipped ${stepCycleSkippedCount} cyclic or overly deep StepRepeat reference(s)`);
     if (fileBudgetExceeded) {
       reasons.push(
         `reached file expansion budget (${totalGeomVisits}/${IPC2581_MAX_VISITS_PER_FILE} visits, ${totalEmittedPrimitives}/${IPC2581_MAX_PRIMITIVES_PER_FILE} primitives)`
@@ -3074,23 +3716,40 @@ async function parseIpc2581File(file) {
     console.warn(`[xprobe] IPC-2581 geometry truncated in "${file.name}": ${reasons.join('; ')}.`);
   }
 
-  // Finalize component pins & BOM pin counts
+  // ── Pass 4: Finalize Component Pins, BOM Counts, and Ordered Layers ───────
   for (const c of components) {
+    for (const p of c._pinMap.values()) {
+      if (!p.net) {
+        const resolved =
+          pinNetMap.get(`${c.refdes}\0${p.pin}`) ||
+          lookupPhyNet(c._layerRef || '', p.x, p.y) ||
+          '';
+        if (resolved && resolved !== '$NONE$') p.net = resolved;
+      }
+      if (p.net && !c.nets.includes(p.net)) c.nets.push(p.net);
+    }
     c.pins = Array.from(c._pinMap.values()).map(({ pin, x, y, net }) => ({ pin, x, y, net }));
     if (odbBom[c.refdes] && !odbBom[c.refdes].pin_count) {
       odbBom[c.refdes].pin_count = c.pins.length;
     }
   }
 
-  // Assemble ordered layers
-  const orderedNames = [...layerOrder, ...Array.from(layerBuckets.keys()).filter((k) => !layerMeta.has(k))];
+  // Assemble ordered layers using canonical <Stackup> order first, then <Layer> order, then extra buckets
+  const orderedNames = [
+    ...stackupOrder,
+    ...layerOrder.filter((k) => !stackupSeen.has(k)),
+    ...Array.from(layerBuckets.keys()).filter((k) => !layerMeta.has(k) && !stackupSeen.has(k)),
+  ];
   const copperNames = orderedNames.filter((k) => {
     const lm = layerMeta.get(k);
     const b = layerBuckets.get(k);
     return lm && copperFuncs.has(lm.func) && b && (b.pads.length || b.lines.length || b.arcs.length || b.polys.length);
   });
-  const topCopperName = copperNames[0] || '';
-  const botCopperName = copperNames.length >= 2 ? copperNames[copperNames.length - 1] : '';
+  const topCopperName = copperNames[0] || canonicalTopCopper || '';
+  const botCopperName =
+    copperNames.length >= 2
+      ? copperNames[copperNames.length - 1]
+      : canonicalBotCopper || '';
 
   const layersOut = [];
   let copperIdx = 0;
@@ -3105,6 +3764,8 @@ async function parseIpc2581File(file) {
     if (skipFuncs.has(func)) continue;
 
     let color, group, label, side, ltype;
+    let startLayer = '';
+    let endLayer = '';
     if (copperFuncs.has(func)) {
       color = COPPER_COLORS[copperIdx % COPPER_COLORS.length];
       copperIdx++;
@@ -3119,6 +3780,9 @@ async function parseIpc2581File(file) {
       ltype = 'DRILL';
       label = `${lname} (Drill)`;
       side = 'both';
+      const sp = layerSpans.get(lname);
+      startLayer = sp?.start_layer || topCopperName;
+      endLayer = sp?.end_layer || botCopperName || topCopperName;
     } else {
       const low = lname.toLowerCase();
       if (Object.prototype.hasOwnProperty.call(MISC_LAYER_COLORS, low)) color = MISC_LAYER_COLORS[low];
@@ -3142,8 +3806,8 @@ async function parseIpc2581File(file) {
       group,
       side,
       color,
-      start_layer: '',
-      end_layer: '',
+      start_layer: startLayer,
+      end_layer: endLayer,
       pads: b.pads,
       lines: b.lines,
       arcs: b.arcs,
