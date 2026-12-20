@@ -55,7 +55,7 @@ from viewer_ui import (  # noqa: E402
     STANDALONE_VIEWER_TEMPLATE,
 )
 
-APP_VERSION = "1.13.8"
+APP_VERSION = "1.14.11"
 STANDALONE_VIEWER_TITLE = "xprobe"
 STANDALONE_PWA_DIRNAME = "viewer"
 DEFAULT_VIEWER_DIR = REPO_ROOT / STANDALONE_PWA_DIRNAME
@@ -500,12 +500,26 @@ def _minify_js(js: str) -> str:
             prev_two = ""
             continue
 
-        # Horizontal whitespace
+        # Horizontal whitespace (keep only when needed to separate adjacent tokens)
         if ch in (" ", "\t", "\r"):
             while i + 1 < n and js[i + 1] in (" ", "\t", "\r"):
                 i += 1
-            if out and out[-1] not in ("\n", " "):
-                out.append(" ")
+            nxt_idx = i + 1
+            if out and out[-1] not in ("\n", " ") and nxt_idx < n:
+                nxt_ch = js[nxt_idx]
+                if nxt_ch != "\n":
+                    prev_ch = out[-1][-1]
+                    need_space = (
+                        (_is_ident_part(prev_ch) and _is_ident_part(nxt_ch))
+                        or (prev_ch.isdigit() and nxt_ch == ".")
+                        or (prev_ch == nxt_ch and prev_ch in ("+", "-"))
+                        or (prev_ch == "/" and nxt_ch in ("/", "*"))
+                        or (nxt_ch == "/" and (prev_ch == "/" or prev_word in _JS_REGEX_KEYWORDS))
+                        or (prev_ch == "<" and nxt_ch == "!")
+                        or (prev_ch == "-" and nxt_ch == ">")
+                    )
+                    if need_space:
+                        out.append(" ")
             i += 1
             continue
 

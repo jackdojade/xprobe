@@ -11435,7 +11435,8 @@ window.initAccessibleTablist = initAccessibleTablist;
     loc: {},
     lineLoc: {},
     texLoc: {},
-    gpuMeshes: [],
+    gpuBatches: [],
+    refRanges: Object.create(null),
     boxVbo: null,
     copperBatches: [], // [{ vbo, verts: Float32Array|null, color: [r,g,b,a], count }]
     copperOverlays: [], // [{ vbo, tex, z, isInner, pooled }]
@@ -11578,7 +11579,8 @@ window.initAccessibleTablist = initAccessibleTablist;
         v3d.prog = null;
         v3d.lineProg = null;
         v3d.texProg = null;
-        v3d.gpuMeshes = [];
+        v3d.gpuBatches = [];
+        v3d.refRanges = Object.create(null);
       }
       v3d.contextLost = false;
       v3d.safeTexCap = 1024;
@@ -11606,7 +11608,8 @@ window.initAccessibleTablist = initAccessibleTablist;
     v3d.prog = null;
     v3d.lineProg = null;
     v3d.texProg = null;
-    v3d.gpuMeshes = [];
+    v3d.gpuBatches = [];
+    v3d.refRanges = Object.create(null);
     return true;
   }
 
@@ -11948,18 +11951,20 @@ window.initAccessibleTablist = initAccessibleTablist;
     dispose3dCopperBatches();
     dispose3dPcbScene();
     const gl = v3d.gl;
-    if (!gl) { v3d.gpuMeshes = []; return; }
-    for (const gm of v3d.gpuMeshes) {
-      if (gm.posBuf) gl.deleteBuffer(gm.posBuf);
-      if (gm.normBuf) gl.deleteBuffer(gm.normBuf);
-      if (gm.colBuf) gl.deleteBuffer(gm.colBuf);
-      if (gm.idxBuf) gl.deleteBuffer(gm.idxBuf);
+    if (gl) {
+      for (const b of v3d.gpuBatches) {
+        if (b.posBuf) gl.deleteBuffer(b.posBuf);
+        if (b.normBuf) gl.deleteBuffer(b.normBuf);
+        if (b.colBuf) gl.deleteBuffer(b.colBuf);
+        if (b.idxBuf) gl.deleteBuffer(b.idxBuf);
+      }
     }
-    v3d.gpuMeshes = [];
+    v3d.gpuBatches = [];
+    v3d.refRanges = Object.create(null);
   }
 
   function has3dScene() {
-    return Boolean((v3d.model && v3d.gpuMeshes.length) || v3d.pcbScene);
+    return Boolean((v3d.model && v3d.gpuBatches.length) || v3d.pcbScene);
   }
 
   function get3dSceneBbox() {
@@ -12618,8 +12623,8 @@ window.initAccessibleTablist = initAccessibleTablist;
     const thick = Math.max(0.2, zTop - zBot);
     const mapXY = (x, y) => [x + align.offX, y * align.yFlip + align.offY];
 
-    // Cap default 3D PCB texture resolution to 2048px (respecting safeTexCap and gl.MAX_TEXTURE_SIZE)
-    const capLimit = v3d.safeTexCap > 0 ? Math.min(2048, v3d.safeTexCap) : 2048;
+    // Full 4096px texture resolution by default (respecting safeTexCap and gl.MAX_TEXTURE_SIZE)
+    const capLimit = v3d.safeTexCap > 0 ? Math.min(4096, v3d.safeTexCap) : 4096;
     const maxTex = Math.min(capLimit, gl.getParameter(gl.MAX_TEXTURE_SIZE) || capLimit);
     let texW, texH;
     if (bw >= bh) {
@@ -12852,6 +12857,230 @@ window.initAccessibleTablist = initAccessibleTablist;
     return v3d.pcbScene;
   }
 
+  function build3dMeshBatches(meshes, canUint32) {
+    const partitions = new Map();
+    for (let i = 0; i < meshes.length; i++) {
+      const m = meshes[i];
+      if (!m || !m.positions || !m.normals) continue;
+      const vCount = Math.floor(m.positions.length / 3);
+      if (vCount < 3) continue;
+      const hasIdx = Boolean(m.indices && m.indices.length >= 3);
+      const triCount = hasIdx ? Math.floor(m.indices.length / 3) : Math.floor(vCount / 3);
+      if (triCount <= 0) continue;
+
+      const rawColor = m.color || [0.68, 0.72, 0.78, 1];
+      const alpha = rawColor.length >= 4 && Number.isFinite(rawColor[3]) ? rawColor[3] : 1;
+      const isBoard = Boolean(m.isBoard);
+      const key = (isBoard ? '1:' : '0:') + Math.round(alpha * 10000);
+      let part = partitions.get(key);
+      if (!part) {
+        part = { isBoard, alpha, items: [] };
+        partitions.set(key, part);
+      }
+      part.items.push({
+        mesh: m,
+        refdes: m.refdes ? String(m.refdes) : '',
+        r: Number(rawColor[0]) || 0,
+        g: Number(rawColor[1]) || 0,
+        b: Number(rawColor[2]) || 0,
+        vCount,
+        hasIdx,
+        iCount: triCount * 3,
+      });
+    }
+
+    const batches = [];
+    const refRanges = Object.create(null);
+    const maxChunkVerts = canUint32 ? Infinity : 65535;
+    const maxUnsharedTris = 21845; // 21845 * 3 = 65535 vertices
+
+    const recordRefRange = (refdes, batchIdx, indexOffset, indexCount) => {
+      if (!refdes || indexCount <= 0) return;
+      let list = refRanges[refdes];
+      if (!list) {
+        refRanges[refdes] = [{ batchIdx, indexOffset, indexCount }];
+        return;
+      }
+      const prev = list[list.length - 1];
+      if (prev.batchIdx === batchIdx && prev.indexOffset + prev.indexCount === indexOffset) {
+        prev.indexCount += indexCount;
+      } else {
+        list.push({ batchIdx, indexOffset, indexCount });
+      }
+    };
+
+    const flushChunk = (items, totalVerts, totalIndices, isBoard, alpha) => {
+      if (!items.length || totalVerts <= 0 || totalIndices <= 0) return;
+      const batchIdx = batches.length;
+      const positions = new Float32Array(totalVerts * 3);
+      const normals = new Float32Array(totalVerts * 3);
+      const colors = new Float32Array(totalVerts * 3);
+      const isUint32 = totalVerts > 65535;
+      const indices = isUint32 ? new Uint32Array(totalIndices) : new Uint16Array(totalIndices);
+
+      let vertBase = 0;
+      let idxOff = 0;
+      for (let ii = 0; ii < items.length; ii++) {
+        const it = items[ii];
+        const m = it.mesh;
+        const vCount = it.vCount;
+        const floatLen = vCount * 3;
+        const dstOff = vertBase * 3;
+        positions.set(m.positions.subarray(0, floatLen), dstOff);
+        normals.set(m.normals.subarray(0, floatLen), dstOff);
+
+        const cr = it.r, cg = it.g, cb = it.b;
+        const mCols = m.colors;
+        if (mCols && mCols.length >= floatLen) {
+          for (let k = 0; k < floatLen; k += 3) {
+            colors[dstOff + k]     = mCols[k]     * cr;
+            colors[dstOff + k + 1] = mCols[k + 1] * cg;
+            colors[dstOff + k + 2] = mCols[k + 2] * cb;
+          }
+        } else {
+          for (let k = 0; k < floatLen; k += 3) {
+            colors[dstOff + k]     = cr;
+            colors[dstOff + k + 1] = cg;
+            colors[dstOff + k + 2] = cb;
+          }
+        }
+
+        const iCount = it.iCount;
+        if (it.hasIdx) {
+          const srcIdx = m.indices;
+          for (let k = 0; k < iCount; k++) {
+            indices[idxOff + k] = srcIdx[k] + vertBase;
+          }
+        } else {
+          for (let k = 0; k < iCount; k++) {
+            indices[idxOff + k] = vertBase + k;
+          }
+        }
+
+        if (it.refdes) {
+          recordRefRange(it.refdes, batchIdx, idxOff, iCount);
+        }
+        vertBase += vCount;
+        idxOff += iCount;
+      }
+
+      batches.push({
+        isBoard,
+        alpha,
+        positions,
+        normals,
+        colors,
+        indices,
+        isUint32,
+        count: totalIndices,
+      });
+    };
+
+    const flushOversizedMesh16 = (it, isBoard, alpha) => {
+      const m = it.mesh;
+      const totalTris = it.iCount / 3;
+      const srcPos = m.positions;
+      const srcNorm = m.normals;
+      const srcCol = m.colors && m.colors.length >= it.vCount * 3 ? m.colors : null;
+      const srcIdx = it.hasIdx ? m.indices : null;
+      const cr = it.r, cg = it.g, cb = it.b;
+
+      for (let tStart = 0; tStart < totalTris; tStart += maxUnsharedTris) {
+        const tCount = Math.min(maxUnsharedTris, totalTris - tStart);
+        const iCount = tCount * 3;
+        const batchIdx = batches.length;
+        const positions = new Float32Array(iCount * 3);
+        const normals = new Float32Array(iCount * 3);
+        const colors = new Float32Array(iCount * 3);
+        const indices = new Uint16Array(iCount);
+
+        for (let k = 0; k < iCount; k++) {
+          const srcVert = srcIdx ? srcIdx[tStart * 3 + k] : (tStart * 3 + k);
+          const sv = srcVert * 3;
+          const dv = k * 3;
+          positions[dv] = srcPos[sv];
+          positions[dv + 1] = srcPos[sv + 1];
+          positions[dv + 2] = srcPos[sv + 2];
+          normals[dv] = srcNorm[sv];
+          normals[dv + 1] = srcNorm[sv + 1];
+          normals[dv + 2] = srcNorm[sv + 2];
+          if (srcCol) {
+            colors[dv] = srcCol[sv] * cr;
+            colors[dv + 1] = srcCol[sv + 1] * cg;
+            colors[dv + 2] = srcCol[sv + 2] * cb;
+          } else {
+            colors[dv] = cr;
+            colors[dv + 1] = cg;
+            colors[dv + 2] = cb;
+          }
+          indices[k] = k;
+        }
+
+        if (it.refdes) {
+          recordRefRange(it.refdes, batchIdx, 0, iCount);
+        }
+        batches.push({
+          isBoard,
+          alpha,
+          positions,
+          normals,
+          colors,
+          indices,
+          isUint32: false,
+          count: iCount,
+        });
+      }
+    };
+
+    for (const part of partitions.values()) {
+      part.items.sort((a, b) => (a.refdes < b.refdes ? -1 : (a.refdes > b.refdes ? 1 : 0)));
+      let chunkItems = [];
+      let chunkVerts = 0;
+      let chunkIndices = 0;
+
+      for (let i = 0; i < part.items.length; i++) {
+        const it = part.items[i];
+        if (!canUint32 && it.vCount > maxChunkVerts) {
+          flushChunk(chunkItems, chunkVerts, chunkIndices, part.isBoard, part.alpha);
+          chunkItems = [];
+          chunkVerts = 0;
+          chunkIndices = 0;
+          flushOversizedMesh16(it, part.isBoard, part.alpha);
+          continue;
+        }
+        if (chunkItems.length > 0 && chunkVerts + it.vCount > maxChunkVerts) {
+          flushChunk(chunkItems, chunkVerts, chunkIndices, part.isBoard, part.alpha);
+          chunkItems = [];
+          chunkVerts = 0;
+          chunkIndices = 0;
+        }
+        chunkItems.push(it);
+        chunkVerts += it.vCount;
+        chunkIndices += it.iCount;
+      }
+      flushChunk(chunkItems, chunkVerts, chunkIndices, part.isBoard, part.alpha);
+    }
+
+    return { batches, refRanges };
+  }
+
+  function compute3dComplementRanges(totalCount, excludedIntervals) {
+    if (totalCount <= 0) return [];
+    if (!excludedIntervals || !excludedIntervals.length) return [[0, totalCount]];
+    const sorted = excludedIntervals.slice().sort((a, b) => a[0] - b[0]);
+    const out = [];
+    let cursor = 0;
+    for (let i = 0; i < sorted.length; i++) {
+      const s = sorted[i][0];
+      const e = sorted[i][1];
+      if (s > cursor) out.push([cursor, Math.min(s, totalCount) - cursor]);
+      if (e > cursor) cursor = e;
+      if (cursor >= totalCount) break;
+    }
+    if (cursor < totalCount) out.push([cursor, totalCount - cursor]);
+    return out;
+  }
+
   function upload3dModel(model) {
     dispose3dGpuMeshes();
     v3d.safeTexCap = 0;
@@ -12923,70 +13152,44 @@ window.initAccessibleTablist = initAccessibleTablist;
       }
       const gl = v3d.gl;
       const canUint32 = v3d.isWebGL2 || !!v3d.uintExt;
+      const { batches, refRanges } = build3dMeshBatches(v3d.model.meshes, canUint32);
+      v3d.refRanges = refRanges;
 
-      for (let i = 0; i < v3d.model.meshes.length; i++) {
-        const m = v3d.model.meshes[i];
-        if (!m.positions || !m.normals) continue;
-        let positions = m.positions;
-        let normals = m.normals;
-        let colors = m.colors;
-        let indices = m.indices;
-        if (indices && !canUint32 && positions.length / 3 > 65535) {
-          const up = new Float32Array(indices.length * 3);
-          const un = new Float32Array(indices.length * 3);
-          const uc = colors ? new Float32Array(indices.length * 3) : null;
-          for (let k = 0; k < indices.length; k++) {
-            const vi = indices[k] * 3;
-            up[k * 3] = positions[vi]; up[k * 3 + 1] = positions[vi + 1]; up[k * 3 + 2] = positions[vi + 2];
-            un[k * 3] = normals[vi]; un[k * 3 + 1] = normals[vi + 1]; un[k * 3 + 2] = normals[vi + 2];
-            if (uc) { uc[k * 3] = colors[vi]; uc[k * 3 + 1] = colors[vi + 1]; uc[k * 3 + 2] = colors[vi + 2]; }
-          }
-          positions = up; normals = un; colors = uc; indices = null;
-        }
-
+      for (let bi = 0; bi < batches.length; bi++) {
+        const b = batches[bi];
         const posBuf = gl.createBuffer();
         gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
-        gl.bufferData(gl.ARRAY_BUFFER, positions, gl.STATIC_DRAW);
+        gl.bufferData(gl.ARRAY_BUFFER, b.positions, gl.STATIC_DRAW);
 
         const normBuf = gl.createBuffer();
         gl.bindBuffer(gl.ARRAY_BUFFER, normBuf);
-        gl.bufferData(gl.ARRAY_BUFFER, normals, gl.STATIC_DRAW);
+        gl.bufferData(gl.ARRAY_BUFFER, b.normals, gl.STATIC_DRAW);
 
-        let colBuf = null;
-        if (colors) {
-          colBuf = gl.createBuffer();
-          gl.bindBuffer(gl.ARRAY_BUFFER, colBuf);
-          gl.bufferData(gl.ARRAY_BUFFER, colors, gl.STATIC_DRAW);
-        }
+        const colBuf = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, colBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, b.colors, gl.STATIC_DRAW);
 
-        let idxBuf = null, idxType = 0, count = positions.length / 3;
-        if (indices && indices.length >= 3) {
-          idxBuf = gl.createBuffer();
-          gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf);
-          if (positions.length / 3 <= 65535) {
-            gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(indices), gl.STATIC_DRAW);
-            idxType = gl.UNSIGNED_SHORT;
-          } else {
-            gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
-            idxType = gl.UNSIGNED_INT;
-          }
-          count = indices.length;
-        }
+        const idxBuf = gl.createBuffer();
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf);
+        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, b.indices, gl.STATIC_DRAW);
 
-        v3d.gpuMeshes.push({
-          index: i,
-          refdes: m.refdes || '',
-          isBoard: !!m.isBoard,
-          color: m.color || [0.68, 0.72, 0.78, 1],
-          bbox: m.bbox,
+        v3d.gpuBatches.push({
+          isBoard: b.isBoard,
+          alpha: b.alpha,
           posBuf,
           normBuf,
           colBuf,
           idxBuf,
-          idxType,
-          count,
+          idxType: b.isUint32 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT,
+          idxBytes: b.isUint32 ? 4 : 2,
+          count: b.count,
         });
-        // Release duplicate CPU typed arrays after GPU upload (metadata & bbox remain)
+      }
+
+      // Release duplicate CPU typed arrays after GPU upload (metadata & bbox remain)
+      for (let i = 0; i < v3d.model.meshes.length; i++) {
+        const m = v3d.model.meshes[i];
+        if (!m) continue;
         m.positions = null;
         m.normals = null;
         m.colors = null;
@@ -13289,11 +13492,14 @@ window.initAccessibleTablist = initAccessibleTablist;
     const [xmin, ymin, xmax, ymax] = bbox;
     const bw = Math.max(1e-3, xmax - xmin);
     const bh = Math.max(1e-3, ymax - ymin);
-    const glMaxTex = gl ? (gl.getParameter(gl.MAX_TEXTURE_SIZE) || 1024) : 1024;
-    const safeOvCap = v3d.safeTexCap > 0 ? Math.min(1024, v3d.safeTexCap) : 1024;
+    const glMaxTex = gl ? (gl.getParameter(gl.MAX_TEXTURE_SIZE) || 4096) : 4096;
+    const safeOvCap = v3d.safeTexCap > 0 ? Math.min(4096, v3d.safeTexCap) : 4096;
     const maxOvDim = Math.min(safeOvCap, glMaxTex);
     let texW, texH;
-    if (bw >= bh) {
+    if (sc && v3d.safeTexCap === 0 && sc.texW <= glMaxTex && sc.texH <= glMaxTex) {
+      texW = sc.texW;
+      texH = sc.texH;
+    } else if (bw >= bh) {
       texW = maxOvDim;
       texH = Math.max(64, Math.min(maxOvDim, Math.round(maxOvDim * (bh / bw))));
     } else {
@@ -13661,7 +13867,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       addPt(wx, wy, isBot ? zBot : zTop);
     }
 
-    // Upload textured highlight quads to GPU (pooled textures, texSubImage2D on matching dims, no mipmaps)
+    // Upload textured highlight quads to GPU (pooled textures, texSubImage2D on matching dims)
     if (gl && v3d.texProg && !v3d.contextLost) {
       for (const b of overlayBuckets.values()) {
         if (!b.dirty) continue;
@@ -13675,7 +13881,7 @@ window.initAccessibleTablist = initAccessibleTablist;
           entry.gl = gl;
         }
         const canSubImage = Boolean(entry.tex && entry.texW === texW && entry.texH === texH);
-        entry.tex = v3dUploadCanvasTex(gl, entry.tex, entry.canvas, false, canSubImage);
+        entry.tex = v3dUploadCanvasTex(gl, entry.tex, entry.canvas, true, canSubImage);
         entry.texW = texW;
         entry.texH = texH;
         const vboKey = `${xmin},${ymin},${xmax},${ymax}|${align.offX},${align.offY},${align.yFlip}|${b.z}|${b.nz}`;
@@ -14179,64 +14385,134 @@ window.initAccessibleTablist = initAccessibleTablist;
       gl.drawArrays(gl.TRIANGLES, 0, 6);
     };
 
-    const drawMeshList = (passSelected) => {
-      for (let i = 0; i < v3d.gpuMeshes.length; i++) {
-        const gm = v3d.gpuMeshes[i];
-        if (gm.isBoard && !boardSubVis) continue;
-        const isSel = !!(gm.refdes && v3d.selectedRefs.has(gm.refdes));
-        const isHov = !!(gm.refdes && gm.refdes === v3d.hoverRef);
-        if (passSelected !== isSel) continue;
-
-        gl.uniform4f(v3d.loc.uColor, gm.color[0], gm.color[1], gm.color[2], gm.color[3]);
-        gl.uniform1f(v3d.loc.uHighlight, isSel ? 1.0 : (isHov ? 0.45 : 0.0));
-        gl.uniform1f(v3d.loc.uDim, hasSel && !isSel ? 0.55 : 0.0);
-
-        gl.bindBuffer(gl.ARRAY_BUFFER, gm.posBuf);
-        gl.enableVertexAttribArray(v3d.loc.aPos);
-        gl.vertexAttribPointer(v3d.loc.aPos, 3, gl.FLOAT, false, 0, 0);
-
-        gl.bindBuffer(gl.ARRAY_BUFFER, gm.normBuf);
-        gl.enableVertexAttribArray(v3d.loc.aNorm);
-        gl.vertexAttribPointer(v3d.loc.aNorm, 3, gl.FLOAT, false, 0, 0);
-
-        if (gm.colBuf && v3d.loc.aVCol >= 0) {
-          gl.bindBuffer(gl.ARRAY_BUFFER, gm.colBuf);
-          gl.enableVertexAttribArray(v3d.loc.aVCol);
-          gl.vertexAttribPointer(v3d.loc.aVCol, 3, gl.FLOAT, false, 0, 0);
-          gl.uniform1f(v3d.loc.uUseVCol, 1.0);
-        } else {
-          if (v3d.loc.aVCol >= 0) {
-            gl.disableVertexAttribArray(v3d.loc.aVCol);
-            gl.vertexAttrib3f(v3d.loc.aVCol, 1, 1, 1);
-          }
-          gl.uniform1f(v3d.loc.uUseVCol, 0.0);
-        }
-
-        if (gm.idxBuf) {
-          gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gm.idxBuf);
-          gl.drawElements(gl.TRIANGLES, gm.count, gm.idxType, 0);
-        } else {
-          gl.drawArrays(gl.TRIANGLES, 0, gm.count);
-        }
+    const bindBatch = (b) => {
+      gl.uniform4f(v3d.loc.uColor, 1.0, 1.0, 1.0, b.alpha);
+      gl.bindBuffer(gl.ARRAY_BUFFER, b.posBuf);
+      gl.vertexAttribPointer(v3d.loc.aPos, 3, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, b.normBuf);
+      gl.vertexAttribPointer(v3d.loc.aNorm, 3, gl.FLOAT, false, 0, 0);
+      if (v3d.loc.aVCol >= 0) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, b.colBuf);
+        gl.vertexAttribPointer(v3d.loc.aVCol, 3, gl.FLOAT, false, 0, 0);
       }
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, b.idxBuf);
     };
 
-    // 1. Uploaded 3D model meshes (if any and enabled)
-    const modelActive = Boolean(v3d.gpuMeshes.length && v3d.showModel3d);
+    // 1. Uploaded 3D model meshes (batched static VBOs with indexed highlight slices)
+    const modelActive = Boolean(v3d.gpuBatches.length && v3d.showModel3d);
     if (modelActive) {
+      const activeHoverRef = (v3d.hoverRef && !v3d.selectedRefs.has(v3d.hoverRef)) ? v3d.hoverRef : '';
+      const hasActiveHighlight = hasSel || Boolean(activeHoverRef);
+
+      gl.enableVertexAttribArray(v3d.loc.aPos);
+      gl.enableVertexAttribArray(v3d.loc.aNorm);
+      if (v3d.loc.aVCol >= 0) {
+        gl.enableVertexAttribArray(v3d.loc.aVCol);
+        gl.uniform1f(v3d.loc.uUseVCol, 1.0);
+      } else {
+        gl.uniform1f(v3d.loc.uUseVCol, 0.0);
+      }
+
       if (isXrayPass) {
         gl.enable(gl.BLEND);
         gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
         gl.depthMask(false);
-        drawMeshList(false);
-        gl.depthMask(true);
-        drawMeshList(true);
-        gl.disable(gl.BLEND);
       } else {
         gl.disable(gl.BLEND);
         gl.depthMask(true);
-        drawMeshList(false);
-        drawMeshList(true);
+      }
+
+      if (!hasActiveHighlight) {
+        gl.uniform1f(v3d.loc.uHighlight, 0.0);
+        gl.uniform1f(v3d.loc.uDim, 0.0);
+        for (let bi = 0; bi < v3d.gpuBatches.length; bi++) {
+          const b = v3d.gpuBatches[bi];
+          if (b.isBoard && !boardSubVis) continue;
+          bindBatch(b);
+          gl.drawElements(gl.TRIANGLES, b.count, b.idxType, 0);
+        }
+      } else {
+        const numBatches = v3d.gpuBatches.length;
+        const exclByBatch = new Array(numBatches);
+        const hoverByBatch = new Array(numBatches);
+        const selByBatch = new Array(numBatches);
+        let anySelectedSlices = false;
+
+        if (hasSel) {
+          for (const ref of v3d.selectedRefs) {
+            const slices = v3d.refRanges[ref];
+            if (!slices) continue;
+            for (let si = 0; si < slices.length; si++) {
+              const s = slices[si];
+              if (!selByBatch[s.batchIdx]) selByBatch[s.batchIdx] = [];
+              selByBatch[s.batchIdx].push(s);
+              if (!exclByBatch[s.batchIdx]) exclByBatch[s.batchIdx] = [];
+              exclByBatch[s.batchIdx].push([s.indexOffset, s.indexOffset + s.indexCount]);
+              anySelectedSlices = true;
+            }
+          }
+        }
+        if (activeHoverRef) {
+          const slices = v3d.refRanges[activeHoverRef];
+          if (slices) {
+            for (let si = 0; si < slices.length; si++) {
+              const s = slices[si];
+              if (!hoverByBatch[s.batchIdx]) hoverByBatch[s.batchIdx] = [];
+              hoverByBatch[s.batchIdx].push(s);
+              if (!exclByBatch[s.batchIdx]) exclByBatch[s.batchIdx] = [];
+              exclByBatch[s.batchIdx].push([s.indexOffset, s.indexOffset + s.indexCount]);
+            }
+          }
+        }
+
+        const baseDim = hasSel ? 0.55 : 0.0;
+        // Pass 1: unselected complement intervals + hovered slice
+        for (let bi = 0; bi < numBatches; bi++) {
+          const b = v3d.gpuBatches[bi];
+          if (b.isBoard && !boardSubVis) continue;
+          const compl = compute3dComplementRanges(b.count, exclByBatch[bi]);
+          const hovSlices = hoverByBatch[bi];
+          if (!compl.length && (!hovSlices || !hovSlices.length)) continue;
+          bindBatch(b);
+          if (compl.length) {
+            gl.uniform1f(v3d.loc.uHighlight, 0.0);
+            gl.uniform1f(v3d.loc.uDim, baseDim);
+            for (let ci = 0; ci < compl.length; ci++) {
+              gl.drawElements(gl.TRIANGLES, compl[ci][1], b.idxType, compl[ci][0] * b.idxBytes);
+            }
+          }
+          if (hovSlices && hovSlices.length) {
+            gl.uniform1f(v3d.loc.uHighlight, 0.45);
+            gl.uniform1f(v3d.loc.uDim, baseDim);
+            for (let hi = 0; hi < hovSlices.length; hi++) {
+              const s = hovSlices[hi];
+              gl.drawElements(gl.TRIANGLES, s.indexCount, b.idxType, s.indexOffset * b.idxBytes);
+            }
+          }
+        }
+
+        // Pass 2: selected slices
+        if (anySelectedSlices) {
+          if (isXrayPass) gl.depthMask(true);
+          gl.uniform1f(v3d.loc.uHighlight, 1.0);
+          gl.uniform1f(v3d.loc.uDim, 0.0);
+          for (let bi = 0; bi < numBatches; bi++) {
+            const selSlices = selByBatch[bi];
+            if (!selSlices || !selSlices.length) continue;
+            const b = v3d.gpuBatches[bi];
+            if (b.isBoard && !boardSubVis) continue;
+            bindBatch(b);
+            for (let si = 0; si < selSlices.length; si++) {
+              const s = selSlices[si];
+              gl.drawElements(gl.TRIANGLES, s.indexCount, b.idxType, s.indexOffset * b.idxBytes);
+            }
+          }
+        }
+      }
+
+      if (isXrayPass) {
+        gl.depthMask(true);
+        gl.disable(gl.BLEND);
       }
     }
 
@@ -14504,8 +14780,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       const EPS = 1e-7;
       for (let mi = 0; mi < v3d.model.meshes.length; mi++) {
         const m = v3d.model.meshes[mi];
-        const gm = v3d.gpuMeshes[mi];
-        if (gm && gm.isBoard && !boardSubVis) continue;
+        if (m.isBoard && !boardSubVis) continue;
         const pos = m.positions;
         if (!pos || pos.length < 9) continue;
         const bb = ensure3dMeshBbox(m);
@@ -22289,8 +22564,8 @@ __CROSSPROBE_PANEL_HTML__
     </div>
     <div class="gem-modal-body">
       <div class="gem-add-files-section">
-        <span class="gem-field-lbl" id="gem-files-lbl">Design files (VisECAD CCZ, SCH, PCB, BOM, Netlist, or 3D model)</span>
-        <div class="gem-dropzone" id="gem-dropzone" role="button" tabindex="0" aria-describedby="gem-files-lbl" title="Drag and drop VisECAD (.ccz), Generic (SCH PDF, PCB output, BOM, Netlist), or optional 3D model files here, or click to select files">
+        <span class="gem-field-lbl" id="gem-files-lbl">Design files (KiCad, EAGLE, EasyEDA, Specctra, VisECAD CCZ, PDF, Fab, BOM, Netlist, or 3D)</span>
+        <div class="gem-dropzone" id="gem-dropzone" role="button" tabindex="0" aria-describedby="gem-files-lbl" title="Drag and drop native open EDA (KiCad, EAGLE XML, EasyEDA, Specctra), VisECAD (.ccz), Generic (SCH PDF, PCB output, BOM, Netlist), or optional 3D model files here, or click to select files">
           <span class="gem-dropzone-badge" id="gem-dropzone-badge" aria-hidden="true">
             <svg id="gem-dropzone-icon-upload" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
               <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
@@ -22304,13 +22579,14 @@ __CROSSPROBE_PANEL_HTML__
           </span>
           <div class="gem-dropzone-copy">
             <div class="gem-dropzone-title" id="gem-dropzone-title">Drag and drop design files here, or click to select files</div>
-            <div class="gem-dropzone-sub" id="gem-dropzone-sub">Full cross-probe or single mode: SCH, PCB, or 3D (.ccz, PDF, PCB output, optional 3D model)</div>
+            <div class="gem-dropzone-sub" id="gem-dropzone-sub">Full cross-probe or single mode: KiCad, EAGLE XML, EasyEDA, Specctra, VisECAD .ccz, PDF, PCB fab, or 3D</div>
           </div>
-          <input type="file" id="gem-files-input" multiple accept=".ccz,.cc,.cce,.pdf,.tgz,.gz,.tar,.odb,.zip,.xml,.cvg,.cad,.gcd,.gbr,.ger,.gtl,.gbl,.gts,.gbs,.gto,.gbo,.gtp,.gbp,.gko,.gml,.gm1,.gm2,.gm3,.g1,.g2,.g3,.g4,.drl,.xln,.exc,.pos,.cpl,.csv,.xlsx,.edn,.edf,.net,.frp,.asc,.txt,.tel,.d356,.356,.ipc,.glb,.gltf,.step,.stp,.stpz,.stl,.ply,.wrl,.vrml,.brep,.brp,.xao,.emn,.emp,.u3d" hidden />
+          <input type="file" id="gem-files-input" multiple accept=".kicad_sch,.kicad_pcb,.sch,.brd,.esch,.epcb,.dsn,.ccz,.cc,.cce,.pdf,.tgz,.gz,.tar,.odb,.zip,.xml,.cvg,.cad,.gcd,.gbr,.ger,.gtl,.gbl,.gts,.gbs,.gto,.gbo,.gtp,.gbp,.gko,.gml,.gm1,.gm2,.gm3,.g1,.g2,.g3,.g4,.drl,.xln,.exc,.pos,.cpl,.csv,.xlsx,.edn,.edf,.net,.frp,.asc,.txt,.tel,.d356,.356,.ipc,.glb,.gltf,.step,.stp,.stpz,.stl,.ply,.wrl,.vrml,.brep,.brp,.xao,.emn,.emp,.u3d" hidden />
         </div>
         <div class="gem-folder-status" id="gem-folder-status">
           <strong>Compatible file sets</strong> (add together or one after the other):
           <div class="gem-hint-modes">
+            <div>&bull; <strong>Native Open EDA:</strong> KiCad (<code>.kicad_sch</code> + <code>.kicad_pcb</code>), EAGLE/Fusion XML (<code>.sch</code> + <code>.brd</code>), EasyEDA (<code>.esch</code> + <code>.epcb</code>), or standalone Specctra <code>.dsn</code> <em>(BOM, netlist &amp; 3D optional)</em>.</div>
             <div>&bull; <strong>VisECAD:</strong> <code>*_SCH.ccz</code> + <code>*_PCB.ccz</code> for Cross-probe, or one <code>*.ccz</code> file <em>(3D model is optional)</em>.</div>
             <div>&bull; <strong>Generic:</strong> Schematic <code>.pdf</code> + PCB output file for Cross-probe <em>(BOM, netlist, and 3D model are optional)</em>, or SCH or PCB only.</div>
             <div>&bull; <strong>3D model <em>(optional)</em>:</strong> <code>.glb</code>, <code>.gltf</code>, <code>.step</code>, <code>.stpz</code>, <code>.u3d</code>, <code>3D .pdf</code>, <code>.wrl</code>, <code>.ply</code>, <code>.stl</code>, <code>.brep</code>, <code>.xao</code>, <code>.emn/.emp</code> (alone or with SCH/PCB).</div>
@@ -22650,7 +22926,7 @@ __CROSSPROBE_PANEL_HTML__
                   <span class="howto-mode-title">Schematic</span>
                   <span class="howto-mode-tag">SCH</span>
                 </div>
-                <p>Shows schematic sheets from VisECAD (<code>*_SCH.ccz</code>) or PDF files. Includes the Properties panel, hierarchical sheet tree, and Selection filter (Symbols and Wires). Press <code>⇧&larr;</code>/<code>&rarr;</code> or <code>PgUp</code>/<code>PgDn</code> to change sheets.</p>
+                <p>Shows schematic sheets from native open EDA files (KiCad <code>.kicad_sch</code>, EAGLE/Fusion XML <code>.sch</code>, EasyEDA <code>.esch</code>), VisECAD (<code>*_SCH.ccz</code>), or PDF files. Includes the Properties panel, hierarchical sheet tree, and Selection filter (Symbols and Wires). Press <code>⇧&larr;</code>/<code>&rarr;</code> or <code>PgUp</code>/<code>PgDn</code> to change sheets.</p>
               </div>
             </div>
             <div class="howto-mode-card">
@@ -22662,7 +22938,7 @@ __CROSSPROBE_PANEL_HTML__
                   <span class="howto-mode-title">PCB layout</span>
                   <span class="howto-mode-tag">PCB</span>
                 </div>
-                <p>Shows 2D copper, silkscreen, soldermask, and drill layers from VisECAD (<code>*_PCB.ccz</code>), ODB++, IPC-2581, GenCAD, or Gerber/Excellon files. It includes the Appearance panel (Layers, Objects, Nets, Props), layer presets, board flip (<code class="howto-single-key" data-single-key="V">V</code>), saved viewports, and Selection filter. Press <code>⇧&uarr;</code>/<code>&darr;</code> or <code>PgUp</code>/<code>PgDn</code> to step through layers. Press <code class="howto-single-key" data-single-key="H">H</code> to cycle not-active layer visibility (Normal, Dim, Hide).</p>
+                <p>Shows 2D copper, silkscreen, soldermask, and drill layers from native open EDA boards (KiCad <code>.kicad_pcb</code>, EAGLE/Fusion XML <code>.brd</code>, EasyEDA <code>.epcb</code>, Specctra <code>.dsn</code>), VisECAD (<code>*_PCB.ccz</code>), ODB++, IPC-2581, GenCAD, or Gerber/Excellon files. It includes the Appearance panel (Layers, Objects, Nets, Props), layer presets, board flip (<code class="howto-single-key" data-single-key="V">V</code>), saved viewports, and Selection filter. Press <code>⇧&uarr;</code>/<code>&darr;</code> or <code>PgUp</code>/<code>PgDn</code> to step through layers. Press <code class="howto-single-key" data-single-key="H">H</code> to cycle not-active layer visibility (Normal, Dim, Hide).</p>
               </div>
             </div>
             <div class="howto-mode-card">
@@ -22711,6 +22987,18 @@ __CROSSPROBE_PANEL_HTML__
               </tr>
             </thead>
             <tbody>
+              <tr>
+                <td><strong>Native Open EDA pair</strong><br />KiCad (<code>.kicad_sch</code> + <code>.kicad_pcb</code>), EAGLE XML (<code>.sch</code> + <code>.brd</code>), or EasyEDA (<code>.esch</code> + <code>.epcb</code>)</td>
+                <td>Cross-probe, SCH, PCB, 3D, AR</td>
+                <td>Zero-export native loading with full vector schematics, clickable components, pins, nets, and 2D/3D/AR cross-probing.</td>
+                <td>Cannot cross-probe SCH and PCB if one file is missing. Proprietary binary <code>.sch</code>/<code>.brd</code>/<code>.dsn</code> files require ODB++, IPC-2581, or EDIF export.</td>
+              </tr>
+              <tr>
+                <td><strong>Native PCB / Specctra</strong><br /><code>.kicad_pcb</code>, EAGLE <code>.brd</code>, EasyEDA <code>.epcb</code>, or Specctra <code>.dsn</code></td>
+                <td>PCB, 3D, AR</td>
+                <td>Inspect board outline, copper layers, pads, traces, components, and nets directly without exporting Gerber or ODB++.</td>
+                <td>No schematic view until paired with a schematic file.</td>
+              </tr>
               <tr>
                 <td><strong>VisECAD pair</strong><br /><code>*_SCH.ccz</code> + <code>*_PCB.ccz</code></td>
                 <td>Cross-probe, SCH, PCB, 3D, AR</td>
@@ -24597,8 +24885,8 @@ GEMINI_SHELL_JS = r"""
 
   // ── DESIGN FILE LOADER & OFFLINE PROCESSOR ─────────────────────────
   const ORIGINAL_SLOTS = [
-    { key: 'sch', label: 'SCH PDF', desc: 'SCH PDF (*.pdf)' },
-    { key: 'odb', label: 'Fabrication', desc: 'Fabrication output file' },
+    { key: 'sch', label: 'Schematic', desc: 'Schematic (KiCad / EAGLE XML / EasyEDA / PDF)' },
+    { key: 'odb', label: 'PCB / Fab', desc: 'PCB / Fabrication (KiCad / EAGLE XML / EasyEDA / Specctra / ODB++ / IPC-2581 / GenCAD / Gerber)' },
     { key: 'bom', label: 'BOM', desc: 'BOM (*.xlsx)' },
     { key: 'netlist', label: 'Netlist', desc: 'Netlist file' },
     { key: 'model3d', label: '3D Model', desc: '3D Model (optional)', optional: true },
@@ -24611,6 +24899,7 @@ GEMINI_SHELL_JS = r"""
   const DEFAULT_DROP_HINT =
     '<strong>Supported file sets</strong> (add together or one by one):' +
     '<div class="gem-hint-modes">' +
+    '<div>&bull; <strong>Native Open EDA:</strong> KiCad (<code>.kicad_sch</code> + <code>.kicad_pcb</code>), EAGLE/Fusion XML (<code>.sch</code> + <code>.brd</code>), EasyEDA (<code>.esch</code> + <code>.epcb</code>), or Specctra <code>.dsn</code> <em>(BOM, netlist &amp; 3D optional)</em></div>' +
     '<div>&bull; <strong>VisECAD:</strong> <code>*_SCH.ccz</code> + <code>*_PCB.ccz</code> for Cross-Probe, or <strong>either standalone <code>*.ccz</code> file</strong> <em>(3D model optional)</em></div>' +
     '<div>&bull; <strong>Generic:</strong> <code>*_SCH .pdf</code> + <code>Fabrication output file</code> for Cross-Probe <em>(BOM, netlist &amp; 3D model optional)</em>, or standalone SCH / PCB</div>' +
     '<div>&bull; <strong>3D Model <em>(optional)</em>:</strong> <code>.glb/.gltf</code>, <code>.step/.stpz</code>, <code>.u3d</code>, <code>3D .pdf</code>, <code>.wrl</code>, <code>.ply</code>, <code>.stl</code>, <code>.brep</code>, <code>.xao</code>, <code>.emn/.emp</code> — standalone or cross-probed with SCH / PCB</div>' +
@@ -24662,14 +24951,16 @@ GEMINI_SHELL_JS = r"""
         missingLabels.push(s.label);
       }
     }
-    const fullReady = mode !== 'empty' && count === reqSlots.length;
+    const isNativeSchFile = Boolean(filesObj && filesObj.sch && /\.(kicad_sch|esch|sch|xml)$/i.test(filesObj.sch.name || ''));
+    const isNativePcbFile = Boolean(filesObj && filesObj.odb && /\.(kicad_pcb|epcb|brd|dsn|xml)$/i.test(filesObj.odb.name || ''));
+    const fullReady = (mode !== 'empty' && count === reqSlots.length) || (mode === 'original' && isNativeSchFile && isNativePcbFile);
     let singleReady = null;
     if (!fullReady && mode === 'visecad') {
       if (filesObj.schCcz && !filesObj.pcbCcz) singleReady = 'visecad-sch';
       else if (filesObj.pcbCcz && !filesObj.schCcz) singleReady = 'visecad-pcb';
     } else if (!fullReady && mode === 'original') {
       if (filesObj.sch && filesObj.odb) singleReady = 'original-partial-cross';
-      else if (filesObj.sch && !filesObj.odb) singleReady = filesObj.netlist ? 'original-sch' : 'original-sch-visual';
+      else if (filesObj.sch && !filesObj.odb) singleReady = (isNativeSchFile || filesObj.netlist) ? 'original-sch' : 'original-sch-visual';
       else if (filesObj.odb && !filesObj.sch) singleReady = 'original-pcb';
       else if (filesObj.model3d && !filesObj.sch && !filesObj.odb) singleReady = 'model-3d';
     }
@@ -25071,8 +25362,38 @@ GEMINI_SHELL_JS = r"""
     const found = proc.discoverDesignFiles(allFiles);
     const allSlotKeys = ['sch', 'odb', 'bom', 'netlist', 'schCcz', 'pcbCcz', 'model3d', 'model3dLib'];
     let addedCount = 0;
+    const rejectedBinaryMsgs = [];
+    const rejectedBinarySet = new Set();
+
+    // Sniff native CAD & XML files upfront to disambiguate EAGLE XML vs IPC-2581 and reject binary proprietary CAD files
+    if (typeof proc.sniffNativeCadFormat === 'function') {
+      for (const cf of allFiles) {
+        if (!cf || !/\.(kicad_sch|kicad_pcb|sch|brd|esch|epcb|dsn|xml)$/i.test(cf.name || '')) continue;
+        try {
+          const sniff = await proc.sniffNativeCadFormat(cf);
+          if (sniff && sniff.kind === 'unsupported-binary') {
+            rejectedBinarySet.add(cf);
+            rejectedBinaryMsgs.push(sniff.message);
+          } else if (sniff && sniff.kind === 'native') {
+            if (sniff.role === 'sch') {
+              found.files.sch = cf;
+              if (found.files.odb === cf) found.files.odb = null;
+            } else if (sniff.role === 'pcb') {
+              found.files.odb = cf;
+              if (found.files.sch === cf) found.files.sch = null;
+            }
+          }
+        } catch (err) {
+          if (proc.isUnsupportedBinaryCadError?.(err)) {
+            rejectedBinarySet.add(cf);
+            rejectedBinaryMsgs.push(err.message);
+          }
+        }
+      }
+    }
+
     for (const key of allSlotKeys) {
-      if (found.files[key]) {
+      if (found.files[key] && !rejectedBinarySet.has(found.files[key])) {
         stagedFiles[key] = found.files[key];
         addedCount++;
       }
@@ -25140,18 +25461,23 @@ GEMINI_SHELL_JS = r"""
 
     const cceWarnHtml = buildCceWarningHtml(found.cceFiles);
     const cceWarnText = buildCceWarningText(found.cceFiles);
+    const binaryErrHtml = rejectedBinaryMsgs.length
+      ? rejectedBinaryMsgs.map((m) => `<div class="gem-alert-err"><strong>Unsupported binary CAD file:</strong> ${esc(m)}</div>`).join('')
+      : '';
+    const binaryErrText = rejectedBinaryMsgs.join(' ');
+    const extraAlertsHtml = binaryErrHtml + cceWarnHtml;
 
     if (addedCount === 0) {
-      if (cceWarnHtml) {
-        renderStagedStatus(cceWarnHtml, { skipAnnounce: true });
-        window.announceStatus?.(cceWarnText, { politeness: 'assertive', dedupeKey: 'add-files-cce-warn' });
+      if (extraAlertsHtml) {
+        renderStagedStatus(extraAlertsHtml, { skipAnnounce: true });
+        window.announceStatus?.(binaryErrText || cceWarnText, { politeness: 'assertive', dedupeKey: 'add-files-error' });
       } else {
         renderStagedStatus(
-          `<div class="gem-alert-err">No recognized design file (VisECAD <code>.ccz</code>, SCH PDF, Fabrication output file, BOM <code>.xlsx</code>, or Netlist) found in the selected/dropped file(s).</div>`,
+          `<div class="gem-alert-err">No recognized design file (KiCad, EAGLE XML, EasyEDA, Specctra, VisECAD <code>.ccz</code>, SCH PDF, Fabrication output, BOM <code>.xlsx</code>, or Netlist) found in the selected/dropped file(s).</div>`,
           { skipAnnounce: true }
         );
         window.announceStatus?.(
-          'No recognized design file (VisECAD .ccz, SCH PDF, Fabrication output file, BOM .xlsx, or Netlist) found in the selected or dropped files.',
+          'No recognized design file (KiCad, EAGLE XML, EasyEDA, Specctra, VisECAD .ccz, SCH PDF, Fabrication output, BOM .xlsx, or Netlist) found in the selected or dropped files.',
           { politeness: 'assertive', dedupeKey: 'add-files-error' }
         );
       }
@@ -25160,15 +25486,15 @@ GEMINI_SHELL_JS = r"""
 
     const summary = getStagedSummary(stagedFiles);
     if (!summary.fullReady) {
-      renderStagedStatus(cceWarnHtml);
-      if (cceWarnText) {
-        window.announceStatus?.(cceWarnText, { politeness: 'assertive', dedupeKey: 'add-files-cce-warn' });
+      renderStagedStatus(extraAlertsHtml);
+      if (binaryErrText || cceWarnText) {
+        window.announceStatus?.(binaryErrText || cceWarnText, { politeness: 'assertive', dedupeKey: 'add-files-cce-warn' });
       }
       return;
     }
 
-    if (cceWarnText) {
-      window.announceStatus?.(cceWarnText, { politeness: 'assertive', dedupeKey: 'add-files-cce-warn' });
+    if (binaryErrText || cceWarnText) {
+      window.announceStatus?.(binaryErrText || cceWarnText, { politeness: 'assertive', dedupeKey: 'add-files-cce-warn' });
     }
     await processStagedFiles(summary);
   }
@@ -25315,6 +25641,7 @@ GEMINI_SHELL_JS = r"""
   let activeResultIdx = -1;
   let currentMatches = [];
   let renderedMatchCount = 0;
+  let markedActiveIndices = new Set();
   const SEARCH_RENDER_CHUNK = 150;
   const SEARCH_INPUT_DEBOUNCE_MS = 120;
   let searchDebounceTimer = null;
@@ -25513,17 +25840,23 @@ GEMINI_SHELL_JS = r"""
 
   function syncSearchActiveOption(prevIdx, scrollIntoView = false) {
     if (prevIdx !== activeResultIdx && prevIdx >= 0) {
-      const prevEl = document.getElementById(`gem-search-opt-${prevIdx}`);
+      markedActiveIndices.add(prevIdx);
+    }
+    for (const idx of markedActiveIndices) {
+      if (idx === activeResultIdx) continue;
+      const prevEl = document.getElementById(`gem-search-opt-${idx}`);
       if (prevEl) {
         prevEl.classList.remove('active');
         prevEl.setAttribute('aria-selected', 'false');
       }
+      markedActiveIndices.delete(idx);
     }
     if (activeResultIdx >= 0) {
       const nextEl = document.getElementById(`gem-search-opt-${activeResultIdx}`);
       if (nextEl) {
         nextEl.classList.add('active');
         nextEl.setAttribute('aria-selected', 'true');
+        markedActiveIndices.add(activeResultIdx);
         if (scrollIntoView) nextEl.scrollIntoView({ block: 'nearest' });
       }
     }
@@ -25531,12 +25864,14 @@ GEMINI_SHELL_JS = r"""
   }
 
   function syncSearchSelectionHighlight() {
+    markedActiveIndices.clear();
     searchResults.querySelectorAll('[data-sr-idx]').forEach(el => {
       const idx = Number(el.dataset.srIdx);
       const m = currentMatches[idx];
       const on = m ? isMatchSelected(m) : false;
       el.classList.toggle('active', on);
       el.setAttribute('aria-selected', on ? 'true' : 'false');
+      if (on) markedActiveIndices.add(idx);
     });
     syncSearchActiveDescendant();
   }
@@ -25560,6 +25895,7 @@ GEMINI_SHELL_JS = r"""
     const { items: allItems, compCnt, netCnt } = getSearchIndex();
     const isOpen = Boolean(searchModal && searchModal.classList.contains('open'));
     renderedMatchCount = 0;
+    markedActiveIndices.clear();
     searchResults.scrollTop = 0;
 
     if (!q) {
@@ -25629,6 +25965,7 @@ GEMINI_SHELL_JS = r"""
     const typeCls = m.type === 'comp' ? 'gem-badge-comp' : 'gem-badge-net';
     const typeTxt = m.type === 'comp' ? 'COMP' : 'NET';
     const isSel = isMatchSelected(m) || (activeResultIdx >= 0 && idx === activeResultIdx && !(window.__CP_API__?.getSelection?.() || []).length);
+    if (isSel) markedActiveIndices.add(idx);
     const actCls = isSel ? ' active' : '';
     return `
       <button type="button" id="gem-search-opt-${idx}" class="gem-search-item${actCls}" data-sr-idx="${idx}" role="option" aria-selected="${isSel ? 'true' : 'false'}">
@@ -25677,22 +26014,22 @@ GEMINI_SHELL_JS = r"""
       }
       return;
     }
-    if (!currentMatches.length) return;
-    if (e.key === 'ArrowDown') {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      flushPendingSearchRender();
+      if (!currentMatches.length) return;
       e.preventDefault();
       const prevIdx = activeResultIdx;
-      activeResultIdx = (activeResultIdx + 1) % currentMatches.length;
-      while (renderedMatchCount <= activeResultIdx && renderedMatchCount < currentMatches.length) {
-        appendSearchChunk();
-      }
-      syncSearchActiveOption(prevIdx, true);
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      const prevIdx = activeResultIdx;
-      if (activeResultIdx <= 0) {
-        activeResultIdx = renderedMatchCount >= currentMatches.length ? currentMatches.length - 1 : 0;
+      if (e.key === 'ArrowDown') {
+        activeResultIdx = (activeResultIdx + 1) % currentMatches.length;
+        while (renderedMatchCount <= activeResultIdx && renderedMatchCount < currentMatches.length) {
+          appendSearchChunk();
+        }
       } else {
-        activeResultIdx = activeResultIdx - 1;
+        if (activeResultIdx <= 0) {
+          activeResultIdx = renderedMatchCount >= currentMatches.length ? currentMatches.length - 1 : 0;
+        } else {
+          activeResultIdx = activeResultIdx - 1;
+        }
       }
       syncSearchActiveOption(prevIdx, true);
     }
