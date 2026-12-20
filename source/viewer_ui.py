@@ -15247,10 +15247,12 @@ window.initAccessibleTablist = initAccessibleTablist;
       arState.refTopImgData = null;
       arState.refBotImgData = null;
       arState.refBoardKey = '';
+      window.XprobeAR?.cvEngine?.clearBoardRefCache?.();
       arState.pcbTracker?.reset?.();
       return;
     }
     if (arState.refBoardKey === fp && arState.refTopImgData && arState.refBotImgData) return;
+    window.XprobeAR?.cvEngine?.clearBoardRefCache?.();
     arState.refTopImgData = arBuildBoardSideReference('top');
     arState.refBotImgData = arBuildBoardSideReference('bottom');
     arState.refBoardKey = fp;
@@ -15997,6 +15999,7 @@ window.initAccessibleTablist = initAccessibleTablist;
     arState.alignWizard = null;
     arState.lastCharucoState = '';
     arResetTracker();
+    window.XprobeAR?.cvEngine?.clearBoardRefCache?.();
     arHideTooltip();
     arSyncAlignModeButtons();
     if (arAlignBanner) arAlignBanner.hidden = true;
@@ -16316,9 +16319,21 @@ window.initAccessibleTablist = initAccessibleTablist;
     const botStartId = Number(arBotStartIdInput?.value ?? -1);
     const calib = arGetCalib(arState.selectedDeviceId);
 
+    let frameGray = null;
+    try {
+      frameGray = ar.cvEngine.rgbaImageDataToGray
+        ? ar.cvEngine.rgbaImageDataToGray(arState.cv, imgData)
+        : null;
+    } catch (_) {
+      frameGray = null;
+    }
+    const frameInput = frameGray || imgData;
+    let trackerRan = false;
+
+    try {
     let det = null;
     try {
-      det = ar.cvEngine.detectArucoGrid(arState.cv, imgData, arState.arucoCfg, calib, botStartId);
+      det = ar.cvEngine.detectArucoGrid(arState.cv, frameInput, arState.arucoCfg, calib, botStartId);
     } catch (_) {
       det = null;
     }
@@ -16400,15 +16415,17 @@ window.initAccessibleTablist = initAccessibleTablist;
           const trackKey = `${arBoardFingerprint()}_${activeSide}`;
           const trk = arState.pcbTracker.update(
             arState.cv,
-            imgData,
+            frameInput,
             arState.lastHMatToImg,
             arState.lastHImgToMat,
             H_pcbToMat,
             CP_DATA.pcb.bbox,
             activeSide,
             arState.frameCounter,
-            trackKey
+            trackKey,
+            frameGray ? { deferAdopt: true } : undefined
           );
+          if (frameGray) trackerRan = true;
           if (trk && trk.H_pcbToMat) {
             H_pcbToMat = trk.H_pcbToMat;
             arState.alignData[activeSide] = H_pcbToMat;
@@ -16431,7 +16448,7 @@ window.initAccessibleTablist = initAccessibleTablist;
         try {
           const cls = ar.cvEngine.classifyBoardSide(
             arState.cv,
-            imgData,
+            frameInput,
             H_pcbToImg,
             CP_DATA.pcb.bbox,
             arState.refTopImgData,
@@ -16627,7 +16644,7 @@ window.initAccessibleTablist = initAccessibleTablist;
     if (arSecCalib && arSecCalib.open && arState.charucoCfg) {
       let chDet = null;
       try {
-        chDet = ar.cvEngine.detectCharucoFrame(arState.cv, imgData, arState.charucoCfg);
+        chDet = ar.cvEngine.detectCharucoFrame(arState.cv, frameInput, arState.charucoCfg);
       } catch (_) {
         chDet = null;
       }
@@ -16721,6 +16738,18 @@ window.initAccessibleTablist = initAccessibleTablist;
     if (arHudAlign) {
       arHudAlign.textContent = H_pcbToMat ? 'PCB: Aligned' : 'PCB: Click Align in panel';
       arHudAlign.className = 'ar-hud-pill ' + (H_pcbToMat ? 'ok' : 'warn');
+    }
+    } finally {
+      if (frameGray) {
+        if (trackerRan && arState.pcbTracker?.adoptGray) {
+          if (!arState.pcbTracker.adoptGray(frameGray)) {
+            frameGray.delete();
+          }
+        } else {
+          frameGray.delete();
+        }
+        frameGray = null;
+      }
     }
   }
 
@@ -18079,6 +18108,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       setupFromData();
       upload3dModel(CP_DATA.model3d || null);
       arState.refBoardKey = '';
+      window.XprobeAR?.cvEngine?.clearBoardRefCache?.();
       if (arState.mounted) arEnsureBoardRefs();
       syncArSelection();
     },
@@ -18106,6 +18136,8 @@ window.initAccessibleTablist = initAccessibleTablist;
       arState.refTopImgData = null;
       arState.refBotImgData = null;
       arState.refBoardKey = '';
+      window.XprobeAR?.cvEngine?.clearBoardRefCache?.();
+      arResetTracker();
       upload3dModel(null);
       compByRef = Object.create(null);
       netNameToIdx = Object.create(null);

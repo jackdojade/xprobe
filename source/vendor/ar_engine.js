@@ -804,18 +804,57 @@
     return _cachedArucoDet;
   }
 
-  function detectArucoGrid(cv, imageData, gridCfg, calib, bottomStartId) {
+  function rgbaImageDataToGray(cv, imageData) {
+    const rgba = cv.matFromImageData(imageData);
+    const gray = new cv.Mat();
+    try {
+      cv.cvtColor(rgba, gray, cv.COLOR_RGBA2GRAY);
+      return gray;
+    } catch (err) {
+      gray.delete();
+      throw err;
+    } finally {
+      rgba.delete();
+    }
+  }
+
+  function isGrayMat(cv, value) {
+    if (!value || typeof value !== 'object') return false;
+    const isMat = (cv && typeof cv.Mat === 'function' && value instanceof cv.Mat)
+      || (typeof value.delete === 'function' && typeof value.rows === 'number' && typeof value.cols === 'number');
+    if (!isMat) return false;
+    if (typeof value.channels === 'function' && value.channels() !== 1) return false;
+    return true;
+  }
+
+  function resolveGrayMat(cv, frameOrGray) {
+    if (isGrayMat(cv, frameOrGray)) {
+      if (typeof frameOrGray.isDeleted === 'function' && frameOrGray.isDeleted()) {
+        throw new Error('Grayscale cv.Mat has already been deleted');
+      }
+      return { gray: frameOrGray, owned: false };
+    }
+    return { gray: rgbaImageDataToGray(cv, frameOrGray), owned: true };
+  }
+
+  function getFrameDims(frameOrGray) {
+    if (!frameOrGray) return { width: 0, height: 0 };
+    if (typeof frameOrGray.cols === 'number' && typeof frameOrGray.rows === 'number') {
+      return { width: frameOrGray.cols, height: frameOrGray.rows };
+    }
+    return { width: frameOrGray.width || 0, height: frameOrGray.height || 0 };
+  }
+
+  function detectArucoGrid(cv, frameOrGray, gridCfg, calib, bottomStartId) {
     const layout = computeBoardLayout(Object.assign({}, gridCfg, { boardType: 'aruco' }));
     const det = getArucoDetector(cv, layout.cfg.dictionary, layout.cfg.borderBits);
 
-    const rgba = cv.matFromImageData(imageData);
-    const gray = new cv.Mat();
+    const { gray, owned } = resolveGrayMat(cv, frameOrGray);
     const corners = new cv.MatVector();
     const ids = new cv.Mat();
     const rejected = new cv.MatVector();
 
     try {
-      cv.cvtColor(rgba, gray, cv.COLOR_RGBA2GRAY);
       det.detectMarkers(gray, corners, ids, rejected);
 
       const markerMapTop = new Map();
@@ -1006,8 +1045,7 @@
       rejected.delete();
       ids.delete();
       corners.delete();
-      gray.delete();
-      rgba.delete();
+      if (owned && gray) gray.delete();
     }
   }
 
@@ -1046,19 +1084,17 @@
     return _cachedCharucoDet;
   }
 
-  function detectCharucoFrame(cv, imageData, charucoCfg) {
+  function detectCharucoFrame(cv, frameOrGray, charucoCfg) {
     const layout = computeBoardLayout(Object.assign({}, charucoCfg, { boardType: 'charuco' }));
     const det = getCharucoDetector(cv, layout);
 
-    const rgba = cv.matFromImageData(imageData);
-    const gray = new cv.Mat();
+    const { gray, owned } = resolveGrayMat(cv, frameOrGray);
     const charucoCorners = new cv.Mat();
     const charucoIds = new cv.Mat();
     const markerCorners = new cv.MatVector();
     const markerIds = new cv.Mat();
 
     try {
-      cv.cvtColor(rgba, gray, cv.COLOR_RGBA2GRAY);
       det.detectBoard(gray, charucoCorners, charucoIds, markerCorners, markerIds);
       const pts = [];
       const cIds = [];
@@ -1096,8 +1132,7 @@
       markerCorners.delete();
       charucoIds.delete();
       charucoCorners.delete();
-      gray.delete();
-      rgba.delete();
+      if (owned && gray) gray.delete();
     }
   }
 
@@ -1356,17 +1391,26 @@
       }
     }
 
-    function initFromFrame(cv, imageData, H_matToImg, H_imgToMat, H_pcbToMat, pcbBbox, side, key) {
-      if (!cv || !imageData || !H_matToImg || !H_imgToMat || !H_pcbToMat || !pcbBbox) return false;
+    function adoptGray(grayMat) {
+      if (!grayMat || (typeof grayMat.isDeleted === 'function' && grayMat.isDeleted())) {
+        return false;
+      }
+      if (prevGray && prevGray !== grayMat) {
+        try { prevGray.delete(); } catch (_) {}
+      }
+      prevGray = grayMat;
+      return true;
+    }
+
+    function initFromFrame(cv, frameOrGray, H_matToImg, H_imgToMat, H_pcbToMat, pcbBbox, side, key, opts) {
+      if (!cv || !frameOrGray || !H_matToImg || !H_imgToMat || !H_pcbToMat || !pcbBbox) return false;
       const H_pcbToImg = mul3x3(H_matToImg, H_pcbToMat);
-      const rgba = cv.matFromImageData(imageData);
-      const gray = new cv.Mat();
+      const { gray, owned } = resolveGrayMat(cv, frameOrGray);
+      let adopted = false;
       try {
-        cv.cvtColor(rgba, gray, cv.COLOR_RGBA2GRAY);
-        if (prevGray) prevGray.delete();
-        if (prevPts) prevPts.delete();
-        prevGray = gray.clone();
-        prevPts = extractGoodPts(cv, prevGray, H_pcbToImg, pcbBbox, side);
+        const nextPts = extractGoodPts(cv, gray, H_pcbToImg, pcbBbox, side);
+        if (prevPts) { try { prevPts.delete(); } catch (_) {} }
+        prevPts = nextPts;
         prevH_imgToMat = H_imgToMat.slice();
 
         // Capture canonical upright ORB descriptors on a 180x180 board patch for fast recovery
@@ -1408,12 +1452,24 @@
             }
           }
         }
+        if (owned) {
+          if (prevGray && prevGray !== gray) { try { prevGray.delete(); } catch (_) {} }
+          prevGray = gray;
+          adopted = true;
+        } else if (opts && opts.deferAdopt) {
+          if (prevGray && prevGray !== gray) { try { prevGray.delete(); } catch (_) {} }
+          prevGray = null;
+        } else {
+          if (!prevGray || (typeof prevGray.isDeleted === 'function' && prevGray.isDeleted())) {
+            prevGray = new cv.Mat();
+          }
+          gray.copyTo(prevGray);
+        }
         initializedKey = key || `${side}`;
         lostFrames = 0;
         return true;
       } finally {
-        gray.delete();
-        rgba.delete();
+        if (owned && !adopted && gray) gray.delete();
       }
     }
 
@@ -1465,22 +1521,24 @@
       }
     }
 
-    function update(cv, imageData, H_matToImg, H_imgToMat, H_pcbToMat, pcbBbox, side, frameIdx, key) {
-      if (!cv || !imageData || !H_matToImg || !H_imgToMat || !H_pcbToMat || !pcbBbox) return null;
-      if (!prevGray || !prevH_imgToMat || initializedKey !== (key || `${side}`) || prevGray.rows !== imageData.height || prevGray.cols !== imageData.width) {
-        initFromFrame(cv, imageData, H_matToImg, H_imgToMat, H_pcbToMat, pcbBbox, side, key);
+    function update(cv, frameOrGray, H_matToImg, H_imgToMat, H_pcbToMat, pcbBbox, side, frameIdx, key, opts) {
+      if (!cv || !frameOrGray || !H_matToImg || !H_imgToMat || !H_pcbToMat || !pcbBbox) return null;
+      const dims = getFrameDims(frameOrGray);
+      const prevDeleted = prevGray && typeof prevGray.isDeleted === 'function' && prevGray.isDeleted();
+      if (!prevGray || prevDeleted || !prevH_imgToMat || initializedKey !== (key || `${side}`) || prevGray.rows !== dims.height || prevGray.cols !== dims.width) {
+        if (prevDeleted) prevGray = null;
+        initFromFrame(cv, frameOrGray, H_matToImg, H_imgToMat, H_pcbToMat, pcbBbox, side, key, opts);
         return null;
       }
 
-      const rgba = cv.matFromImageData(imageData);
-      const currGray = new cv.Mat();
+      const { gray: currGray, owned } = resolveGrayMat(cv, frameOrGray);
+      let adopted = false;
       let outH = null;
       let moved = false;
       let mode = 'none';
       let inliers = 0;
 
       try {
-        cv.cvtColor(rgba, currGray, cv.COLOR_RGBA2GRAY);
         let currH_pcbToMat = H_pcbToMat;
         let lkSuccess = false;
 
@@ -1553,28 +1611,123 @@
           }
         }
 
-        // Update previous frame & refresh LK points inside the current PCB region
-        prevGray.delete();
-        prevGray = currGray.clone();
+        // Refresh LK points inside the current PCB region using currGray
         prevH_imgToMat = H_imgToMat.slice();
         if (moved || !prevPts || prevPts.rows < 24 || frameIdx % 12 === 0) {
-          if (prevPts) prevPts.delete();
           const H_pcbToImg = mul3x3(H_matToImg, currH_pcbToMat);
-          prevPts = extractGoodPts(cv, prevGray, H_pcbToImg, pcbBbox, side);
+          const nextGoodPts = extractGoodPts(cv, currGray, H_pcbToImg, pcbBbox, side);
+          if (prevPts) { try { prevPts.delete(); } catch (_) {} }
+          prevPts = nextGoodPts;
+        }
+
+        // Update previous frame without cloning
+        if (owned) {
+          if (prevGray && prevGray !== currGray) { try { prevGray.delete(); } catch (_) {} }
+          prevGray = currGray;
+          adopted = true;
+        } else if (opts && opts.deferAdopt) {
+          if (prevGray && prevGray !== currGray) { try { prevGray.delete(); } catch (_) {} }
+          prevGray = null;
+        } else {
+          if (!prevGray || (typeof prevGray.isDeleted === 'function' && prevGray.isDeleted())) {
+            prevGray = new cv.Mat();
+          }
+          currGray.copyTo(prevGray);
         }
 
         return outH ? { H_pcbToMat: outH, moved, mode, inliers } : null;
       } finally {
-        currGray.delete();
-        rgba.delete();
+        if (owned && !adopted && currGray) currGray.delete();
       }
     }
 
-    return { initFromFrame, update, reset };
+    return { initFromFrame, update, adoptGray, reset };
   }
+
+  let _cachedTopRef = null;
+  let _cachedBotRef = null;
+  let _cachedTopRefW = 0;
+  let _cachedTopRefH = 0;
+  let _cachedBotRefW = 0;
+  let _cachedBotRefH = 0;
+  let _cachedTopEdge = null;
+  let _cachedBotEdge = null;
+
+  function clearBoardRefCache() {
+    if (_cachedTopEdge) { try { _cachedTopEdge.delete(); } catch (_) {} _cachedTopEdge = null; }
+    if (_cachedBotEdge) { try { _cachedBotEdge.delete(); } catch (_) {} _cachedBotEdge = null; }
+    _cachedTopRef = null;
+    _cachedBotRef = null;
+    _cachedTopRefW = 0;
+    _cachedTopRefH = 0;
+    _cachedBotRefW = 0;
+    _cachedBotRefH = 0;
+  }
+
+  function computeSobelEdge(cv, srcGray) {
+    const gx = new cv.Mat(), gy = new cv.Mat(), ax = new cv.Mat(), ay = new cv.Mat(), mag = new cv.Mat();
+    try {
+      cv.Sobel(srcGray, gx, cv.CV_16S, 1, 0, 3);
+      cv.Sobel(srcGray, gy, cv.CV_16S, 0, 1, 3);
+      cv.convertScaleAbs(gx, ax);
+      cv.convertScaleAbs(gy, ay);
+      cv.addWeighted(ax, 0.5, ay, 0.5, 0, mag);
+      return mag;
+    } catch (err) {
+      mag.delete();
+      throw err;
+    } finally {
+      ay.delete(); ax.delete(); gy.delete(); gx.delete();
+    }
+  }
+
+  function getCachedBoardRefEdges(cv, topRefImgData, botRefImgData) {
+    const topAlive = _cachedTopEdge && (typeof _cachedTopEdge.isDeleted !== 'function' || !_cachedTopEdge.isDeleted());
+    const botAlive = _cachedBotEdge && (typeof _cachedBotEdge.isDeleted !== 'function' || !_cachedBotEdge.isDeleted());
+    if (
+      topAlive &&
+      botAlive &&
+      _cachedTopRef === topRefImgData &&
+      _cachedBotRef === botRefImgData &&
+      _cachedTopRefW === topRefImgData.width &&
+      _cachedTopRefH === topRefImgData.height &&
+      _cachedBotRefW === botRefImgData.width &&
+      _cachedBotRefH === botRefImgData.height
+    ) {
+      return { topEdge: _cachedTopEdge, botEdge: _cachedBotEdge };
+    }
+
+    clearBoardRefCache();
+    const topGray = rgbaImageDataToGray(cv, topRefImgData);
+    let botGray = null;
+    let topEdge = null;
+    let botEdge = null;
+    try {
+      botGray = rgbaImageDataToGray(cv, botRefImgData);
+      topEdge = computeSobelEdge(cv, topGray);
+      botEdge = computeSobelEdge(cv, botGray);
+      _cachedTopRef = topRefImgData;
+      _cachedBotRef = botRefImgData;
+      _cachedTopRefW = topRefImgData.width;
+      _cachedTopRefH = topRefImgData.height;
+      _cachedBotRefW = botRefImgData.width;
+      _cachedBotRefH = botRefImgData.height;
+      _cachedTopEdge = topEdge;
+      _cachedBotEdge = botEdge;
+      return { topEdge: _cachedTopEdge, botEdge: _cachedBotEdge };
+    } catch (err) {
+      if (botEdge) botEdge.delete();
+      if (topEdge) topEdge.delete();
+      throw err;
+    } finally {
+      if (botGray) botGray.delete();
+      topGray.delete();
+    }
+  }
+
   // Warps the live camera PCB region into a normalized 128x128 patch and compares Sobel edge
   // structure against pre-rendered Top and Bottom PCB reference images via normalized correlation.
-  function classifyBoardSide(cv, imageData, H_pcbToImg, pcbBbox, topRefImgData, botRefImgData) {
+  function classifyBoardSide(cv, frameOrGray, H_pcbToImg, pcbBbox, topRefImgData, botRefImgData) {
     if (!H_pcbToImg || !topRefImgData || !botRefImgData) return null;
     const W = topRefImgData.width;
     const H = topRefImgData.height;
@@ -1588,43 +1741,19 @@
     const H_imgToRef = computeHomography4Pt(imgCorners, refCorners);
     if (!H_imgToRef) return null;
 
-    const rgba = cv.matFromImageData(imageData);
-    const gray = new cv.Mat();
+    const { gray, owned } = resolveGrayMat(cv, frameOrGray);
     const warped = new cv.Mat();
     const hMat = cv.matFromArray(3, 3, cv.CV_64FC1, H_imgToRef);
 
-    const topRgba = cv.matFromImageData(topRefImgData);
-    const botRgba = cv.matFromImageData(botRefImgData);
-    const topGray = new cv.Mat();
-    const botGray = new cv.Mat();
-
-    const makeEdge = (srcGray) => {
-      const gx = new cv.Mat(), gy = new cv.Mat(), ax = new cv.Mat(), ay = new cv.Mat(), mag = new cv.Mat();
-      try {
-        cv.Sobel(srcGray, gx, cv.CV_16S, 1, 0, 3);
-        cv.Sobel(srcGray, gy, cv.CV_16S, 0, 1, 3);
-        cv.convertScaleAbs(gx, ax);
-        cv.convertScaleAbs(gy, ay);
-        cv.addWeighted(ax, 0.5, ay, 0.5, 0, mag);
-        return mag;
-      } finally {
-        ay.delete(); ax.delete(); gy.delete(); gx.delete();
-      }
-    };
-
-    let liveEdge = null, topEdge = null, botEdge = null;
+    let liveEdge = null;
     const resTop = new cv.Mat();
     const resBot = new cv.Mat();
 
     try {
-      cv.cvtColor(rgba, gray, cv.COLOR_RGBA2GRAY);
       cv.warpPerspective(gray, warped, hMat, new cv.Size(W, H), cv.INTER_LINEAR, cv.BORDER_REPLICATE);
-      cv.cvtColor(topRgba, topGray, cv.COLOR_RGBA2GRAY);
-      cv.cvtColor(botRgba, botGray, cv.COLOR_RGBA2GRAY);
 
-      liveEdge = makeEdge(warped);
-      topEdge = makeEdge(topGray);
-      botEdge = makeEdge(botGray);
+      const { topEdge, botEdge } = getCachedBoardRefEdges(cv, topRefImgData, botRefImgData);
+      liveEdge = computeSobelEdge(cv, warped);
 
       cv.matchTemplate(liveEdge, topEdge, resTop, cv.TM_CCOEFF_NORMED);
       cv.matchTemplate(liveEdge, botEdge, resBot, cv.TM_CCOEFF_NORMED);
@@ -1641,17 +1770,10 @@
     } finally {
       resBot.delete();
       resTop.delete();
-      if (botEdge) botEdge.delete();
-      if (topEdge) topEdge.delete();
       if (liveEdge) liveEdge.delete();
-      botGray.delete();
-      topGray.delete();
-      botRgba.delete();
-      topRgba.delete();
       hMat.delete();
       warped.delete();
-      gray.delete();
-      rgba.delete();
+      if (owned && gray) gray.delete();
     }
   }
 
@@ -1682,6 +1804,8 @@
     },
     cvEngine: {
       name: 'opencv-wasm',
+      rgbaImageDataToGray,
+      clearBoardRefCache,
       detectArucoGrid,
       detectCharucoFrame,
       calibrateCameraFromCharuco,
