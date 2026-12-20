@@ -635,6 +635,8 @@ function normalizeMemberPath(name) {
   return norm.replace(/^\/+/, '');
 }
 
+// Returns arc points strictly after (xs, ys) up to and including (xe, ye).
+// Standalone callers that do not already hold [xs, ys] must prepend it.
 function interpolateArc(xs, ys, xe, ye, xc, yc, cw, maxSegDeg = 12.0) {
   const r = Math.hypot(xs - xc, ys - yc);
   if (r < 1e-6) return [[roundNum(xe), roundNum(ye)]];
@@ -1774,7 +1776,7 @@ async function parseGencadFile(file) {
         const ye = parseFloat(toks[4]) * scale;
         const xc = parseFloat(toks[5]) * scale;
         const yc = parseFloat(toks[6]) * scale;
-        boardRawLines.push(interpolateArc(xs, ys, xe, ye, xc, yc, false, 12.0));
+        boardRawLines.push([[roundNum(xs), roundNum(ys)], ...interpolateArc(xs, ys, xe, ye, xc, yc, false, 12.0)]);
       }
     } else if (sec === '$PADS') {
       if (kw === 'PAD' && toks.length >= 3) {
@@ -1858,12 +1860,13 @@ async function parseGencadFile(file) {
           expandBox(cx - r, cy - r);
           expandBox(cx + r, cy + r);
         } else if (kw === 'ARC' && toks.length >= 7) {
-          const pts = interpolateArc(
-            parseFloat(toks[1]) * scale, parseFloat(toks[2]) * scale,
+          const xs = parseFloat(toks[1]) * scale, ys = parseFloat(toks[2]) * scale;
+          const pts = [[roundNum(xs), roundNum(ys)], ...interpolateArc(
+            xs, ys,
             parseFloat(toks[3]) * scale, parseFloat(toks[4]) * scale,
             parseFloat(toks[5]) * scale, parseFloat(toks[6]) * scale,
             false, 15.0
-          );
+          )];
           for (let k = 0; k < pts.length - 1; k++) {
             curShape.lines.push([pts[k][0], pts[k][1], pts[k + 1][0], pts[k + 1][1]]);
             expandBox(pts[k][0], pts[k][1]);
@@ -2024,7 +2027,8 @@ async function parseGencadFile(file) {
       }
       for (const [cx, cy, r] of shape.circles) {
         const [rx, ry] = rotatePointCcw(cx, cy, ccwRot, mirrorX);
-        const pts = interpolateArc(rc.x + rx + r, rc.y + ry, rc.x + rx + r, rc.y + ry, rc.x + rx, rc.y + ry, false, 20.0);
+        const sx = rc.x + rx + r, sy = rc.y + ry;
+        const pts = [[roundNum(sx), roundNum(sy)], ...interpolateArc(sx, sy, sx, sy, rc.x + rx, rc.y + ry, false, 20.0)];
         for (let k = 0; k < pts.length - 1; k++) {
           silkBucket.lines.push([roundNum(pts[k][0]), roundNum(pts[k][1]), roundNum(pts[k + 1][0]), roundNum(pts[k + 1][1]), 0.12, 0]);
         }
@@ -2534,7 +2538,7 @@ async function parseIpc2581File(file) {
         const cy = parseFloat(ch.attrs.centerY || '0') || 0;
         const cw = String(ch.attrs.clockwise || 'false').toLowerCase() === 'true';
         const arcPts = interpolateArc(curX, curY, nx, ny, cx, cy, cw, 15.0);
-        for (let k = 1; k < arcPts.length; k++) pts.push(xform(arcPts[k][0], arcPts[k][1]));
+        for (let k = 0; k < arcPts.length; k++) pts.push(xform(arcPts[k][0], arcPts[k][1]));
         curX = nx;
         curY = ny;
       }
@@ -3573,7 +3577,7 @@ function parseSingleGerber(text, netReg, x2CompMap) {
           const yc = curY + offJ;
           const cw = interpMode === 2;
           const aPts = interpolateArc(curX, curY, nx, ny, xc, yc, cw, 15.0);
-          for (let k = 1; k < aPts.length; k++) regionPts.push([roundNum(aPts[k][0]), roundNum(aPts[k][1])]);
+          for (let k = 0; k < aPts.length; k++) regionPts.push([roundNum(aPts[k][0]), roundNum(aPts[k][1])]);
         }
       }
     } else if (darkPolarity) {
@@ -3588,7 +3592,7 @@ function parseSingleGerber(text, netReg, x2CompMap) {
           const yc = curY + offJ;
           const cw = interpMode === 2 ? 1 : 0;
           arcs.push([roundNum(curX), roundNum(curY), roundNum(nx), roundNum(ny), roundNum(xc), roundNum(yc), cw, lw, curNetIdx]);
-          profileRaw.push(interpolateArc(curX, curY, nx, ny, xc, yc, cw === 1, 15.0));
+          profileRaw.push([[roundNum(curX), roundNum(curY)], ...interpolateArc(curX, curY, nx, ny, xc, yc, cw === 1, 15.0)]);
         }
       } else if (op === 3 && curAper) {
         const px = roundNum(nx), py = roundNum(ny);
@@ -6108,6 +6112,29 @@ function resolveCompRefToken(rawTok, compUpper) {
   return null;
 }
 
+function tokenizeSchText(str, netExact, netUpper, netNorm) {
+  const wsParts = str.split(/[\s,[\]{}:="'<>]+/).filter(Boolean);
+  const out = [];
+  for (let i = 0; i < wsParts.length; i++) {
+    const part = wsParts[i];
+    if (part.includes('(') || part.includes(')')) {
+      const cleaned = part.replace(/^[.,;:]+|[.,;:]+$/g, '');
+      const cu = cleaned.toUpperCase();
+      if (cleaned && (
+        (netExact && netExact.has(cleaned)) ||
+        (netUpper && netUpper.has(cu)) ||
+        (netNorm && normalizeNetKey(cleaned).length >= 4 && netNorm.has(normalizeNetKey(cleaned)))
+      )) {
+        out.push(part);
+        continue;
+      }
+    }
+    const sub = part.split(/[()]+/).filter(Boolean);
+    for (let j = 0; j < sub.length; j++) out.push(sub[j]);
+  }
+  return out;
+}
+
 function classifySchToken(raw, compUpper, netExact, netUpper, netNorm, singlePinComps) {
   const ru = raw.toUpperCase();
   const exactComp = compUpper.has(ru) ? compUpper.get(ru) : null;
@@ -6147,22 +6174,34 @@ function buildSchLookupMaps(validComponents, validNets, compPinsMap) {
   const netUpper = new Map();
   const netNorm = new Map();
   const validNetSet = new Set();
+  const overbarPrefixes = new Map(); // prefix (before ~{...}) -> canonical net, or null if ambiguous
   for (const n of validNets || []) {
     if (n && n !== '$NONE$') {
       validNetSet.add(n);
       netExact.set(n, n);
       netUpper.set(n.toUpperCase(), n);
-      if (n.startsWith('/') && n.length > 1) {
-        const stripped = n.replace(/^\/+/, '');
-        if (stripped) {
-          if (!netExact.has(stripped)) netExact.set(stripped, n);
-          if (!netUpper.has(stripped.toUpperCase())) netUpper.set(stripped.toUpperCase(), n);
-        }
+      const stripped = n.startsWith('/') && n.length > 1 ? n.replace(/^\/+/, '') : '';
+      if (stripped) {
+        if (!netExact.has(stripped)) netExact.set(stripped, n);
+        if (!netUpper.has(stripped.toUpperCase())) netUpper.set(stripped.toUpperCase(), n);
       }
       if (n.length >= 4) {
         const nk = normalizeNetKey(n);
         if (nk.length >= 4 && !netNorm.has(nk)) netNorm.set(nk, n);
       }
+      // KiCad splits overbar tokens like "/(U1.A8)AIN0~{1.8V}" into "(U1.A8)AIN0" + "1.8V" in PDF text.
+      const tildeIdx = (stripped || n).indexOf('~{');
+      if (tildeIdx >= 4) {
+        const prefix = (stripped || n).slice(0, tildeIdx);
+        const pk = prefix.toUpperCase();
+        if (!overbarPrefixes.has(pk)) overbarPrefixes.set(pk, n);
+        else if (overbarPrefixes.get(pk) !== n) overbarPrefixes.set(pk, null);
+      }
+    }
+  }
+  for (const [pk, canon] of overbarPrefixes.entries()) {
+    if (canon && !netUpper.has(pk)) {
+      netUpper.set(pk, canon);
     }
   }
   return { compUpper, netExact, netUpper, netNorm, validNetSet, singlePinComps };
@@ -6237,13 +6276,42 @@ function extractSchematicVectorGeometry(opList, OPS, pw, ph) {
   }
   const ctmStack = [[1, 0, 0, 1, 0, 0]];
   let ctm = [1, 0, 0, 1, 0, 0];
+  const colorStack = [];
+  let strokeColorClass = 0; // 0=neutral/unknown, 1=green(wire), 2=red(symbol), 3=blue(graphic/bus)
+  let fillColorClass = 0;
+  let isDashed = false;
+
+  const parsePdfColorClass = (args) => {
+    if (!args || !args.length) return 0;
+    let r = 0, g = 0, b = 0;
+    const a0 = args[0];
+    if (typeof a0 === 'string' && a0[0] === '#' && a0.length >= 7) {
+      r = parseInt(a0.slice(1, 3), 16);
+      g = parseInt(a0.slice(3, 5), 16);
+      b = parseInt(a0.slice(5, 7), 16);
+    } else if (a0 && typeof a0 === 'object' && typeof a0.length === 'number' && a0.length >= 3) {
+      r = Number(a0[0]); g = Number(a0[1]); b = Number(a0[2]);
+    } else if (args.length >= 3) {
+      r = Number(args[0]); g = Number(args[1]); b = Number(args[2]);
+    } else {
+      return 0;
+    }
+    if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) return 0;
+    if (Math.max(r, g, b) <= 1.0 && (r % 1 !== 0 || g % 1 !== 0 || b % 1 !== 0)) {
+      r *= 255; g *= 255; b *= 255;
+    }
+    if (g > r + 40 && g > b + 40 && g >= 60) return 1;
+    if (r > g + 40 && r > b + 40 && r >= 60) return 2;
+    if (b > r + 40 && b > g + 40 && b >= 60) return 3;
+    return 0;
+  };
 
   const rawSegs = [];
   const rawDiagSegs = [];
   const rects = [];
   const smallRects = [];
   const junctions = [];
-  const seenSeg = new Set();
+  const seenSeg = new Map();
 
   // Liang-Barsky exact clipping of a segment to page bounds [0, pw] x [0, ph]
   const clipSegToPage = (x1, y1, x2, y2) => {
@@ -6291,17 +6359,31 @@ function extractSchematicVectorGeometry(opList, OPS, pw, ph) {
       ax = x2; ay = y2; bx = x1; by = y1;
     }
     const key = `${Math.round(ax * 2)},${Math.round(ay * 2)},${Math.round(bx * 2)},${Math.round(by * 2)}`;
-    if (seenSeg.has(key)) return;
-    seenSeg.add(key);
+    const prev = seenSeg.get(key);
+    if (prev !== undefined) {
+      if (prev.kind === 'raw') {
+        if (strokeColorClass === 1 && !isDashed) {
+          rawSegs[prev.idx].colorClass = 1;
+          rawSegs[prev.idx].isDashed = false;
+        } else if (prev.colorClass === 0 && strokeColorClass !== 0) {
+          rawSegs[prev.idx].colorClass = strokeColorClass;
+        }
+      }
+      return;
+    }
 
     const dx = Math.abs(bx - ax);
     const dy = Math.abs(by - ay);
     const isH = dy < 0.6 && dx >= 1.5;
     const isV = dx < 0.6 && dy >= 1.5;
     if (isH || isV) {
-      rawSegs.push({ x1: ax, y1: ay, x2: bx, y2: by, isH, isV, len });
+      const idx = rawSegs.length;
+      rawSegs.push({ x1: ax, y1: ay, x2: bx, y2: by, isH, isV, len, colorClass: strokeColorClass, isDashed });
+      seenSeg.set(key, { kind: 'raw', idx, colorClass: strokeColorClass });
     } else {
-      rawDiagSegs.push({ x1: ax, y1: ay, x2: bx, y2: by, len });
+      const idx = rawDiagSegs.length;
+      rawDiagSegs.push({ x1: ax, y1: ay, x2: bx, y2: by, len, colorClass: strokeColorClass, isDashed });
+      seenSeg.set(key, { kind: 'diag', idx, colorClass: strokeColorClass });
     }
   };
 
@@ -6309,10 +6391,30 @@ function extractSchematicVectorGeometry(opList, OPS, pw, ph) {
     const fn = opList.fnArray[i];
     if (fn === OPS.save) {
       ctmStack.push(ctm.slice());
+      colorStack.push([strokeColorClass, fillColorClass, isDashed]);
     } else if (fn === OPS.restore) {
       ctm = ctmStack.pop() || [1, 0, 0, 1, 0, 0];
+      const st = colorStack.pop();
+      if (st) [strokeColorClass, fillColorClass, isDashed] = st;
     } else if (fn === OPS.transform) {
       ctm = mulPdfMat(ctm, opList.argsArray[i]);
+    } else if (OPS.setStrokeRGBColor !== undefined && fn === OPS.setStrokeRGBColor) {
+      strokeColorClass = parsePdfColorClass(opList.argsArray[i]);
+    } else if (OPS.setFillRGBColor !== undefined && fn === OPS.setFillRGBColor) {
+      fillColorClass = parsePdfColorClass(opList.argsArray[i]);
+    } else if (
+      (OPS.setStrokeGray !== undefined && fn === OPS.setStrokeGray) ||
+      (OPS.setStrokeCMYKColor !== undefined && fn === OPS.setStrokeCMYKColor)
+    ) {
+      strokeColorClass = 0;
+    } else if (
+      (OPS.setFillGray !== undefined && fn === OPS.setFillGray) ||
+      (OPS.setFillCMYKColor !== undefined && fn === OPS.setFillCMYKColor)
+    ) {
+      fillColorClass = 0;
+    } else if (OPS.setDash !== undefined && fn === OPS.setDash) {
+      const da = opList.argsArray[i]?.[0];
+      isDashed = Array.isArray(da) && da.length > 0 && da.some((v) => Number(v) > 0);
     } else if (fn === OPS.constructPath) {
       const ops = opList.argsArray[i][0];
       const coords = opList.argsArray[i][1];
@@ -6391,18 +6493,62 @@ function extractSchematicVectorGeometry(opList, OPS, pw, ph) {
           bcx >= 0 && bcx <= pw && bcy >= 0 && bcy <= ph &&
           bw >= 1.5 && bw <= 9.0 && bh >= 1.5 && bh <= 9.0 && bw / bh > 0.6 && bw / bh < 1.67
         ) {
-          junctions.push({ x: bcx, y: bcy, r: Math.max(bw, bh) * 0.5 });
+          junctions.push({ x: bcx, y: bcy, r: Math.max(bw, bh) * 0.5, colorClass: fillColorClass });
         }
       }
       for (const [ax, ay, bx, by] of localSegs) addSeg(ax, ay, bx, by);
     }
   }
 
-  // Detect 4-line rectangles (symbols drawn with 4 individual lineTo segments)
-  // Indexed by quantized X span & X coordinate to avoid O(H^2 * V) blowup on dense sheets
-  const hSegs = rawSegs.filter((s) => s.isH && s.len >= 12 && s.len < pw * 0.6);
-  const vSegs = rawSegs.filter((s) => s.isV && s.len >= 12 && s.len < ph * 0.6);
+  // Detect whether the page uses CAD green-wire vs red-symbol color separation (e.g. KiCad / Eagle)
+  let greenWireCount = 0;
+  let redSymbolCount = 0;
+  for (let i = 0; i < rawSegs.length; i++) {
+    const s = rawSegs[i];
+    if (s.isDashed) continue;
+    if (s.colorClass === 1) greenWireCount++;
+    else if (s.colorClass === 2) redSymbolCount++;
+  }
+  const hasGreenWirePalette = greenWireCount >= 5 && redSymbolCount >= 5;
+
+  // Detect 4-line rectangles (including sides split into collinear segments by internal dividers).
+  // Indexed by quantized X span & X coordinate to avoid O(H^2 * V) blowup on dense sheets.
   const TOL_R = 2.0;
+  const mergeCollinearSides = (segs, isHoriz) => {
+    const sorted = segs.slice().sort((a, b) =>
+      isHoriz ? (a.y1 - b.y1) || (a.x1 - b.x1) : (a.x1 - b.x1) || (a.y1 - b.y1)
+    );
+    const merged = [];
+    for (let i = 0; i < sorted.length; i++) {
+      const s = sorted[i];
+      const p = isHoriz ? s.y1 : s.x1;
+      const c0 = isHoriz ? s.x1 : s.y1;
+      const c1 = isHoriz ? s.x2 : s.y2;
+      const prev = merged.length ? merged[merged.length - 1] : null;
+      if (prev && Math.abs(prev.p - p) <= 0.8 && c0 <= prev.c1 + 1.5) {
+        if (c1 > prev.c1) prev.c1 = c1;
+      } else {
+        merged.push({ p, c0, c1 });
+      }
+    }
+    const maxLen = isHoriz ? pw * 0.6 : ph * 0.6;
+    const out = [];
+    for (let i = 0; i < merged.length; i++) {
+      const m = merged[i];
+      const len = m.c1 - m.c0;
+      if (len >= 12 && len < maxLen) {
+        out.push(
+          isHoriz
+            ? { x1: m.c0, y1: m.p, x2: m.c1, y2: m.p, len }
+            : { x1: m.p, y1: m.c0, x2: m.p, y2: m.c1, len }
+        );
+      }
+    }
+    return out;
+  };
+  const rectEligible = (s) => !s.isDashed && (!hasGreenWirePalette || s.colorClass !== 1);
+  const hSegs = mergeCollinearSides(rawSegs.filter((s) => s.isH && rectEligible(s)), true);
+  const vSegs = mergeCollinearSides(rawSegs.filter((s) => s.isV && rectEligible(s)), false);
   const hBuckets = new Map();
   for (let i = 0; i < hSegs.length; i++) {
     const s = hSegs[i];
@@ -6462,12 +6608,60 @@ function extractSchematicVectorGeometry(opList, OPS, pw, ph) {
     }
   }
 
+  // Detect 3-sided open-top / open-bottom IC boxes (e.g. split multi-section symbols like level translators)
+  const openRects = [];
+  const seenOpenR = new Set();
+  for (let i = 0; i < hSegs.length; i++) {
+    const h = hSegs[i];
+    if (h.len < 20) continue;
+    const leftList = [];
+    const bxL = Math.floor(h.x1 / TOL_R);
+    for (let dx = -1; dx <= 1; dx++) {
+      const list = vBuckets.get(bxL + dx);
+      if (list) for (let k = 0; k < list.length; k++) leftList.push(list[k]);
+    }
+    if (!leftList.length) continue;
+    const rightList = [];
+    const bxR = Math.floor(h.x2 / TOL_R);
+    for (let dx = -1; dx <= 1; dx++) {
+      const list = vBuckets.get(bxR + dx);
+      if (list) for (let k = 0; k < list.length; k++) rightList.push(list[k]);
+    }
+    if (!rightList.length) continue;
+    for (let li = 0; li < leftList.length; li++) {
+      const vL = leftList[li];
+      if (Math.abs(vL.x1 - h.x1) > TOL_R) continue;
+      const atTop = Math.abs(vL.y2 - h.y1) <= TOL_R;
+      const atBot = Math.abs(vL.y1 - h.y1) <= TOL_R;
+      if (!atTop && !atBot) continue;
+      for (let ri = 0; ri < rightList.length; ri++) {
+        const vR = rightList[ri];
+        if (Math.abs(vR.x1 - h.x2) > TOL_R) continue;
+        if (Math.abs(vR.y1 - vL.y1) > TOL_R || Math.abs(vR.y2 - vL.y2) > TOL_R) continue;
+        const y0 = Math.min(vL.y1, vR.y1);
+        const y1 = Math.max(vL.y2, vR.y2);
+        const rh = y1 - y0;
+        if (rh < 12 || rh > ph * 0.6) continue;
+        const x0 = (vL.x1 + h.x1) * 0.5;
+        const x1 = (vR.x1 + h.x2) * 0.5;
+        const k = `${Math.round(x0 / 2)},${Math.round(y0 / 2)},${Math.round(x1 / 2)},${Math.round(y1 / 2)}`;
+        if (seenOpenR.has(k)) continue;
+        seenOpenR.add(k);
+        openRects.push({ x0, y0, x1, y1, w: x1 - x0, h: rh, isOpen: true });
+      }
+    }
+  }
+
   const uniqRects = [];
   const seenR = new Set();
   for (const r of rects) {
     const k = `${Math.round(r.x0 / 2)},${Math.round(r.y0 / 2)},${Math.round(r.x1 / 2)},${Math.round(r.y1 / 2)}`;
     if (!seenR.has(k)) { seenR.add(k); uniqRects.push(r); }
   }
+  const uniqOpenRects = openRects.filter((r) => {
+    const k = `${Math.round(r.x0 / 2)},${Math.round(r.y0 / 2)},${Math.round(r.x1 / 2)},${Math.round(r.y1 / 2)}`;
+    return !seenR.has(k);
+  });
   const uniqSmallRects = [];
   const seenSR = new Set();
   for (const r of smallRects) {
@@ -6481,11 +6675,11 @@ function extractSchematicVectorGeometry(opList, OPS, pw, ph) {
     if (!seenJ.has(k)) { seenJ.add(k); uniqJunc.push(j); }
   }
 
-  return { rawSegs, rawDiagSegs, rects: uniqRects, smallRects: uniqSmallRects, junctions: uniqJunc };
+  return { rawSegs, rawDiagSegs, rects: uniqRects, openRects: uniqOpenRects, smallRects: uniqSmallRects, junctions: uniqJunc, hasGreenWirePalette };
 }
 
 function analyzeSchematicPage(opList, OPS, textContent, pw, ph, compPins, compUpper, netExact, netUpper, netNorm, validNets, singlePinComps = null) {
-  const { rawSegs, rawDiagSegs, rects, smallRects, junctions } = extractSchematicVectorGeometry(opList, OPS, pw, ph);
+  const { rawSegs, rawDiagSegs, rects, openRects, smallRects, junctions, hasGreenWirePalette } = extractSchematicVectorGeometry(opList, OPS, pw, ph);
 
   const allTextItems = [];
   const compTexts = [];
@@ -6513,7 +6707,7 @@ function analyzeSchematicPage(opList, OPS, textContent, pw, ph, compPins, compUp
     if (cx < margin || cx > pw - margin || cy < margin || cy > ph - margin) continue;
     if (cx > pw * 0.85 && cy < ph * 0.08) continue;
 
-    const rawTokens = str.split(/[\s,()[\]{}:="'<>]+/).filter(Boolean);
+    const rawTokens = tokenizeSchText(str, netExact, netUpper, netNorm);
     const totalChars = Math.max(1, str.length);
     const isSentence = rawTokens.length >= 4;
     let sFrom = 0;
@@ -6676,12 +6870,14 @@ function analyzeSchematicPage(opList, OPS, textContent, pw, ph, compPins, compUp
   const gndDiagIndices = new Set();
   for (let i = 0; i < rawSegs.length; i++) {
     const s = rawSegs[i];
+    if (hasGreenWirePalette && s.colorClass === 1) continue;
     if (!s.isH || s.len < 8 || s.len > 22) continue;
     const mx = (s.x1 + s.x2) * 0.5;
     let bar2 = -1, bar3 = -1;
     rawSegGrid.forEachInBox(mx - 12, s.y1 - 13, mx + 12, s.y1 + 1, (j) => {
       if (j === i) return;
       const o = rawSegs[j];
+      if (hasGreenWirePalette && o.colorClass === 1) return;
       if (!o.isH || o.len >= s.len - 1.0) return;
       const omx = (o.x1 + o.x2) * 0.5;
       if (Math.abs(omx - mx) > 2.0) return;
@@ -6713,6 +6909,7 @@ function analyzeSchematicPage(opList, OPS, textContent, pw, ph, compPins, compUp
   for (let i = 0; i < rawSegs.length; i++) {
     if (gndSegIndices.has(i)) continue;
     const s = rawSegs[i];
+    if (hasGreenWirePalette && s.colorClass === 1) continue;
     if (!s.isH || s.len < 2.5 || s.len > 16) continue;
     // KiCad often splits the GND top bar into two halves meeting at center; merge collinear touching partner
     let xL = s.x1, xR = s.x2, barPartner = -1;
@@ -6720,6 +6917,7 @@ function analyzeSchematicPage(opList, OPS, textContent, pw, ph, compPins, compUp
       rawSegGrid.forEachInBox(s.x2 - 1.2, s.y1 - 1.2, s.x2 + 1.2, s.y1 + 1.2, (j) => {
         if (j <= i || gndSegIndices.has(j)) return;
         const o = rawSegs[j];
+        if (hasGreenWirePalette && o.colorClass === 1) return;
         if (o.isH && Math.abs(o.y1 - s.y1) < 0.8 && Math.abs(o.x1 - s.x2) < 1.2 && Math.abs(o.len - s.len) < 1.5) {
           barPartner = j; xR = o.x2; return false;
         }
@@ -6800,10 +6998,15 @@ function analyzeSchematicPage(opList, OPS, textContent, pw, ph, compPins, compUp
   };
 
   const symbolBoxes = [];
-  for (const rect of rects) {
-    if (!((rect.w >= 12 && rect.h >= 12) || (Math.max(rect.w, rect.h) >= 24 && Math.min(rect.w, rect.h) >= 6.5))) continue;
-    const stubs = findStubsForRect(rect);
-    if (stubs.length < 2) continue;
+  const unmatchedRects = [];
+  const countPinHits = (nearTokens, pins) => {
+    let pinHits = 0;
+    for (const kp of pins) {
+      if (kp.pin && nearTokens.has(kp.pin.toUpperCase())) pinHits++;
+    }
+    return pinHits;
+  };
+  const collectNearTokens = (stubs) => {
     const nearTokens = new Set();
     for (const st of stubs) {
       const mx = (st.boxPt[0] + st.tipPt[0]) * 0.5;
@@ -6813,7 +7016,15 @@ function analyzeSchematicPage(opList, OPS, textContent, pw, ph, compPins, compUp
         if (Math.hypot(ti.cx - mx, ti.cy - my) < 22) nearTokens.add(ti.str.toUpperCase());
       });
     }
-    let bestComp = null, bestScore = -Infinity;
+    return nearTokens;
+  };
+  const allCandidateRects = rects.concat(openRects || []);
+  for (const rect of allCandidateRects) {
+    if (!((rect.w >= 12 && rect.h >= 12) || (Math.max(rect.w, rect.h) >= 24 && Math.min(rect.w, rect.h) >= 6.5))) continue;
+    const stubs = findStubsForRect(rect);
+    if (stubs.length < (rect.isOpen ? 4 : 2)) continue;
+    const nearTokens = collectNearTokens(stubs);
+    let bestComp = null, bestScore = -Infinity, bestHits = 0;
     for (const ct of compTexts) {
       const pins = compPins.get(ct.refdes) || [];
       if (pins.length < 3 || pins.length + 2 < stubs.length) continue;
@@ -6821,14 +7032,31 @@ function analyzeSchematicPage(opList, OPS, textContent, pw, ph, compPins, compUp
       const dy = Math.max(rect.y0 - ct.cy, 0, ct.cy - rect.y1);
       const d = Math.hypot(dx, dy);
       if (d > 85) continue;
-      let pinHits = 0;
-      for (const kp of pins) {
-        if (kp.pin && nearTokens.has(kp.pin.toUpperCase())) pinHits++;
-      }
+      const pinHits = countPinHits(nearTokens, pins);
+      if (rect.isOpen && pinHits < 2) continue;
       const score = pinHits * 50 + (ct.fontH >= 11 ? 30 : 0) - d;
-      if (score > bestScore) { bestScore = score; bestComp = ct; }
+      if (score > bestScore) { bestScore = score; bestComp = ct; bestHits = pinHits; }
     }
     if (bestComp) symbolBoxes.push({ rect, refdes: bestComp.refdes, compText: bestComp, stubs });
+    else if (stubs.length >= 4) unmatchedRects.push({ rect, stubs, nearTokens });
+  }
+  // Stacked sub-box pass: link split IC sections directly above/below an already-matched symbolBox
+  // (e.g. level translator lower half whose refdes sits above the upper half).
+  for (const ur of unmatchedRects) {
+    const r = ur.rect;
+    let bestSb = null, bestHits = 1;
+    for (const sb of symbolBoxes) {
+      if (Math.abs(sb.rect.x0 - r.x0) > 4 || Math.abs(sb.rect.x1 - r.x1) > 4) continue;
+      const vGap = Math.max(sb.rect.y0 - r.y1, r.y0 - sb.rect.y1, 0);
+      if (vGap > 40) continue;
+      const pins = compPins.get(sb.refdes) || [];
+      if (pins.length < 4) continue;
+      const hits = countPinHits(ur.nearTokens, pins);
+      if (hits > bestHits) { bestHits = hits; bestSb = sb; }
+    }
+    if (bestSb) {
+      symbolBoxes.push({ rect: r, refdes: bestSb.refdes, compText: bestSb.compText, stubs: ur.stubs });
+    }
   }
 
   // Filter out false compTexts that are actually pin numbers sitting on a symbol box's stub (e.g. "J1" on U7)
@@ -6880,6 +7108,7 @@ function analyzeSchematicPage(opList, OPS, textContent, pw, ph, compPins, compUp
   for (let i = 0; i < rawSegs.length; i++) {
     if (gndSegIndices.has(i) || stubSegMap.has(i) || internalSegIndices.has(i) || capPlateIndices.has(i)) continue;
     const s1 = rawSegs[i];
+    if (hasGreenWirePalette && s1.colorClass === 1) continue;
     if (s1.len < 5.5 || s1.len > 28) continue;
     rawSegGrid.forEachInBox(
       Math.min(s1.x1, s1.x2) - 13,
@@ -6889,6 +7118,7 @@ function analyzeSchematicPage(opList, OPS, textContent, pw, ph, compPins, compUp
       (j) => {
         if (j <= i || gndSegIndices.has(j) || stubSegMap.has(j) || internalSegIndices.has(j) || capPlateIndices.has(j)) return;
         const s2 = rawSegs[j];
+        if (hasGreenWirePalette && s2.colorClass === 1) return;
         if (s1.isH !== s2.isH || Math.abs(s1.len - s2.len) > 1.5) return;
         if (s1.isH) {
           const gap = Math.abs(s1.y1 - s2.y1);
@@ -7004,7 +7234,10 @@ function analyzeSchematicPage(opList, OPS, textContent, pw, ph, compPins, compUp
   const wireSegs = [];
   for (let si = 0; si < rawSegs.length; si++) {
     if (gndSegIndices.has(si) || capPlateIndices.has(si) || internalSegIndices.has(si) || stubSegMap.has(si)) continue;
-    wireSegs.push(rawSegs[si]);
+    const s = rawSegs[si];
+    if (s.isDashed) continue;
+    if (hasGreenWirePalette && s.colorClass !== 1) continue;
+    wireSegs.push(s);
   }
   const N = wireSegs.length;
   const parent = new Int32Array(N);
@@ -7012,15 +7245,16 @@ function analyzeSchematicPage(opList, OPS, textContent, pw, ph, compPins, compUp
   const find = (a) => { while (parent[a] !== a) { parent[a] = parent[parent[a]]; a = parent[a]; } return a; };
   const union = (a, b) => { const ra = find(a), rb = find(b); if (ra !== rb) parent[ra] = rb; };
 
-  const juncGrid = createGrid(16, junctions.length);
-  for (let i = 0; i < junctions.length; i++) {
-    const j = junctions[i];
+  const wireJunctions = hasGreenWirePalette ? junctions.filter((j) => j.colorClass === 1 || j.colorClass === 0) : junctions;
+  const juncGrid = createGrid(16, wireJunctions.length);
+  for (let i = 0; i < wireJunctions.length; i++) {
+    const j = wireJunctions[i];
     juncGrid.insertBox(i, j.x - j.r - 3, j.y - j.r - 3, j.x + j.r + 3, j.y + j.r + 3);
   }
   const hasJunctionNear = (x, y) => {
     let hit = false;
     juncGrid.forEachInBox(x, y, x, y, (ji) => {
-      const j = junctions[ji];
+      const j = wireJunctions[ji];
       if (Math.hypot(j.x - x, j.y - y) <= j.r + 2.8) { hit = true; return false; }
     });
     return hit;
@@ -7102,6 +7336,8 @@ function analyzeSchematicPage(opList, OPS, textContent, pw, ph, compPins, compUp
       if (cc) addVote(cc, gndNetName, 8);
     }
   }
+  // Two-pass net label voting: tight labels vote on any wire; distant labels (18..48pt) only seed unlabeled wires.
+  const distantNetVotes = [];
   for (const nt of netTexts) {
     let bestCC = null, bestD = 48;
     const qx0 = Math.min(nt.l, nt.r, nt.cx) - 48;
@@ -7118,7 +7354,22 @@ function analyzeSchematicPage(opList, OPS, textContent, pw, ph, compPins, compUp
       );
       if (d < bestD) { bestD = d; bestCC = segToCC[si]; }
     });
-    if (bestCC) addVote(bestCC, nt.net, bestD < 15 ? 12 : 6);
+    if (!bestCC) continue;
+    if (bestD < 18) addVote(bestCC, nt.net, bestD < 10 ? 12 : 8);
+    else distantNetVotes.push({ cc: bestCC, net: nt.net, d: bestD });
+  }
+  // Apply distant fallback votes only to CCs that still have zero votes (prevents cross-wire bleed)
+  const distantByCC = new Map();
+  for (const dv of distantNetVotes) {
+    if (dv.cc.votes.size > 0) continue;
+    let list = distantByCC.get(dv.cc);
+    if (!list) { list = []; distantByCC.set(dv.cc, list); }
+    list.push(dv);
+  }
+  for (const [cc, list] of distantByCC.entries()) {
+    list.sort((a, b) => a.d - b.d);
+    const closest = list[0];
+    addVote(cc, closest.net, 6);
   }
 
   // 6. Detect resistor zigzag bodies + 1-pin testpoints + 2-pin passives
@@ -7487,7 +7738,7 @@ function extractTextHotspots(textContent, pw, ph, compUpper, netExact, netUpper,
       t = dirY > 0 ? tx[5] + itemW : tx[5];
     }
 
-    const rawTokens = str.split(/[\s,()[\]{}:="'<>]+/).filter(Boolean);
+    const rawTokens = tokenizeSchText(str, netExact, netUpper, netNorm);
     const totalChars = Math.max(1, str.length);
     let searchFrom = 0;
 
