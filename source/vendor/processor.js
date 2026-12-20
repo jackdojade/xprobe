@@ -2674,21 +2674,71 @@ async function parseIpc2581File(file) {
     return 0.1;
   };
 
-  const emitStandardPrim = (primNode, scale, bucket, wx, wy, ccwRot, netIdx, isVia) => {
-    if (!primNode) return;
+  const IPC2581_MAX_VISITS_PER_FILE = 500000;
+  const IPC2581_MAX_PRIMITIVES_PER_FILE = 250000;
+  const IPC2581_MAX_EXPANSION_VISITS = 10000;
+  const IPC2581_MAX_EXPANSION_PRIMITIVES = 10000;
+  let totalGeomVisits = 0;
+  let totalEmittedPrimitives = 0;
+  let fileBudgetExceeded = false;
+  let expansionBudgetExceededCount = 0;
+  let cycleSkippedCount = 0;
+
+  const canEmitPrimitive = (expState, depth) => {
+    if (fileBudgetExceeded) return false;
+    if (totalEmittedPrimitives >= IPC2581_MAX_PRIMITIVES_PER_FILE) {
+      fileBudgetExceeded = true;
+      return false;
+    }
+    if (expState && depth > 0) {
+      if (expState.exceeded) return false;
+      if (expState.primitives >= IPC2581_MAX_EXPANSION_PRIMITIVES) {
+        expState.exceeded = true;
+        expansionBudgetExceededCount++;
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const recordEmittedPrimitive = (expState, depth) => {
+    totalEmittedPrimitives++;
+    if (totalEmittedPrimitives >= IPC2581_MAX_PRIMITIVES_PER_FILE) {
+      fileBudgetExceeded = true;
+    }
+    if (expState && depth > 0) {
+      expState.primitives++;
+      if (expState.primitives >= IPC2581_MAX_EXPANSION_PRIMITIVES && !expState.exceeded) {
+        expState.exceeded = true;
+        expansionBudgetExceededCount++;
+      }
+    }
+  };
+
+  const emitStandardPrim = (primNode, scale, bucket, wx, wy, ccwRot, netIdx, isVia, expState = null, depth = 0) => {
+    if (!primNode || !canEmitPrimitive(expState, depth)) return;
     const t = primNode.tag;
     const cwRot = roundNum((-ccwRot % 360 + 360) % 360, 1);
     if (t === 'Circle') {
       const d = (parseFloat(primNode.attrs.diameter || '0') || 0) * scale;
-      if (d > 0) bucket.pads.push([roundNum(wx), roundNum(wy), 0, roundNum(d), roundNum(d), 0, netIdx, isVia ? 1 : 0]);
+      if (d > 0) {
+        bucket.pads.push([roundNum(wx), roundNum(wy), 0, roundNum(d), roundNum(d), 0, netIdx, isVia ? 1 : 0]);
+        recordEmittedPrimitive(expState, depth);
+      }
     } else if (t === 'RectCenter') {
       const w = (parseFloat(primNode.attrs.width || '0') || 0) * scale;
       const h = (parseFloat(primNode.attrs.height || '0') || 0) * scale;
-      if (w > 0 && h > 0) bucket.pads.push([roundNum(wx), roundNum(wy), 1, roundNum(w), roundNum(h), cwRot, netIdx, isVia ? 1 : 0]);
+      if (w > 0 && h > 0) {
+        bucket.pads.push([roundNum(wx), roundNum(wy), 1, roundNum(w), roundNum(h), cwRot, netIdx, isVia ? 1 : 0]);
+        recordEmittedPrimitive(expState, depth);
+      }
     } else if (t === 'RectRound' || t === 'Oval' || t === 'RectCham') {
       const w = (parseFloat(primNode.attrs.width || '0') || 0) * scale;
       const h = (parseFloat(primNode.attrs.height || '0') || 0) * scale;
-      if (w > 0 && h > 0) bucket.pads.push([roundNum(wx), roundNum(wy), 2, roundNum(w), roundNum(h), cwRot, netIdx, isVia ? 1 : 0]);
+      if (w > 0 && h > 0) {
+        bucket.pads.push([roundNum(wx), roundNum(wy), 2, roundNum(w), roundNum(h), cwRot, netIdx, isVia ? 1 : 0]);
+        recordEmittedPrimitive(expState, depth);
+      }
     } else if (t === 'RectCorner') {
       const x1 = (parseFloat(primNode.attrs.lowerLeftX || '0') || 0) * scale;
       const y1 = (parseFloat(primNode.attrs.lowerLeftY || '0') || 0) * scale;
@@ -2696,15 +2746,24 @@ async function parseIpc2581File(file) {
       const y2 = (parseFloat(primNode.attrs.upperRightY || '0') || 0) * scale;
       const w = Math.abs(x2 - x1), h = Math.abs(y2 - y1);
       const [rx, ry] = rotatePointCcw((x1 + x2) * 0.5, (y1 + y2) * 0.5, ccwRot, false);
-      if (w > 0 && h > 0) bucket.pads.push([roundNum(wx + rx), roundNum(wy + ry), 1, roundNum(w), roundNum(h), cwRot, netIdx, isVia ? 1 : 0]);
+      if (w > 0 && h > 0) {
+        bucket.pads.push([roundNum(wx + rx), roundNum(wy + ry), 1, roundNum(w), roundNum(h), cwRot, netIdx, isVia ? 1 : 0]);
+        recordEmittedPrimitive(expState, depth);
+      }
     } else if (t === 'Donut') {
       const od = (parseFloat(primNode.attrs.outerDiameter || '0') || 0) * scale;
       const id = (parseFloat(primNode.attrs.innerDiameter || '0') || 0) * scale;
-      if (od > 0) bucket.pads.push([roundNum(wx), roundNum(wy), 3, roundNum(od), roundNum(id), 0, netIdx, isVia ? 1 : 0]);
+      if (od > 0) {
+        bucket.pads.push([roundNum(wx), roundNum(wy), 3, roundNum(od), roundNum(id), 0, netIdx, isVia ? 1 : 0]);
+        recordEmittedPrimitive(expState, depth);
+      }
     } else if (t === 'Diamond' || t === 'Octagon') {
       const w = (parseFloat(primNode.attrs.width || primNode.attrs.length || '0') || 0) * scale;
       const h = (parseFloat(primNode.attrs.height || primNode.attrs.width || '0') || 0) * scale;
-      if (w > 0) bucket.pads.push([roundNum(wx), roundNum(wy), 0, roundNum(w), roundNum(h || w), cwRot, netIdx, isVia ? 1 : 0]);
+      if (w > 0) {
+        bucket.pads.push([roundNum(wx), roundNum(wy), 0, roundNum(w), roundNum(h || w), cwRot, netIdx, isVia ? 1 : 0]);
+        recordEmittedPrimitive(expState, depth);
+      }
     } else if (t === 'Contour') {
       const contours = [];
       for (const ch of primNode.children) {
@@ -2716,32 +2775,86 @@ async function parseIpc2581File(file) {
           if (pts.length >= 3) contours.push({ i: 0, pts });
         }
       }
-      if (contours.length) bucket.polys.push({ n: netIdx, c: contours });
+      if (contours.length) {
+        bucket.polys.push({ n: netIdx, c: contours });
+        recordEmittedPrimitive(expState, depth);
+      }
     } else if (t === 'Polygon') {
       const pts = readPolyPoints(primNode, scale, wx, wy, ccwRot, false);
-      if (pts.length >= 3) bucket.polys.push({ n: netIdx, c: [{ i: 1, pts }] });
+      if (pts.length >= 3) {
+        bucket.polys.push({ n: netIdx, c: [{ i: 1, pts }] });
+        recordEmittedPrimitive(expState, depth);
+      }
     }
   };
 
-  const emitGeometryNode = (node, scale, bucket, ox, oy, ccwRot, mirrorX, netIdx, isVia, depth = 0) => {
-    if (!node || depth > 8) return;
+  const emitGeometryNode = (
+    node,
+    scale,
+    bucket,
+    ox,
+    oy,
+    ccwRot,
+    mirrorX,
+    netIdx,
+    isVia,
+    depth = 0,
+    activeUserPrims = new Set(),
+    expState = null
+  ) => {
+    if (!node || depth > 8 || fileBudgetExceeded) return;
+    if (totalGeomVisits >= IPC2581_MAX_VISITS_PER_FILE || totalEmittedPrimitives >= IPC2581_MAX_PRIMITIVES_PER_FILE) {
+      fileBudgetExceeded = true;
+      return;
+    }
+    const localExp = expState || { visits: 0, primitives: 0, exceeded: false };
+    if (depth > 0) {
+      if (localExp.exceeded) return;
+      if (
+        localExp.visits >= IPC2581_MAX_EXPANSION_VISITS ||
+        localExp.primitives >= IPC2581_MAX_EXPANSION_PRIMITIVES
+      ) {
+        localExp.exceeded = true;
+        expansionBudgetExceededCount++;
+        return;
+      }
+      localExp.visits++;
+    }
+    totalGeomVisits++;
+
     const t = node.tag;
     if (t === 'UserSpecial') {
       for (const ch of node.children) {
-        emitGeometryNode(ch, scale, bucket, ox, oy, ccwRot, mirrorX, netIdx, isVia, depth + 1);
+        if (fileBudgetExceeded || localExp.exceeded) break;
+        emitGeometryNode(ch, scale, bucket, ox, oy, ccwRot, mirrorX, netIdx, isVia, depth + 1, activeUserPrims, localExp);
       }
     } else if (t === 'UserPrimitiveRef') {
-      const entry = userPrimMap.get(node.attrs.id);
-      if (entry) emitGeometryNode(entry.node, entry.scale, bucket, ox, oy, ccwRot, mirrorX, netIdx, isVia, depth + 1);
+      const refId = node.attrs.id;
+      if (refId && activeUserPrims.has(refId)) {
+        cycleSkippedCount++;
+        return;
+      }
+      const entry = userPrimMap.get(refId);
+      if (entry) {
+        if (refId) activeUserPrims.add(refId);
+        try {
+          emitGeometryNode(entry.node, entry.scale, bucket, ox, oy, ccwRot, mirrorX, netIdx, isVia, depth + 1, activeUserPrims, localExp);
+        } finally {
+          if (refId) activeUserPrims.delete(refId);
+        }
+      }
     } else if (t === 'StandardPrimitiveRef') {
       const entry = stdPrimMap.get(node.attrs.id);
-      if (entry) emitStandardPrim(entry.node, entry.scale, bucket, ox, oy, ccwRot, netIdx, isVia);
+      if (entry) emitStandardPrim(entry.node, entry.scale, bucket, ox, oy, ccwRot, netIdx, isVia, localExp, depth);
     } else if (t === 'Line') {
+      if (!canEmitPrimitive(localExp, depth)) return;
       const lw = Math.max(getLineWidth(node, scale), 0.02);
       const [rx1, ry1] = rotatePointCcw((parseFloat(node.attrs.startX || '0') || 0) * scale, (parseFloat(node.attrs.startY || '0') || 0) * scale, ccwRot, mirrorX);
       const [rx2, ry2] = rotatePointCcw((parseFloat(node.attrs.endX || '0') || 0) * scale, (parseFloat(node.attrs.endY || '0') || 0) * scale, ccwRot, mirrorX);
       bucket.lines.push([roundNum(ox + rx1), roundNum(oy + ry1), roundNum(ox + rx2), roundNum(oy + ry2), roundNum(lw), netIdx]);
+      recordEmittedPrimitive(localExp, depth);
     } else if (t === 'Arc') {
+      if (!canEmitPrimitive(localExp, depth)) return;
       const lw = Math.max(getLineWidth(node, scale), 0.02);
       const [rxs, rys] = rotatePointCcw((parseFloat(node.attrs.startX || '0') || 0) * scale, (parseFloat(node.attrs.startY || '0') || 0) * scale, ccwRot, mirrorX);
       const [rxe, rye] = rotatePointCcw((parseFloat(node.attrs.endX || '0') || 0) * scale, (parseFloat(node.attrs.endY || '0') || 0) * scale, ccwRot, mirrorX);
@@ -2749,13 +2862,17 @@ async function parseIpc2581File(file) {
       let cw = String(node.attrs.clockwise || 'false').toLowerCase() === 'true' ? 1 : 0;
       if (mirrorX) cw = cw ? 0 : 1;
       bucket.arcs.push([roundNum(ox + rxs), roundNum(oy + rys), roundNum(ox + rxe), roundNum(oy + rye), roundNum(ox + rxc), roundNum(oy + ryc), cw, roundNum(lw), netIdx]);
+      recordEmittedPrimitive(localExp, depth);
     } else if (t === 'Polyline') {
       const lw = Math.max(getLineWidth(node, scale), 0.02);
       const pts = readPolyPoints(node, scale, ox, oy, ccwRot, mirrorX);
       for (let k = 0; k < pts.length - 1; k++) {
+        if (!canEmitPrimitive(localExp, depth)) break;
         bucket.lines.push([pts[k][0], pts[k][1], pts[k + 1][0], pts[k + 1][1], roundNum(lw), netIdx]);
+        recordEmittedPrimitive(localExp, depth);
       }
     } else if (t === 'Contour') {
+      if (!canEmitPrimitive(localExp, depth)) return;
       const contours = [];
       for (const ch of node.children) {
         if (ch.tag === 'Polygon') {
@@ -2766,12 +2883,19 @@ async function parseIpc2581File(file) {
           if (pts.length >= 3) contours.push({ i: 0, pts });
         }
       }
-      if (contours.length) bucket.polys.push({ n: netIdx, c: contours });
+      if (contours.length) {
+        bucket.polys.push({ n: netIdx, c: contours });
+        recordEmittedPrimitive(localExp, depth);
+      }
     } else if (t === 'Polygon') {
+      if (!canEmitPrimitive(localExp, depth)) return;
       const pts = readPolyPoints(node, scale, ox, oy, ccwRot, mirrorX);
-      if (pts.length >= 3) bucket.polys.push({ n: netIdx, c: [{ i: 1, pts }] });
+      if (pts.length >= 3) {
+        bucket.polys.push({ n: netIdx, c: [{ i: 1, pts }] });
+        recordEmittedPrimitive(localExp, depth);
+      }
     } else {
-      emitStandardPrim(node, scale, bucket, ox, oy, ccwRot, netIdx, isVia);
+      emitStandardPrim(node, scale, bucket, ox, oy, ccwRot, netIdx, isVia, localExp, depth);
     }
   };
 
@@ -2831,11 +2955,16 @@ async function parseIpc2581File(file) {
             }
           }
         } else if (ch.tag === 'Hole') {
-          const hx = (parseFloat(ch.attrs.x || '0') || 0) * cadScale;
-          const hy = (parseFloat(ch.attrs.y || '0') || 0) * cadScale;
-          const hd = (parseFloat(ch.attrs.diameter || '0') || 0) * cadScale;
-          const hVia = String(ch.attrs.platingStatus || '').toUpperCase() === 'VIA' ? 1 : 0;
-          if (hd > 0) bucket.pads.push([roundNum(hx), roundNum(hy), 0, roundNum(hd), roundNum(hd), 0, netIdx, hVia]);
+          if (canEmitPrimitive(null, 0)) {
+            const hx = (parseFloat(ch.attrs.x || '0') || 0) * cadScale;
+            const hy = (parseFloat(ch.attrs.y || '0') || 0) * cadScale;
+            const hd = (parseFloat(ch.attrs.diameter || '0') || 0) * cadScale;
+            const hVia = String(ch.attrs.platingStatus || '').toUpperCase() === 'VIA' ? 1 : 0;
+            if (hd > 0) {
+              bucket.pads.push([roundNum(hx), roundNum(hy), 0, roundNum(hd), roundNum(hd), 0, netIdx, hVia]);
+              recordEmittedPrimitive(null, 0);
+            }
+          }
         } else if (ch.tag === 'Features') {
           const loc = xmlChild(ch, 'Location');
           const xf = xmlChild(ch, 'Xform');
@@ -2850,6 +2979,20 @@ async function parseIpc2581File(file) {
         }
       }
     }
+  }
+
+  if (cycleSkippedCount > 0 || fileBudgetExceeded || expansionBudgetExceededCount > 0) {
+    const reasons = [];
+    if (cycleSkippedCount > 0) reasons.push(`skipped ${cycleSkippedCount} cyclic UserPrimitiveRef reference(s)`);
+    if (fileBudgetExceeded) {
+      reasons.push(
+        `reached file expansion budget (${totalGeomVisits}/${IPC2581_MAX_VISITS_PER_FILE} visits, ${totalEmittedPrimitives}/${IPC2581_MAX_PRIMITIVES_PER_FILE} primitives)`
+      );
+    }
+    if (expansionBudgetExceededCount > 0) {
+      reasons.push(`truncated ${expansionBudgetExceededCount} overly complex nested primitive expansion(s)`);
+    }
+    console.warn(`[xprobe] IPC-2581 geometry truncated in "${file.name}": ${reasons.join('; ')}.`);
   }
 
   // Finalize component pins & BOM pin counts
@@ -8611,8 +8754,24 @@ async function processSchematicCcz(file, validComponents, validNets, compPinsMap
       if (y > maxY) maxY = y;
     };
 
+    const CCZ_MAX_VISITS_PER_SHEET = 50000;
+    const CCZ_MAX_PRIMITIVES_PER_SHEET = 100000;
+    let sheetVisits = 0;
+    let sheetBudgetExceeded = false;
+    let sheetCycleSkipped = 0;
+
+    const hasSheetPrimitiveBudget = () => {
+      if (sheetBudgetExceeded) return false;
+      if (drawPolys.length + drawTexts.length >= CCZ_MAX_PRIMITIVES_PER_SHEET) {
+        sheetBudgetExceeded = true;
+        return false;
+      }
+      return true;
+    };
+
     const collectVisibleAttribs = (el, tx, ty, tang, tmir, tscale, context = null) => {
       for (let c = el.firstElementChild; c; c = c.nextElementSibling) {
+        if (!hasSheetPrimitiveBudget()) break;
         if (c.tagName !== 'Attrib') continue;
         if (c.getAttribute('visible') !== '1') continue;
         const val = decodeCczText(c.getAttribute('val') || '').trim();
@@ -8652,191 +8811,227 @@ async function processSchematicCcz(file, validComponents, validNets, compPinsMap
       }
     };
 
-    const walkGeom = (geomEl, tx, ty, tang, tmir, tscale, depth = 0) => {
-      if (!geomEl || depth > 8) return;
-      const datas = geomEl.querySelector(':scope > Datas');
-      if (!datas) return;
+    const walkGeom = (geomEl, tx, ty, tang, tmir, tscale, depth = 0, activeGeoms = new Set()) => {
+      if (!geomEl || depth > 8 || sheetBudgetExceeded) return;
+      if (sheetVisits >= CCZ_MAX_VISITS_PER_SHEET || drawPolys.length + drawTexts.length >= CCZ_MAX_PRIMITIVES_PER_SHEET) {
+        sheetBudgetExceeded = true;
+        return;
+      }
+      const geomNum = geomEl.getAttribute('num') || '';
+      if (geomNum && activeGeoms.has(geomNum)) {
+        sheetCycleSkipped++;
+        return;
+      }
+      sheetVisits++;
+      if (geomNum) activeGeoms.add(geomNum);
+      try {
+        const datas = geomEl.querySelector(':scope > Datas');
+        if (!datas) return;
 
-      for (let el = datas.firstElementChild; el; el = el.nextElementSibling) {
-        if (el.tagName === 'PolyStruct') {
-          const lNum = el.getAttribute('layer') || '0';
-          const color = schLayerColor(lNum);
-          const attrs = readCczAttribs(el, kwMap);
-          const lyr = layers.get(lNum);
-          const lyrName = (lyr ? lyr.name : '').toLowerCase();
-          const isWire = lyrName.includes('signal') || lyrName.includes('bus');
-          const wireNet = isWire ? resolveValidNet(attrs.NETNAME || '') : null;
+        for (let el = datas.firstElementChild; el; el = el.nextElementSibling) {
+          if (sheetBudgetExceeded) break;
+          if (el.tagName === 'PolyStruct') {
+            const lNum = el.getAttribute('layer') || '0';
+            const color = schLayerColor(lNum);
+            const attrs = readCczAttribs(el, kwMap);
+            const lyr = layers.get(lNum);
+            const lyrName = (lyr ? lyr.name : '').toLowerCase();
+            const isWire = lyrName.includes('signal') || lyrName.includes('bus');
+            const wireNet = isWire ? resolveValidNet(attrs.NETNAME || '') : null;
 
-          for (let pEl = el.firstElementChild; pEl; pEl = pEl.nextElementSibling) {
-            if (pEl.tagName !== 'Poly') continue;
-            const closed = pEl.getAttribute('closed') === '1';
-            const filled = pEl.getAttribute('filled') === '1';
-            const wIdx = pEl.getAttribute('widthIndex') || '0';
-            const rawW = widths.get(wIdx) || 0;
-            const rawPnts = readCczPolyPoints(pEl);
-            if (rawPnts.length < 2) continue;
-            const expanded = expandCczBulgePoints(rawPnts, closed, 15.0).map(([px, py]) => {
-              const [wx, wy] = cczTransformPt(px * tscale, py * tscale, tx, ty, tang, tmir);
-              trackPt(wx, wy);
-              return [wx, wy];
-            });
-            drawPolys.push({
-              pts: expanded,
-              closed,
-              filled,
-              color,
-              width: rawW > 0 ? rawW * tscale : isWire ? (lyrName.includes('bus') ? 0.035 : 0.018) : 0.014,
-            });
-            if (wireNet) {
-              if (!rawWires.has(wireNet)) rawWires.set(wireNet, []);
-              const segList = rawWires.get(wireNet);
-              for (let k = 0; k < expanded.length - 1; k++) {
-                segList.push([expanded[k][0], expanded[k][1], expanded[k + 1][0], expanded[k + 1][1]]);
-              }
-            }
-          }
-          collectVisibleAttribs(el, tx, ty, tang, tmir, tscale);
-        } else if (el.tagName === 'Text') {
-          const txt = decodeCczText(el.getAttribute('text') || '').trim();
-          if (!txt) continue;
-          const lx = parseFloat(el.getAttribute('x') || '0') * tscale;
-          const ly = parseFloat(el.getAttribute('y') || '0') * tscale;
-          const th = parseFloat(el.getAttribute('height') || '0.12') * tscale;
-          const tangL = normalizeRadAngle(parseFloat(el.getAttribute('angle') || '0'));
-          const lNum = el.getAttribute('layer') || '1';
-          const [wx, wy] = cczTransformPt(lx, ly, tx, ty, tang, tmir);
-          trackPt(wx, wy);
-          drawTexts.push({
-            text: txt,
-            x: wx,
-            y: wy,
-            height: th > 0.01 ? th : 0.12,
-            angle: normalizeRadAngle(tang + tangL),
-            color: schLayerColor(lNum),
-            align: parseInt(el.getAttribute('textAlignment') || '0', 10),
-            valign: parseInt(el.getAttribute('lineAlignment') || '3', 10),
-            bold: false,
-          });
-        } else if (el.tagName === 'Insert') {
-          const itype = el.getAttribute('insertType') || '';
-          const lx = parseFloat(el.getAttribute('x') || '0') * tscale;
-          const ly = parseFloat(el.getAttribute('y') || '0') * tscale;
-          const iAng = normalizeRadAngle(parseFloat(el.getAttribute('angle') || '0'));
-          const iMir = parseInt(el.getAttribute('mirror') || '0', 10);
-          const iScale = parseFloat(el.getAttribute('scale') || '1') * tscale;
-          const [wx, wy] = cczTransformPt(lx, ly, tx, ty, tang, tmir);
-          const nextAng = normalizeRadAngle(tang + (tmir === 1 || tmir === 3 ? -iAng : iAng));
-          const nextMir = (tmir ^ iMir) & 3;
-          const childG = geoms.get(el.getAttribute('geomNum') || '');
-          const attrs = readCczAttribs(el, kwMap);
-
-          // Check if this is a placed schematic component (insertType=11 with Designator)
-          const rawRef = (attrs.Designator || attrs.compDesignator || '').trim();
-          const canonRef = rawRef ? compUpper.get(rawRef.toUpperCase()) || (validComponents.size === 0 ? rawRef : null) : null;
-
-          if (itype === '11' && canonRef && !isUnsafeKey(canonRef)) {
-            // Compute symbol bounding box & extract exact pins
-            let symMinX = Infinity, symMinY = Infinity, symMaxX = -Infinity, symMaxY = -Infinity;
-            const symPins = [];
-            if (childG) {
-              const cDatas = childG.querySelector(':scope > Datas');
-              if (cDatas) {
-                for (let ch = cDatas.firstElementChild; ch; ch = ch.nextElementSibling) {
-                  if (ch.tagName === 'PolyStruct') {
-                    for (let pEl = ch.firstElementChild; pEl; pEl = pEl.nextElementSibling) {
-                      if (pEl.tagName !== 'Poly') continue;
-                      for (const pt of readCczPolyPoints(pEl)) {
-                        const [px, py] = cczTransformPt(pt.x * iScale, pt.y * iScale, wx, wy, nextAng, nextMir);
-                        if (px < symMinX) symMinX = px;
-                        if (px > symMaxX) symMaxX = px;
-                        if (py < symMinY) symMinY = py;
-                        if (py > symMaxY) symMaxY = py;
-                      }
-                    }
-                  } else if (ch.tagName === 'Insert' && ch.getAttribute('insertType') === '12') {
-                    const pAttrs = readCczAttribs(ch, kwMap);
-                    const portName = (pAttrs.PortName || ch.getAttribute('refName') || '').trim();
-                    const pinNum = (pAttrs.Designator || pAttrs.pinDesignator || portName).trim();
-                    const plx = parseFloat(ch.getAttribute('x') || '0') * iScale;
-                    const ply = parseFloat(ch.getAttribute('y') || '0') * iScale;
-                    const [pwx, pwy] = cczTransformPt(plx, ply, wx, wy, nextAng, nextMir);
-                    if (pwx < symMinX) symMinX = pwx;
-                    if (pwx > symMaxX) symMaxX = pwx;
-                    if (pwy < symMinY) symMinY = pwy;
-                    if (pwy > symMaxY) symMaxY = pwy;
-                    const instName = attrs.INSTANCENAME || el.getAttribute('refName') || '';
-                    const netName =
-                      schPinToNet.get(`${canonRef}|${pinNum}`) ||
-                      schPinToNet.get(`${canonRef}|${portName}`) ||
-                      schPinToNet.get(`${instName}|${portName}`) ||
-                      '';
-                    symPins.push({ ref: canonRef, pin: pinNum, port: portName, net: netName, x: pwx, y: pwy });
-                  }
+            for (let pEl = el.firstElementChild; pEl; pEl = pEl.nextElementSibling) {
+              if (!hasSheetPrimitiveBudget()) break;
+              if (pEl.tagName !== 'Poly') continue;
+              const closed = pEl.getAttribute('closed') === '1';
+              const filled = pEl.getAttribute('filled') === '1';
+              const wIdx = pEl.getAttribute('widthIndex') || '0';
+              const rawW = widths.get(wIdx) || 0;
+              const rawPnts = readCczPolyPoints(pEl);
+              if (rawPnts.length < 2) continue;
+              const expanded = expandCczBulgePoints(rawPnts, closed, 15.0).map(([px, py]) => {
+                const [wx, wy] = cczTransformPt(px * tscale, py * tscale, tx, ty, tang, tmir);
+                trackPt(wx, wy);
+                return [wx, wy];
+              });
+              drawPolys.push({
+                pts: expanded,
+                closed,
+                filled,
+                color,
+                width: rawW > 0 ? rawW * tscale : isWire ? (lyrName.includes('bus') ? 0.035 : 0.018) : 0.014,
+              });
+              if (wireNet) {
+                if (!rawWires.has(wireNet)) rawWires.set(wireNet, []);
+                const segList = rawWires.get(wireNet);
+                for (let k = 0; k < expanded.length - 1; k++) {
+                  segList.push([expanded[k][0], expanded[k][1], expanded[k + 1][0], expanded[k + 1][1]]);
                 }
               }
             }
-            if (Number.isFinite(symMinX)) {
-              const scx = (symMinX + symMaxX) / 2;
-              const scy = (symMinY + symMaxY) / 2;
-              rawHotspots.push({
-                k: 'c',
-                id: canonRef,
-                x0: symMinX - 0.08,
-                y0: symMinY - 0.08,
-                x1: symMaxX + 0.08,
-                y1: symMaxY + 0.08,
-              });
-              for (const sp of symPins) {
-                const dx = scx - sp.x;
-                const dy = scy - sp.y;
-                const dist = Math.hypot(dx, dy);
-                const stub = Math.min(0.18, dist * 0.35);
-                const bx = dist > 1e-4 ? sp.x + (dx / dist) * stub : sp.x;
-                const by = dist > 1e-4 ? sp.y + (dy / dist) * stub : sp.y;
-                rawPins.push({ ...sp, bx, by });
-              }
+            collectVisibleAttribs(el, tx, ty, tang, tmir, tscale);
+          } else if (el.tagName === 'Text') {
+            if (!hasSheetPrimitiveBudget()) break;
+            const txt = decodeCczText(el.getAttribute('text') || '').trim();
+            if (!txt) continue;
+            const lx = parseFloat(el.getAttribute('x') || '0') * tscale;
+            const ly = parseFloat(el.getAttribute('y') || '0') * tscale;
+            const th = parseFloat(el.getAttribute('height') || '0.12') * tscale;
+            const tangL = normalizeRadAngle(parseFloat(el.getAttribute('angle') || '0'));
+            const lNum = el.getAttribute('layer') || '1';
+            const [wx, wy] = cczTransformPt(lx, ly, tx, ty, tang, tmir);
+            trackPt(wx, wy);
+            drawTexts.push({
+              text: txt,
+              x: wx,
+              y: wy,
+              height: th > 0.01 ? th : 0.12,
+              angle: normalizeRadAngle(tang + tangL),
+              color: schLayerColor(lNum),
+              align: parseInt(el.getAttribute('textAlignment') || '0', 10),
+              valign: parseInt(el.getAttribute('lineAlignment') || '3', 10),
+              bold: false,
+            });
+          } else if (el.tagName === 'Insert') {
+            const childGeomNum = el.getAttribute('geomNum') || '';
+            if (childGeomNum && activeGeoms.has(childGeomNum)) {
+              sheetCycleSkipped++;
+              continue;
             }
-            // Record schematic part metadata (port names, library, cell, MPN/value)
-            if (!Object.prototype.hasOwnProperty.call(schParts, canonRef)) {
-              schParts[canonRef] = {
-                library: attrs.LibraryName || '',
-                cell: attrs.CellName || '',
-                dxdb_lib: attrs.DXDB_LIBNAME || '',
-                view: attrs.CellName || '',
-                mpn: attrs['Generic Part Number'] || attrs.MPN || attrs['Part Number'] || '',
-                value: attrs.Value || attrs.Resistance || attrs.Capacitance || attrs['Nom Inductance'] || '',
-                tolerance: attrs.Tolerance || '',
-                voltage: attrs['Max Voltage'] || '',
-                package: attrs['Cell Name'] || '',
-                desc: attrs['Engineering Description'] || '',
-                keywords: attrs['Engineering Description'] || '',
-                edif_pins: [],
-              };
-            }
-            const existingPins = schParts[canonRef].edif_pins;
-            for (const sp of symPins) {
-              if (!existingPins.some((ep) => ep.pin === sp.pin && ep.port === sp.port)) {
-                existingPins.push({ pin: sp.pin, port: sp.port, net: sp.net });
-              }
-            }
-            collectVisibleAttribs(el, wx, wy, nextAng, nextMir, iScale, { ref: canonRef });
-          } else {
-            // Check off-page / power / port net label
-            const portNet = resolveValidNet(attrs['Global Signal Name'] || attrs.NETNAME || el.getAttribute('refName') || '');
-            if (portNet) {
-              rawHotspots.push({ k: 'n', id: portNet, x0: wx - 0.15, y0: wy - 0.12, x1: wx + 0.35, y1: wy + 0.12 });
-            }
-            collectVisibleAttribs(el, wx, wy, nextAng, nextMir, iScale);
-          }
+            const itype = el.getAttribute('insertType') || '';
+            const lx = parseFloat(el.getAttribute('x') || '0') * tscale;
+            const ly = parseFloat(el.getAttribute('y') || '0') * tscale;
+            const iAng = normalizeRadAngle(parseFloat(el.getAttribute('angle') || '0'));
+            const iMir = parseInt(el.getAttribute('mirror') || '0', 10);
+            const iScale = parseFloat(el.getAttribute('scale') || '1') * tscale;
+            const [wx, wy] = cczTransformPt(lx, ly, tx, ty, tang, tmir);
+            const nextAng = normalizeRadAngle(tang + (tmir === 1 || tmir === 3 ? -iAng : iAng));
+            const nextMir = (tmir ^ iMir) & 3;
+            const childG = geoms.get(childGeomNum);
+            const attrs = readCczAttribs(el, kwMap);
 
-          if (childG) {
-            walkGeom(childG, wx, wy, nextAng, nextMir, iScale, depth + 1);
+            // Check if this is a placed schematic component (insertType=11 with Designator)
+            const rawRef = (attrs.Designator || attrs.compDesignator || '').trim();
+            const canonRef = rawRef ? compUpper.get(rawRef.toUpperCase()) || (validComponents.size === 0 ? rawRef : null) : null;
+
+            if (itype === '11' && canonRef && !isUnsafeKey(canonRef)) {
+              // Compute symbol bounding box & extract exact pins
+              let symMinX = Infinity, symMinY = Infinity, symMaxX = -Infinity, symMaxY = -Infinity;
+              const symPins = [];
+              if (childG) {
+                const cDatas = childG.querySelector(':scope > Datas');
+                if (cDatas) {
+                  for (let ch = cDatas.firstElementChild; ch; ch = ch.nextElementSibling) {
+                    if (ch.tagName === 'PolyStruct') {
+                      for (let pEl = ch.firstElementChild; pEl; pEl = pEl.nextElementSibling) {
+                        if (pEl.tagName !== 'Poly') continue;
+                        for (const pt of readCczPolyPoints(pEl)) {
+                          const [px, py] = cczTransformPt(pt.x * iScale, pt.y * iScale, wx, wy, nextAng, nextMir);
+                          if (px < symMinX) symMinX = px;
+                          if (px > symMaxX) symMaxX = px;
+                          if (py < symMinY) symMinY = py;
+                          if (py > symMaxY) symMaxY = py;
+                        }
+                      }
+                    } else if (ch.tagName === 'Insert' && ch.getAttribute('insertType') === '12') {
+                      const pAttrs = readCczAttribs(ch, kwMap);
+                      const portName = (pAttrs.PortName || ch.getAttribute('refName') || '').trim();
+                      const pinNum = (pAttrs.Designator || pAttrs.pinDesignator || portName).trim();
+                      const plx = parseFloat(ch.getAttribute('x') || '0') * iScale;
+                      const ply = parseFloat(ch.getAttribute('y') || '0') * iScale;
+                      const [pwx, pwy] = cczTransformPt(plx, ply, wx, wy, nextAng, nextMir);
+                      if (pwx < symMinX) symMinX = pwx;
+                      if (pwx > symMaxX) symMaxX = pwx;
+                      if (pwy < symMinY) symMinY = pwy;
+                      if (pwy > symMaxY) symMaxY = pwy;
+                      const instName = attrs.INSTANCENAME || el.getAttribute('refName') || '';
+                      const netName =
+                        schPinToNet.get(`${canonRef}|${pinNum}`) ||
+                        schPinToNet.get(`${canonRef}|${portName}`) ||
+                        schPinToNet.get(`${instName}|${portName}`) ||
+                        '';
+                      symPins.push({ ref: canonRef, pin: pinNum, port: portName, net: netName, x: pwx, y: pwy });
+                    }
+                  }
+                }
+              }
+              if (Number.isFinite(symMinX)) {
+                const scx = (symMinX + symMaxX) / 2;
+                const scy = (symMinY + symMaxY) / 2;
+                rawHotspots.push({
+                  k: 'c',
+                  id: canonRef,
+                  x0: symMinX - 0.08,
+                  y0: symMinY - 0.08,
+                  x1: symMaxX + 0.08,
+                  y1: symMaxY + 0.08,
+                });
+                for (const sp of symPins) {
+                  const dx = scx - sp.x;
+                  const dy = scy - sp.y;
+                  const dist = Math.hypot(dx, dy);
+                  const stub = Math.min(0.18, dist * 0.35);
+                  const bx = dist > 1e-4 ? sp.x + (dx / dist) * stub : sp.x;
+                  const by = dist > 1e-4 ? sp.y + (dy / dist) * stub : sp.y;
+                  rawPins.push({ ...sp, bx, by });
+                }
+              }
+              // Record schematic part metadata (port names, library, cell, MPN/value)
+              if (!Object.prototype.hasOwnProperty.call(schParts, canonRef)) {
+                schParts[canonRef] = {
+                  library: attrs.LibraryName || '',
+                  cell: attrs.CellName || '',
+                  dxdb_lib: attrs.DXDB_LIBNAME || '',
+                  view: attrs.CellName || '',
+                  mpn: attrs['Generic Part Number'] || attrs.MPN || attrs['Part Number'] || '',
+                  value: attrs.Value || attrs.Resistance || attrs.Capacitance || attrs['Nom Inductance'] || '',
+                  tolerance: attrs.Tolerance || '',
+                  voltage: attrs['Max Voltage'] || '',
+                  package: attrs['Cell Name'] || '',
+                  desc: attrs['Engineering Description'] || '',
+                  keywords: attrs['Engineering Description'] || '',
+                  edif_pins: [],
+                };
+              }
+              const existingPins = schParts[canonRef].edif_pins;
+              for (const sp of symPins) {
+                if (!existingPins.some((ep) => ep.pin === sp.pin && ep.port === sp.port)) {
+                  existingPins.push({ pin: sp.pin, port: sp.port, net: sp.net });
+                }
+              }
+              collectVisibleAttribs(el, wx, wy, nextAng, nextMir, iScale, { ref: canonRef });
+            } else {
+              // Check off-page / power / port net label
+              const portNet = resolveValidNet(attrs['Global Signal Name'] || attrs.NETNAME || el.getAttribute('refName') || '');
+              if (portNet) {
+                rawHotspots.push({ k: 'n', id: portNet, x0: wx - 0.15, y0: wy - 0.12, x1: wx + 0.35, y1: wy + 0.12 });
+              }
+              collectVisibleAttribs(el, wx, wy, nextAng, nextMir, iScale);
+            }
+
+            if (childG && !sheetBudgetExceeded) {
+              walkGeom(childG, wx, wy, nextAng, nextMir, iScale, depth + 1, activeGeoms);
+            }
           }
         }
+      } finally {
+        if (geomNum) activeGeoms.delete(geomNum);
       }
     };
 
-    walkGeom(sheet.geom, 0, 0, 0, 0, 1, 0);
+    walkGeom(sheet.geom, 0, 0, 0, 0, 1, 0, new Set());
+
+    if (sheetCycleSkipped > 0 || sheetBudgetExceeded) {
+      const reasons = [];
+      if (sheetCycleSkipped > 0) reasons.push(`skipped ${sheetCycleSkipped} cyclic Insert reference(s)`);
+      if (sheetBudgetExceeded) {
+        reasons.push(
+          `reached sheet expansion budget (${sheetVisits}/${CCZ_MAX_VISITS_PER_SHEET} visits, ${drawPolys.length + drawTexts.length}/${CCZ_MAX_PRIMITIVES_PER_SHEET} primitives)`
+        );
+      }
+      const warnMsg = `VisECAD schematic sheet "${sheet.title}" in "${file.name}" truncated: ${reasons.join('; ')}.`;
+      console.warn(`[xprobe] ${warnMsg}`);
+      report(`Warning: ${warnMsg}`);
+    }
 
     if (!Number.isFinite(minX) || maxX <= minX || maxY <= minY) {
       minX = 0; minY = 0; maxX = 33.11; maxY = 23.39;
