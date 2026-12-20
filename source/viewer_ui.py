@@ -24335,6 +24335,7 @@ GEMINI_SHELL_JS = r"""
   let activeResultIdx = -1;
   let currentMatches = [];
   let renderedMatchCount = 0;
+  let markedActiveIndices = new Set();
   const SEARCH_RENDER_CHUNK = 150;
   const SEARCH_INPUT_DEBOUNCE_MS = 120;
   let searchDebounceTimer = null;
@@ -24533,17 +24534,23 @@ GEMINI_SHELL_JS = r"""
 
   function syncSearchActiveOption(prevIdx, scrollIntoView = false) {
     if (prevIdx !== activeResultIdx && prevIdx >= 0) {
-      const prevEl = document.getElementById(`gem-search-opt-${prevIdx}`);
+      markedActiveIndices.add(prevIdx);
+    }
+    for (const idx of markedActiveIndices) {
+      if (idx === activeResultIdx) continue;
+      const prevEl = document.getElementById(`gem-search-opt-${idx}`);
       if (prevEl) {
         prevEl.classList.remove('active');
         prevEl.setAttribute('aria-selected', 'false');
       }
+      markedActiveIndices.delete(idx);
     }
     if (activeResultIdx >= 0) {
       const nextEl = document.getElementById(`gem-search-opt-${activeResultIdx}`);
       if (nextEl) {
         nextEl.classList.add('active');
         nextEl.setAttribute('aria-selected', 'true');
+        markedActiveIndices.add(activeResultIdx);
         if (scrollIntoView) nextEl.scrollIntoView({ block: 'nearest' });
       }
     }
@@ -24551,12 +24558,14 @@ GEMINI_SHELL_JS = r"""
   }
 
   function syncSearchSelectionHighlight() {
+    markedActiveIndices.clear();
     searchResults.querySelectorAll('[data-sr-idx]').forEach(el => {
       const idx = Number(el.dataset.srIdx);
       const m = currentMatches[idx];
       const on = m ? isMatchSelected(m) : false;
       el.classList.toggle('active', on);
       el.setAttribute('aria-selected', on ? 'true' : 'false');
+      if (on) markedActiveIndices.add(idx);
     });
     syncSearchActiveDescendant();
   }
@@ -24580,6 +24589,7 @@ GEMINI_SHELL_JS = r"""
     const { items: allItems, compCnt, netCnt } = getSearchIndex();
     const isOpen = Boolean(searchModal && searchModal.classList.contains('open'));
     renderedMatchCount = 0;
+    markedActiveIndices.clear();
     searchResults.scrollTop = 0;
 
     if (!q) {
@@ -24649,6 +24659,7 @@ GEMINI_SHELL_JS = r"""
     const typeCls = m.type === 'comp' ? 'gem-badge-comp' : 'gem-badge-net';
     const typeTxt = m.type === 'comp' ? 'COMP' : 'NET';
     const isSel = isMatchSelected(m) || (activeResultIdx >= 0 && idx === activeResultIdx && !(window.__CP_API__?.getSelection?.() || []).length);
+    if (isSel) markedActiveIndices.add(idx);
     const actCls = isSel ? ' active' : '';
     return `
       <button type="button" id="gem-search-opt-${idx}" class="gem-search-item${actCls}" data-sr-idx="${idx}" role="option" aria-selected="${isSel ? 'true' : 'false'}">
@@ -24697,22 +24708,22 @@ GEMINI_SHELL_JS = r"""
       }
       return;
     }
-    if (!currentMatches.length) return;
-    if (e.key === 'ArrowDown') {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      flushPendingSearchRender();
+      if (!currentMatches.length) return;
       e.preventDefault();
       const prevIdx = activeResultIdx;
-      activeResultIdx = (activeResultIdx + 1) % currentMatches.length;
-      while (renderedMatchCount <= activeResultIdx && renderedMatchCount < currentMatches.length) {
-        appendSearchChunk();
-      }
-      syncSearchActiveOption(prevIdx, true);
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      const prevIdx = activeResultIdx;
-      if (activeResultIdx <= 0) {
-        activeResultIdx = renderedMatchCount >= currentMatches.length ? currentMatches.length - 1 : 0;
+      if (e.key === 'ArrowDown') {
+        activeResultIdx = (activeResultIdx + 1) % currentMatches.length;
+        while (renderedMatchCount <= activeResultIdx && renderedMatchCount < currentMatches.length) {
+          appendSearchChunk();
+        }
       } else {
-        activeResultIdx = activeResultIdx - 1;
+        if (activeResultIdx <= 0) {
+          activeResultIdx = renderedMatchCount >= currentMatches.length ? currentMatches.length - 1 : 0;
+        } else {
+          activeResultIdx = activeResultIdx - 1;
+        }
       }
       syncSearchActiveOption(prevIdx, true);
     }
