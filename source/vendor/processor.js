@@ -30,6 +30,9 @@ const MAX_REFDES_RANGE = 5000;
 const MAX_TOTAL_REFDES = 50000;
 const MAX_SEXPR_DEPTH = 256;
 const MAX_PDF_PAGES = 250;
+const MAX_XLSX_COLS = 16384;
+const MAX_XLSX_ROWS = 100000;
+const MAX_XLSX_CELLS = 500000;
 const MAX_3D_VERTICES = 2000000;
 const MAX_3D_ACCESSOR_ELEMENTS = 6000000;
 const MAX_3D_RECURSION_DEPTH = 128;
@@ -5512,11 +5515,19 @@ function expandRefdesList(spec) {
 function colIdxFromRef(cellRef) {
   const m = String(cellRef || '').match(/^([A-Za-z]+)/);
   if (!m) return 0;
-  let acc = 0;
-  for (const ch of m[1].toUpperCase()) {
-    acc = acc * 26 + (ch.charCodeAt(0) - 64);
+  const letters = m[1].toUpperCase();
+  if (letters.length > 3) {
+    throw new Error(`BOM XLSX column reference "${letters.slice(0, 16)}" exceeds safety limit (${MAX_XLSX_COLS} columns).`);
   }
-  return acc - 1;
+  let acc = 0;
+  for (let i = 0; i < letters.length; i++) {
+    acc = acc * 26 + (letters.charCodeAt(i) - 64);
+  }
+  const idx = acc - 1;
+  if (idx < 0 || idx >= MAX_XLSX_COLS) {
+    throw new Error(`BOM XLSX column reference "${letters}" exceeds safety limit (${MAX_XLSX_COLS} columns).`);
+  }
+  return idx;
 }
 
 async function parseBomXlsxFile(file) {
@@ -5545,16 +5556,22 @@ async function parseBomXlsxFile(file) {
   const sheetXml = await zip.readText(sheetName);
   const sdoc = parser.parseFromString(sheetXml, 'application/xml');
   const rowEls = sdoc.getElementsByTagName('row');
+  if (rowEls.length > MAX_XLSX_ROWS) {
+    throw new Error(`BOM XLSX row count exceeds safety limit (${MAX_XLSX_ROWS}).`);
+  }
   const rows = [];
+  let totalCells = 0;
 
   for (let i = 0; i < rowEls.length; i++) {
     const rowMap = new Map();
-    let maxC = 0;
     const cEls = rowEls[i].getElementsByTagName('c');
+    totalCells += cEls.length;
+    if (totalCells > MAX_XLSX_CELLS) {
+      throw new Error(`BOM XLSX cell count exceeds safety limit (${MAX_XLSX_CELLS}).`);
+    }
     for (let j = 0; j < cEls.length; j++) {
       const c = cEls[j];
       const idx = colIdxFromRef(c.getAttribute('r') || '');
-      if (idx > maxC) maxC = idx;
       const t = c.getAttribute('t');
       const vEl = c.getElementsByTagName('v')[0];
       const isEl = c.getElementsByTagName('is')[0];
@@ -5568,26 +5585,34 @@ async function parseBomXlsxFile(file) {
       rowMap.set(idx, val.trim());
     }
     if (rowMap.size) {
-      const arr = [];
-      for (let c = 0; c <= maxC; c++) arr.push(rowMap.get(c) || '');
-      rows.push(arr);
+      rows.push(rowMap);
     }
   }
 
   let headerIdx = -1;
   const colMap = {};
   for (let i = 0; i < rows.length; i++) {
-    const norm = rows[i].map((c) => c.toLowerCase());
-    if (norm.some((c) => c.includes('designator') || c.includes('refdes'))) {
+    const row = rows[i];
+    let hasHeader = false;
+    for (const val of row.values()) {
+      const cname = val.toLowerCase();
+      if (cname.includes('designator') || cname.includes('refdes')) {
+        hasHeader = true;
+        break;
+      }
+    }
+    if (hasHeader) {
       headerIdx = i;
-      norm.forEach((cname, ci) => {
+      const sortedCols = Array.from(row.keys()).sort((a, b) => a - b);
+      for (const ci of sortedCols) {
+        const cname = row.get(ci).toLowerCase();
         if (cname.includes('designator') || cname.includes('refdes')) colMap.refdes = ci;
         else if (cname.includes('generic') || cname.includes('mpn')) colMap.mpn = ci;
         else if (cname.includes('part number') && !cname.includes('generic') && colMap.partNum === undefined) colMap.partNum = ci;
         else if (cname.includes('manufacturer') || cname.includes('mfg')) colMap.mfg = ci;
         else if (cname.includes('description')) colMap.desc = ci;
         else if (cname.includes('value')) colMap.value = ci;
-      });
+      }
       break;
     }
   }
@@ -5596,15 +5621,16 @@ async function parseBomXlsxFile(file) {
   const out = Object.create(null);
   for (let i = headerIdx + 1; i < rows.length; i++) {
     const row = rows[i];
-    if (colMap.refdes >= row.length) continue;
-    const refs = expandRefdesList(row[colMap.refdes]);
+    const refdesVal = row.get(colMap.refdes);
+    if (!refdesVal) continue;
+    const refs = expandRefdesList(refdesVal);
     if (!refs.length) continue;
-    const partNum = colMap.partNum !== undefined && colMap.partNum < row.length ? row[colMap.partNum] : '';
-    let mpn = colMap.mpn !== undefined && colMap.mpn < row.length ? row[colMap.mpn] : '';
+    const partNum = colMap.partNum !== undefined ? (row.get(colMap.partNum) || '') : '';
+    let mpn = colMap.mpn !== undefined ? (row.get(colMap.mpn) || '') : '';
     if (!mpn && partNum) mpn = partNum;
-    const val = colMap.value !== undefined && colMap.value < row.length ? row[colMap.value] : '';
-    const desc = colMap.desc !== undefined && colMap.desc < row.length ? row[colMap.desc] : '';
-    const mfg = colMap.mfg !== undefined && colMap.mfg < row.length ? row[colMap.mfg] : '';
+    const val = colMap.value !== undefined ? (row.get(colMap.value) || '') : '';
+    const desc = colMap.desc !== undefined ? (row.get(colMap.desc) || '') : '';
+    const mfg = colMap.mfg !== undefined ? (row.get(colMap.mfg) || '') : '';
     const tolM = desc.match(/\b(\d+(?:\.\d+)?%)\b/);
     const voltM = desc.match(/\b(\d+(?:\.\d+)?V)\b/i);
     const pkgM = desc.match(/\b(0201|0402|0603|0805|1206|SOT\d+|WSON-\d+|SC\d+)\b/i);

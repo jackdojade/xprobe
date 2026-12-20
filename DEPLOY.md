@@ -1,5 +1,5 @@
 <!--
-Engineered by Viktar Hryhoryeu (with Google Gemini) | v1.10.14
+Engineered by Viktar Hryhoryeu (with Google Gemini) | v1.12.15
 © 2026 Viktar Hryhoryeu · Licensed under Apache-2.0 · contact@jackdojade.top
 -->
 
@@ -11,12 +11,12 @@ Engineered by Viktar Hryhoryeu (with Google Gemini) | v1.10.14
 
 ## 1. Deployment Package
 
-Download `xprobe_Web_v1.10.14.zip` from **GitHub Releases**, or build it locally into `release/1.10.14/xprobe_Web_v1.10.14.zip` with `python3 source/build_all.py`.
+Download `xprobe_Web_v1.12.15.zip` from **GitHub Releases**, or build it locally into `release/1.12.15/xprobe_Web_v1.12.15.zip` with `python3 source/build_all.py`.
 
 This archive contains the static files from `viewer/` with `index.html` at the archive root:
 
 ```text
-xprobe_Web_v1.10.14.zip
+xprobe_Web_v1.12.15.zip
 ├── _headers                        # Security headers (HSTS, CSP, Permissions-Policy)
 ├── app.js                          # Viewer application and cross-probe logic
 ├── index.html                      # Application HTML shell (no inline scripts)
@@ -30,6 +30,11 @@ xprobe_Web_v1.10.14.zip
 │   ├── pdf.min.mjs                 # Vendored Mozilla PDF.js v4.10.38 library
 │   └── pdf.worker.min.mjs          # Vendored Mozilla PDF.js v4.10.38 web worker
 ├── fonts/
+│   ├── roboto-400.woff2            # Vendored Roboto Regular font
+│   ├── roboto-600.woff2            # Vendored Roboto SemiBold font
+│   ├── roboto-mono-400.woff2       # Vendored Roboto Mono Regular font
+│   ├── roboto-mono-600.woff2       # Vendored Roboto Mono SemiBold font
+│   ├── roboto-mono-700.woff2       # Vendored Roboto Mono Bold font
 │   ├── space-grotesk-500.woff2     # Vendored Space Grotesk Medium font
 │   └── space-grotesk-700.woff2     # Vendored Space Grotesk Bold font
 ├── howto/
@@ -75,7 +80,7 @@ NOTE: All file paths inside the app are relative (`./`). You can host the app at
 
 ### Method A: Static Cloud Hosts (Netlify, Cloudflare Pages, Vercel)
 
-1. Extract `xprobe_Web_v1.10.14.zip` into a folder (or use the local `viewer/` folder directly).
+1. Extract `xprobe_Web_v1.12.15.zip` into a folder (or use the local `viewer/` folder directly).
 2. Deploy the folder with one of these methods:
    - **Netlify Drop:** Drag and drop the extracted folder onto [app.netlify.com/drop](https://app.netlify.com/drop).
    - **Cloudflare Pages:** Create a project, select **Upload assets**, and upload the extracted folder (or connect the Git repository with publish directory `viewer`).
@@ -86,7 +91,7 @@ NOTE: All file paths inside the app are relative (`./`). You can host the app at
 1. Extract the package to your web root:
    ```bash
    sudo mkdir -p /var/www/xprobe
-   sudo unzip xprobe_Web_v1.10.14.zip -d /var/www/xprobe
+   sudo unzip xprobe_Web_v1.12.15.zip -d /var/www/xprobe
    ```
 2. Configure Nginx to redirect HTTP to HTTPS, map `.mjs`, `.woff2`, and `.webp`, and send all security headers:
    ```nginx
@@ -155,7 +160,7 @@ python3 source/launch_viewer.py --open
 As an alternative, serve the extracted package with Python:
 
 ```bash
-mkdir -p /tmp/xprobe-web && unzip -q release/1.10.14/xprobe_Web_v1.10.14.zip -d /tmp/xprobe-web
+mkdir -p /tmp/xprobe-web && unzip -q release/1.12.15/xprobe_Web_v1.12.15.zip -d /tmp/xprobe-web
 python3 -m http.server 8080 --directory /tmp/xprobe-web
 ```
 
@@ -165,7 +170,7 @@ python3 -m http.server 8080 --directory /tmp/xprobe-web
 
 Open the deployed `https://` URL in Chrome or Edge DevTools and do these checks:
 
-1. **Console and Network:** Make sure that there are no 404 errors or MIME errors for `./vendor/pdf.min.mjs`, `./vendor/pdf.worker.min.mjs`, `./vendor/opencv.js`, or `./fonts/space-grotesk-500.woff2`.
+1. **Console and Network:** Make sure that there are no 404 errors or MIME errors for `./vendor/pdf.min.mjs`, `./vendor/pdf.worker.min.mjs`, `./vendor/opencv.js`, or the bundled fonts under `./fonts/` (`roboto-400.woff2`, `roboto-600.woff2`, `roboto-mono-400.woff2`, `roboto-mono-600.woff2`, `roboto-mono-700.woff2`, `space-grotesk-500.woff2`, `space-grotesk-700.woff2`).
 2. **Application → Service Workers:** Make sure that `sw.js` is activated and running.
 3. **Application → Manifest:** Make sure that `manifest.webmanifest` loads with no errors and shows the 192×192 and 512×512 icons.
 4. **Offline Check:** Set **Offline** in DevTools → Network and reload the page. The app must load from the Service Worker cache.
@@ -175,8 +180,8 @@ Open the deployed `https://` URL in Chrome or Edge DevTools and do these checks:
 
 ## 5. Rebuild the Web Package
 
-To rebuild `viewer/` and `release/1.10.14/xprobe_Web_v1.10.14.zip` for version `1.10.14`:
+To rebuild `viewer/` and `release/1.12.15/xprobe_Web_v1.12.15.zip` for version `1.12.15`:
 
 ```bash
-python3 source/build_all.py --version 1.10.14 --skip-apk
+python3 source/build_all.py --version 1.12.15 --skip-apk
 ```
