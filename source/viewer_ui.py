@@ -10827,10 +10827,13 @@ window.initAccessibleTablist = initAccessibleTablist;
     gpuMeshes: [],
     boxVbo: null,
     copperBatches: [], // [{ vbo, verts: Float32Array|null, color: [r,g,b,a], count }]
-    copperOverlays: [], // [{ vbo, tex, z, isInner }]
+    copperOverlays: [], // [{ vbo, tex, z, isInner, pooled }]
+    copperOverlayPool: new Map(), // zKey -> { canvas, ctx, tex, texW, texH, vbo, vboKey, gl }
     viaBarrelMesh: null, // { posBuf, normBuf, count, color }
     copperSummary: null, // { netNames, hitKind, tracks, vias, pads, zones, layers }
     pcbScene: null, // Simulated bare PCB 3D scene from CP_DATA.pcb
+    pcbBuildGen: 0,
+    pcbBuildRaf: 0,
     pcbLayerColors: Object.create(null),
     pcbLayerVis: Object.create(null),
     pcbActiveLayer: '',
@@ -11027,6 +11030,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       v3d.ctxListenersBound = true;
       view3dCanvas.addEventListener('webglcontextlost', (e) => {
         e.preventDefault();
+        cancel3dPcbBuild();
         v3d.contextLost = true;
         arm3dStallWatchdog('webglcontextlost');
       });
@@ -11228,7 +11232,38 @@ window.initAccessibleTablist = initAccessibleTablist;
     return true;
   }
 
-  function dispose3dCopperBatches() {
+  function releaseCanvasBacking(cv) {
+    if (!cv) return;
+    try {
+      cv.width = 0;
+      cv.height = 0;
+    } catch (_) {}
+  }
+
+  function cancel3dPcbBuild() {
+    v3d.pcbBuildGen = (v3d.pcbBuildGen || 0) + 1;
+    if (v3d.pcbBuildRaf) {
+      cancelAnimationFrame(v3d.pcbBuildRaf);
+      v3d.pcbBuildRaf = 0;
+    }
+    if (v3d.pcbScene) v3d.pcbScene.buildPending = false;
+  }
+
+  function dispose3dCopperOverlayPool() {
+    const gl = v3d.gl;
+    if (v3d.copperOverlayPool && v3d.copperOverlayPool.size) {
+      for (const entry of v3d.copperOverlayPool.values()) {
+        if (gl && entry.gl === gl) {
+          if (entry.tex) gl.deleteTexture(entry.tex);
+          if (entry.vbo) gl.deleteBuffer(entry.vbo);
+        }
+        releaseCanvasBacking(entry.canvas);
+      }
+      v3d.copperOverlayPool.clear();
+    }
+  }
+
+  function dispose3dCopperBatches(keepPool = false) {
     const gl = v3d.gl;
     if (gl && v3d.copperBatches.length) {
       for (const b of v3d.copperBatches) {
@@ -11238,11 +11273,15 @@ window.initAccessibleTablist = initAccessibleTablist;
     v3d.copperBatches = [];
     if (gl && v3d.copperOverlays.length) {
       for (const ov of v3d.copperOverlays) {
+        if (ov.pooled) continue;
         if (ov.tex) gl.deleteTexture(ov.tex);
         if (ov.vbo) gl.deleteBuffer(ov.vbo);
       }
     }
     v3d.copperOverlays = [];
+    if (!keepPool) {
+      dispose3dCopperOverlayPool();
+    }
     if (gl && v3d.viaBarrelMesh) {
       if (v3d.viaBarrelMesh.posBuf) gl.deleteBuffer(v3d.viaBarrelMesh.posBuf);
       if (v3d.viaBarrelMesh.normBuf) gl.deleteBuffer(v3d.viaBarrelMesh.normBuf);
@@ -11251,6 +11290,7 @@ window.initAccessibleTablist = initAccessibleTablist;
   }
 
   function dispose3dPcbScene() {
+    cancel3dPcbBuild();
     if (v3d.pcbTexDirtyTimer) {
       clearTimeout(v3d.pcbTexDirtyTimer);
       v3d.pcbTexDirtyTimer = 0;
@@ -11275,6 +11315,16 @@ window.initAccessibleTablist = initAccessibleTablist;
         if (sc.barrelMesh.normBuf) gl.deleteBuffer(sc.barrelMesh.normBuf);
       }
     }
+    if (sc) {
+      if (sc.maskCanvases) {
+        for (const cv of sc.maskCanvases.values()) releaseCanvasBacking(cv);
+        sc.maskCanvases.clear();
+      }
+      releaseCanvasBacking(sc.scratch1);
+      releaseCanvasBacking(sc.scratch2);
+      releaseCanvasBacking(sc.compositeCanvas);
+    }
+    dispose3dCopperOverlayPool();
     v3d.pcbScene = null;
     v3d.hoverPcbHit = null;
   }
@@ -11672,33 +11722,73 @@ window.initAccessibleTablist = initAccessibleTablist;
     return false;
   }
 
-  function v3dUploadCanvasTex(gl, existingTex, canvas) {
+  function v3dUploadCanvasTex(gl, existingTex, canvas, useMipmaps = true, reuseStorage = false) {
     const tex = existingTex || gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
+    if (existingTex && reuseStorage) {
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
+    } else {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
+    }
     const isPot = (n) => n > 0 && (n & (n - 1)) === 0;
-    if (v3d.isWebGL2 || (isPot(canvas.width) && isPot(canvas.height))) {
+    if (useMipmaps && (v3d.isWebGL2 || (isPot(canvas.width) && isPot(canvas.height)))) {
       gl.generateMipmap(gl.TEXTURE_2D);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      if (v3d.anisoExt && v3d.maxAniso > 1) {
+        gl.texParameterf(gl.TEXTURE_2D, v3d.anisoExt.TEXTURE_MAX_ANISOTROPY_EXT, v3d.maxAniso);
+      }
     } else {
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    }
-    if (v3d.anisoExt && v3d.maxAniso > 1) {
-      gl.texParameterf(gl.TEXTURE_2D, v3d.anisoExt.TEXTURE_MAX_ANISOTROPY_EXT, v3d.maxAniso);
     }
     return tex;
   }
 
+  function ensurePcb3dLayerMask(lyr, sc) {
+    if (!lyr || !sc || !sc.maskCanvases) return null;
+    let mask = sc.maskCanvases.get(lyr.name);
+    if (!mask) {
+      mask = rasterizePcb3dLayerMask(lyr, sc.texW, sc.texH, sc.boardBbox);
+      sc.maskCanvases.set(lyr.name, mask);
+    }
+    return mask;
+  }
+
+  function updatePcb3dMeshColors(sc) {
+    if (!sc) return;
+    if (sc.edgeMesh) {
+      const edgeHex = v3dMixHex(get3dLayerColor(V3D_BOARD_KEY, V3D_VG_COLORS.board), '#000000', 0.32);
+      const rgb = v3dHexToRgb01(edgeHex);
+      sc.edgeMesh.color = [rgb[0], rgb[1], rgb[2], 1.0];
+    }
+    if (sc.barrelMesh) {
+      const topCu = (CP_DATA?.pcb?.layers || []).find(l => get3dLayerRole(l) === 'top-copper');
+      const bHex = topCu ? get3dLayerColor(topCu.name, V3D_VG_COLORS.barrel) : V3D_VG_COLORS.barrel;
+      const rgb = v3dHexToRgb01(bHex);
+      sc.barrelMesh.color = [rgb[0], rgb[1], rgb[2], 1.0];
+    }
+  }
+
   function composePcb3dSideCanvas(side, sc) {
     const { texW, texH, boardBbox, maskCanvases, scratch1, scratch2 } = sc;
-    const col = document.createElement('canvas');
-    col.width = texW;
-    col.height = texH;
+    let col = sc.compositeCanvas;
+    if (!col) {
+      col = document.createElement('canvas');
+      col.width = texW;
+      col.height = texH;
+      sc.compositeCanvas = col;
+    } else if (col.width !== texW || col.height !== texH) {
+      col.width = texW;
+      col.height = texH;
+    }
     const c1 = col.getContext('2d');
+    c1.setTransform(1, 0, 0, 1, 0, 0);
+    c1.globalCompositeOperation = 'source-over';
+    c1.globalAlpha = 1;
+    c1.clearRect(0, 0, texW, texH);
     const layers = CP_DATA?.pcb?.layers || [];
     const wantPrefix = side === 'top' ? 'top-' : 'bot-';
 
@@ -11782,10 +11872,21 @@ window.initAccessibleTablist = initAccessibleTablist;
 
   function composePcb3dInnerCanvas(lyr, sc) {
     const { texW, texH, boardBbox, maskCanvases, scratch1 } = sc;
-    const col = document.createElement('canvas');
-    col.width = texW;
-    col.height = texH;
+    let col = sc.compositeCanvas;
+    if (!col) {
+      col = document.createElement('canvas');
+      col.width = texW;
+      col.height = texH;
+      sc.compositeCanvas = col;
+    } else if (col.width !== texW || col.height !== texH) {
+      col.width = texW;
+      col.height = texH;
+    }
     const c1 = col.getContext('2d');
+    c1.setTransform(1, 0, 0, 1, 0, 0);
+    c1.globalCompositeOperation = 'source-over';
+    c1.globalAlpha = 1;
+    c1.clearRect(0, 0, texW, texH);
     const mask = maskCanvases.get(lyr.name);
     if (!mask) return col;
     const clipped = v3dApplyProfileClip(c1, texW, texH, boardBbox);
@@ -11803,28 +11904,26 @@ window.initAccessibleTablist = initAccessibleTablist;
   function refreshPcb3dTexturesAndColors() {
     const sc = v3d.pcbScene;
     const gl = v3d.gl;
-    if (!sc || !gl) return;
-    const topCol = composePcb3dSideCanvas('top', sc);
-    const botCol = composePcb3dSideCanvas('bottom', sc);
-    sc.topTex = v3dUploadCanvasTex(gl, sc.topTex, topCol);
-    sc.botTex = v3dUploadCanvasTex(gl, sc.botTex, botCol);
-    for (const sh of sc.innerSheets) {
-      if (is3dLayerVis(sh.name)) {
-        const ic = composePcb3dInnerCanvas(sh.lyr, sc);
-        sh.tex = v3dUploadCanvasTex(gl, sh.tex, ic);
+    if (!sc || !gl || v3d.contextLost || (gl.isContextLost && gl.isContextLost())) return;
+    cancel3dPcbBuild();
+    const layers = CP_DATA?.pcb?.layers || [];
+    for (const lyr of layers) {
+      if (is3dLayerVis(lyr.name) && get3dLayerRole(lyr) !== 'other') {
+        ensurePcb3dLayerMask(lyr, sc);
       }
     }
-    if (sc.edgeMesh) {
-      const edgeHex = v3dMixHex(get3dLayerColor(V3D_BOARD_KEY, V3D_VG_COLORS.board), '#000000', 0.32);
-      const rgb = v3dHexToRgb01(edgeHex);
-      sc.edgeMesh.color = [rgb[0], rgb[1], rgb[2], 1.0];
+    const topCol = composePcb3dSideCanvas('top', sc);
+    sc.topTex = v3dUploadCanvasTex(gl, sc.topTex, topCol, true, Boolean(sc.topTex));
+    const botCol = composePcb3dSideCanvas('bottom', sc);
+    sc.botTex = v3dUploadCanvasTex(gl, sc.botTex, botCol, true, Boolean(sc.botTex));
+    for (const sh of sc.innerSheets) {
+      if (is3dLayerVis(sh.name)) {
+        ensurePcb3dLayerMask(sh.lyr, sc);
+        const ic = composePcb3dInnerCanvas(sh.lyr, sc);
+        sh.tex = v3dUploadCanvasTex(gl, sh.tex, ic, true, Boolean(sh.tex));
+      }
     }
-    if (sc.barrelMesh) {
-      const topCu = (CP_DATA?.pcb?.layers || []).find(l => get3dLayerRole(l) === 'top-copper');
-      const bHex = topCu ? get3dLayerColor(topCu.name, V3D_VG_COLORS.barrel) : V3D_VG_COLORS.barrel;
-      const rgb = v3dHexToRgb01(bHex);
-      sc.barrelMesh.color = [rgb[0], rgb[1], rgb[2], 1.0];
-    }
+    updatePcb3dMeshColors(sc);
   }
 
   function makePcb3dQuadVbo(gl, bbox, align, z, nz) {
@@ -11884,8 +11983,8 @@ window.initAccessibleTablist = initAccessibleTablist;
     const thick = Math.max(0.2, zTop - zBot);
     const mapXY = (x, y) => [x + align.offX, y * align.yFlip + align.offY];
 
-    // Full 4096px texture resolution by default (only lowered to safeTexCap after a >5s freeze recovery)
-    const capLimit = v3d.safeTexCap > 0 ? v3d.safeTexCap : 4096;
+    // Cap default 3D PCB texture resolution to 2048px (respecting safeTexCap and gl.MAX_TEXTURE_SIZE)
+    const capLimit = v3d.safeTexCap > 0 ? Math.min(2048, v3d.safeTexCap) : 2048;
     const maxTex = Math.min(capLimit, gl.getParameter(gl.MAX_TEXTURE_SIZE) || capLimit);
     let texW, texH;
     if (bw >= bh) {
@@ -11896,12 +11995,9 @@ window.initAccessibleTablist = initAccessibleTablist;
       texW = Math.max(64, Math.min(maxTex, Math.round(maxTex * (bw / bh))));
     }
 
-    // Pre-rasterize each PCB layer alpha mask once
+    // Lazily rasterize visible PCB layer masks across animation frames (hidden layers rasterize on demand)
     const maskCanvases = new Map();
     const layers = pcb.layers || [];
-    for (const lyr of layers) {
-      maskCanvases.set(lyr.name, rasterizePcb3dLayerMask(lyr, texW, texH, bbox));
-    }
 
     const scratch1 = document.createElement('canvas');
     scratch1.width = texW;
@@ -11909,6 +12005,9 @@ window.initAccessibleTablist = initAccessibleTablist;
     const scratch2 = document.createElement('canvas');
     scratch2.width = texW;
     scratch2.height = texH;
+    const compositeCanvas = document.createElement('canvas');
+    compositeCanvas.width = texW;
+    compositeCanvas.height = texH;
 
     // Top & Bottom textured caps (offset slightly outside board mesh when enriching a 3D model)
     const capEps = hasModel ? 0.025 : 0.0;
@@ -12032,6 +12131,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       maskCanvases,
       scratch1,
       scratch2,
+      compositeCanvas,
       topTex: null,
       botTex: null,
       topVbo,
@@ -12041,9 +12141,79 @@ window.initAccessibleTablist = initAccessibleTablist;
       barrelMesh,
       barrelCount,
       hasModelBoardMesh: hasModel && Boolean(v3d.model.meshes.find(m => m.isBoard)),
+      buildPending: true,
     };
 
-    refreshPcb3dTexturesAndColors();
+    updatePcb3dMeshColors(v3d.pcbScene);
+
+    // Spread visible layer rasterization and WebGL texture uploads across animation frames
+    const targetScene = v3d.pcbScene;
+    const targetGl = gl;
+    const buildGen = ++v3d.pcbBuildGen;
+    const tasks = [];
+    for (const lyr of layers) {
+      const role = get3dLayerRole(lyr);
+      if (role !== 'other' && role !== 'inner-copper' && is3dLayerVis(lyr.name)) {
+        tasks.push({ kind: 'mask', lyr });
+      }
+    }
+    tasks.push({ kind: 'upload-top' });
+    tasks.push({ kind: 'upload-bot' });
+    for (const sh of innerSheets) {
+      if (is3dLayerVis(sh.name)) {
+        tasks.push({ kind: 'mask', lyr: sh.lyr });
+        tasks.push({ kind: 'upload-inner', sh });
+      }
+    }
+
+    let taskIdx = 0;
+    const FRAME_BUDGET_MS = 12;
+    const stepBuild = () => {
+      v3d.pcbBuildRaf = 0;
+      if (
+        buildGen !== v3d.pcbBuildGen ||
+        v3d.pcbScene !== targetScene ||
+        v3d.contextLost ||
+        v3d.gl !== targetGl ||
+        (targetGl.isContextLost && targetGl.isContextLost())
+      ) {
+        return;
+      }
+      const frameStart = performance.now();
+      let uploaded = false;
+      while (taskIdx < tasks.length) {
+        const t = tasks[taskIdx++];
+        if (t.kind === 'mask') {
+          if (is3dLayerVis(t.lyr.name) && !targetScene.maskCanvases.has(t.lyr.name)) {
+            targetScene.maskCanvases.set(t.lyr.name, rasterizePcb3dLayerMask(t.lyr, texW, texH, bbox));
+          }
+        } else if (t.kind === 'upload-top') {
+          const topCol = composePcb3dSideCanvas('top', targetScene);
+          targetScene.topTex = v3dUploadCanvasTex(targetGl, targetScene.topTex, topCol, true, Boolean(targetScene.topTex));
+          uploaded = true;
+        } else if (t.kind === 'upload-bot') {
+          const botCol = composePcb3dSideCanvas('bottom', targetScene);
+          targetScene.botTex = v3dUploadCanvasTex(targetGl, targetScene.botTex, botCol, true, Boolean(targetScene.botTex));
+          uploaded = true;
+        } else if (t.kind === 'upload-inner') {
+          if (is3dLayerVis(t.sh.name)) {
+            ensurePcb3dLayerMask(t.sh.lyr, targetScene);
+            const ic = composePcb3dInnerCanvas(t.sh.lyr, targetScene);
+            t.sh.tex = v3dUploadCanvasTex(targetGl, t.sh.tex, ic, true, Boolean(t.sh.tex));
+            uploaded = true;
+          }
+        }
+        if (performance.now() - frameStart >= FRAME_BUDGET_MS) break;
+      }
+      if (uploaded) request3dRender();
+      if (taskIdx < tasks.length) {
+        v3d.pcbBuildRaf = requestAnimationFrame(stepBuild);
+      } else {
+        targetScene.buildPending = false;
+        request3dRender();
+      }
+    };
+    v3d.pcbBuildRaf = requestAnimationFrame(stepBuild);
     return v3d.pcbScene;
   }
 
@@ -12428,7 +12598,7 @@ window.initAccessibleTablist = initAccessibleTablist;
   }
 
   function build3dCopperOverlay() {
-    dispose3dCopperBatches();
+    dispose3dCopperBatches(true);
     v3d.copperSummary = null;
     v3d.copperOverlayDirty = false;
     if (!has3dScene() || !CP_DATA?.pcb?.layers?.length || !state.selection.length) return null;
@@ -12480,12 +12650,11 @@ window.initAccessibleTablist = initAccessibleTablist;
     const [xmin, ymin, xmax, ymax] = bbox;
     const bw = Math.max(1e-3, xmax - xmin);
     const bh = Math.max(1e-3, ymax - ymin);
-    const maxOvDim = v3d.safeTexCap > 0 ? v3d.safeTexCap : (sc ? Math.max(sc.texW, sc.texH) : 4096);
+    const glMaxTex = gl ? (gl.getParameter(gl.MAX_TEXTURE_SIZE) || 1024) : 1024;
+    const safeOvCap = v3d.safeTexCap > 0 ? Math.min(1024, v3d.safeTexCap) : 1024;
+    const maxOvDim = Math.min(safeOvCap, glMaxTex);
     let texW, texH;
-    if (sc && v3d.safeTexCap === 0) {
-      texW = sc.texW;
-      texH = sc.texH;
-    } else if (bw >= bh) {
+    if (bw >= bh) {
       texW = maxOvDim;
       texH = Math.max(64, Math.min(maxOvDim, Math.round(maxOvDim * (bh / bw))));
     } else {
@@ -12547,17 +12716,31 @@ window.initAccessibleTablist = initAccessibleTablist;
       }
     };
 
-    // Group per-Z overlay canvases (top, bottom, and each inner copper layer)
+    // Pool per-Z overlay canvases and GPU textures across selection clicks (lazily activated per layer)
     const overlayBuckets = new Map();
     const getBucket = (zKey, z, nz, isInner) => {
       let b = overlayBuckets.get(zKey);
       if (!b) {
-        const canvas = document.createElement('canvas');
-        canvas.width = texW;
-        canvas.height = texH;
-        const ctx = canvas.getContext('2d');
-        ctx.setTransform(sx, 0, 0, -sy, -xmin * sx, ymax * sy);
-        b = { z, nz, isInner, canvas, ctx, dirty: false };
+        let entry = v3d.copperOverlayPool.get(zKey);
+        if (!entry) {
+          const canvas = document.createElement('canvas');
+          canvas.width = texW;
+          canvas.height = texH;
+          const ctx = canvas.getContext('2d');
+          entry = { canvas, ctx, tex: null, texW: 0, texH: 0, vbo: null, vboKey: '', gl: null };
+          v3d.copperOverlayPool.set(zKey, entry);
+        } else {
+          if (entry.canvas.width !== texW || entry.canvas.height !== texH) {
+            entry.canvas.width = texW;
+            entry.canvas.height = texH;
+          }
+          entry.ctx.setTransform(1, 0, 0, 1, 0, 0);
+          entry.ctx.globalCompositeOperation = 'source-over';
+          entry.ctx.globalAlpha = 1;
+          entry.ctx.clearRect(0, 0, texW, texH);
+        }
+        entry.ctx.setTransform(sx, 0, 0, -sy, -xmin * sx, ymax * sy);
+        b = { zKey, z, nz, isInner, entry, canvas: entry.canvas, ctx: entry.ctx, dirty: false };
         overlayBuckets.set(zKey, b);
       }
       return b;
@@ -12579,9 +12762,15 @@ window.initAccessibleTablist = initAccessibleTablist;
       const hiPolyColor = hexToRgba(baseColor, 0.68);
       const z = isDrill ? (zTop + capOff) : (layerZ.has(lyr.name) ? layerZ.get(lyr.name) : (zTop + capOff));
 
-      const targetBuckets = isDrill
-        ? [getBucket('top', zTop + capOff, 1, false), getBucket('bot', zBot - capOff, -1, false)]
-        : [getBucket(isTop ? 'top' : (isBot ? 'bot' : lyr.name), z, isBot ? -1 : 1, isInner)];
+      let _targetBuckets = null;
+      const getTargetBuckets = () => {
+        if (!_targetBuckets) {
+          _targetBuckets = isDrill
+            ? [getBucket('top', zTop + capOff, 1, false), getBucket('bot', zBot - capOff, -1, false)]
+            : [getBucket(isTop ? 'top' : (isBot ? 'bot' : lyr.name), z, isBot ? -1 : 1, isInner)];
+        }
+        return _targetBuckets;
+      };
 
       // 1. Zones (filled copper pours with voids, matching 2D PCB view)
       if (isCu && lyr.polys && netIdxSet.size) {
@@ -12595,7 +12784,7 @@ window.initAccessibleTablist = initAccessibleTablist;
           for (const poly of lyr.polys) if (netIdxSet.has(poly.n)) matchedPolys.push(poly);
         }
         if (matchedPolys.length) {
-          const b = targetBuckets[0];
+          const b = getTargetBuckets()[0];
           b.ctx.save();
           b.ctx.fillStyle = hiPolyColor;
           b.ctx.strokeStyle = hiColor;
@@ -12642,7 +12831,7 @@ window.initAccessibleTablist = initAccessibleTablist;
         }
 
         if (matchedLines.length || matchedArcs.length) {
-          const b = targetBuckets[0];
+          const b = getTargetBuckets()[0];
           const wBuckets = new Map();
           for (let si = 0; si < matchedLines.length; si++) {
             const seg = matchedLines[si];
@@ -12712,7 +12901,7 @@ window.initAccessibleTablist = initAccessibleTablist;
           for (const p of lyr.pads) if (netIdxSet.has(p[6])) matchedPads.push(p);
         }
         if (matchedPads.length) {
-          for (const b of targetBuckets) {
+          for (const b of getTargetBuckets()) {
             b.ctx.save();
             b.ctx.fillStyle = hiColor;
             drawWorldPadsRange(b.ctx, matchedPads, 0, matchedPads.length, scale, isDrill, isDrill, -1e9, -1e9, 1e9, 1e9, null);
@@ -12802,13 +12991,30 @@ window.initAccessibleTablist = initAccessibleTablist;
       addPt(wx, wy, isBot ? zBot : zTop);
     }
 
-    // Upload textured highlight quads to GPU
+    // Upload textured highlight quads to GPU (pooled textures, texSubImage2D on matching dims, no mipmaps)
     if (gl && v3d.texProg && !v3d.contextLost) {
       for (const b of overlayBuckets.values()) {
         if (!b.dirty) continue;
-        const tex = v3dUploadCanvasTex(gl, null, b.canvas);
-        const vbo = makePcb3dQuadVbo(gl, bbox, align, b.z, b.nz);
-        v3d.copperOverlays.push({ vbo, tex, z: b.z, isInner: b.isInner });
+        const entry = b.entry;
+        if (entry.gl !== gl) {
+          entry.tex = null;
+          entry.vbo = null;
+          entry.vboKey = '';
+          entry.texW = 0;
+          entry.texH = 0;
+          entry.gl = gl;
+        }
+        const canSubImage = Boolean(entry.tex && entry.texW === texW && entry.texH === texH);
+        entry.tex = v3dUploadCanvasTex(gl, entry.tex, entry.canvas, false, canSubImage);
+        entry.texW = texW;
+        entry.texH = texH;
+        const vboKey = `${xmin},${ymin},${xmax},${ymax}|${align.offX},${align.offY},${align.yFlip}|${b.z}|${b.nz}`;
+        if (!entry.vbo || entry.vboKey !== vboKey) {
+          if (entry.vbo) gl.deleteBuffer(entry.vbo);
+          entry.vbo = makePcb3dQuadVbo(gl, bbox, align, b.z, b.nz);
+          entry.vboKey = vboKey;
+        }
+        v3d.copperOverlays.push({ vbo: entry.vbo, tex: entry.tex, z: b.z, isInner: b.isInner, pooled: true });
       }
       if (viaBarrelPos.length >= 9) {
         const posBuf = gl.createBuffer();
