@@ -55,7 +55,7 @@ from viewer_ui import (  # noqa: E402
     STANDALONE_VIEWER_TEMPLATE,
 )
 
-APP_VERSION = "1.12.15"
+APP_VERSION = "1.13.8"
 STANDALONE_VIEWER_TITLE = "xprobe"
 STANDALONE_PWA_DIRNAME = "viewer"
 DEFAULT_VIEWER_DIR = REPO_ROOT / STANDALONE_PWA_DIRNAME
@@ -658,7 +658,7 @@ def _pwa_readme_md(version: str = APP_VERSION) -> str:
     return _md_header_comment(version) + f"""# xprobe (Offline Web App)
 
 Installable web app for offline Schematic, PCB, 3D model, and Live AR cross-probing.
-All runtime files (`pdf.js`, `opencv.js`, `ar_engine.js`, `processor.js`, fonts, and icons) are bundled so the app operates offline with no background server and no console window.
+All runtime files (`pdf.js`, `opencv.js`, `ar_engine.js`, `processor.js`, fonts, and icons) are bundled so xprobe operates offline with no background server and no console window.
 
 ## 1. Web Install (HTTPS)
 
@@ -673,17 +673,17 @@ The Service Worker caches all files on the first load.
 
 ## 2. Offline Install (Single-File Installers)
 
-Self-contained installers are distributed through GitHub Releases (or built locally into `release/{version}/`):
+Self-contained installers are available on GitHub Releases (or built locally into `release/{version}/`):
 
 - **macOS:** Open `Install_xprobe.dmg` and double-click `Install xprobe.app` (installs native `WKWebView` app to `~/Applications/xprobe.app`).
 - **Windows:** Double-click `Install_xprobe.vbs` (installs to `%LOCALAPPDATA%\\xprobe\\` with Desktop and Start Menu shortcuts).
 - **Linux:** Run `./Install_xprobe.sh` (installs to `~/.local/share/xprobe/` with Desktop and Application Menu entries).
-- **Android:** Tap `Install_xprobe.apk` on your device (enable **Install unknown apps** if asked).
+- **Android:** Tap `Install_xprobe.apk` on your device (set **Install unknown apps** to ON if the OS asks).
 - **iPhone or iPad:** Open `Install_xprobe.mobileconfig`, tap **Allow**, then open **Settings → Profile Downloaded → Install**.
 
 ## Privacy
 
-xprobe parses all loaded files (schematics, PCB outputs, BOM spreadsheets, netlists, and 3D models) in local device memory (RAM). The app does not upload files to a remote server. Use **Settings → Clear Local Data** at any time to erase local session data and cache.
+xprobe parses all opened files (schematics, PCB outputs, BOM spreadsheets, netlists, and 3D models) in local device memory (RAM). xprobe does not upload files to a remote server. Use **Settings → Clear Local Data** to erase local session data and cache.
 """
 
 
@@ -903,7 +903,7 @@ Next
 
 localAppData = shell.ExpandEnvironmentStrings("%LOCALAPPDATA%")
 If localAppData = "" Or localAppData = "%LOCALAPPDATA%" Then
-    MsgBox "Could not resolve %LOCALAPPDATA%.", vbCritical, "xprobe Installer"
+    MsgBox "Cannot find %LOCALAPPDATA%.", vbCritical, "xprobe Installer"
     WScript.Quit 1
 End If
 installDir = fso.BuildPath(localAppData, "xprobe")
@@ -925,7 +925,7 @@ End If
 
 ' Extract embedded all-in-one ZIP payload into %LOCALAPPDATA%\\xprobe\\
 If Not ExtractEmbeddedPayload(installDir) Then
-    MsgBox "Failed to extract embedded xprobe files.", vbCritical, "xprobe Installer"
+    MsgBox "Cannot unpack the embedded xprobe files.", vbCritical, "xprobe Installer"
     WScript.Quit 1
 End If
 
@@ -942,7 +942,7 @@ Do While (Not (fso.FileExists(indexPath) And fso.FileExists(iconPath) And fso.Fi
 Loop
 
 If Not fso.FileExists(indexPath) Then
-    MsgBox "Installation timed out while extracting files to:" & vbCrLf & installDir, vbCritical, "xprobe Installer"
+    MsgBox "The installation stopped before all files unpacked to:" & vbCrLf & installDir, vbCritical, "xprobe Installer"
     WScript.Quit 1
 End If
 
@@ -971,10 +971,10 @@ CreateAppShortcut fso.BuildPath(startMenuDir, "xprobe (Reset Profile).lnk"), _
                   "//nologo " & Chr(34) & resetScriptPath & Chr(34), _
                   installDir, iconPath
 
-answer = MsgBox("xprobe v{version} has been installed to:" & vbCrLf & _
+answer = MsgBox("xprobe v{version} is installed in:" & vbCrLf & _
                 installDir & vbCrLf & vbCrLf & _
-                "A shortcut has been added to your Desktop and Start Menu." & vbCrLf & _
-                "Launch xprobe now?", vbYesNo + vbInformation, "xprobe Installed")
+                "Shortcuts are in your Desktop and Start Menu." & vbCrLf & _
+                "Do you want to start xprobe?", vbYesNo + vbInformation, "xprobe Installed")
 
 If answer = vbYes Then
     If launchArgs <> "" Then
@@ -1000,9 +1000,9 @@ Sub SafeResetProfileFolder(expectedInstallDir, targetProfileDir)
     If LCase(fso.GetFileName(targetProfileDir)) <> "profile" Then Exit Sub
     SafeDeleteSubfolder targetProfileDir
     If fso.FolderExists(targetProfileDir) Then
-        MsgBox "Could not fully reset the xprobe profile folder because some files are still in use:" & vbCrLf & _
+        MsgBox "Cannot reset the xprobe profile folder because some files are open:" & vbCrLf & _
                targetProfileDir & vbCrLf & vbCrLf & _
-               "Close all xprobe/Chromium windows and run the installer with --reset-profile again.", _
+               "Close all xprobe and Chromium windows. Then start the installer with --reset-profile again.", _
                vbExclamation, "xprobe Profile Reset"
     End If
 End Sub
@@ -1024,7 +1024,7 @@ Sub WriteResetProfileHelper(helperPath)
     ts.WriteLine "        fso.DeleteFolder profileDir, True"
     ts.WriteLine "        On Error GoTo 0"
     ts.WriteLine "        If fso.FolderExists(profileDir) Then"
-    ts.WriteLine "            MsgBox \"\"Could not fully reset the xprobe profile folder because some files are still in use.\"\" & vbCrLf & vbCrLf & \"\"Close all xprobe/Chromium windows and run xprobe (Reset Profile) again.\"\", vbExclamation, \"\"xprobe Reset Profile\"\""
+    ts.WriteLine "            MsgBox \"\"Cannot reset the xprobe profile folder because some files are open.\"\" & vbCrLf & vbCrLf & \"\"Close all xprobe and Chromium windows. Then start xprobe (Reset Profile) again.\"\", vbExclamation, \"\"xprobe Reset Profile\"\""
     ts.WriteLine "            WScript.Quit 1"
     ts.WriteLine "        End If"
     ts.WriteLine "    End If"
@@ -1409,7 +1409,7 @@ def _write_ios_all_in_one_mobileconfig(
         ],
         "PayloadDescription": (
             "Installs the standalone offline xprobe web app onto your Home Screen. "
-            "No internet connection or server required."
+            "An internet connection or server is not necessary."
         ),
         "PayloadDisplayName": "xprobe (Offline App)",
         "PayloadIdentifier": "top.jackdojade.xprobe.profile",

@@ -841,9 +841,32 @@ body.cp-fullwidth #panel-cross-probe {
   border: 1px solid var(--gem-border);
   border-radius: 10px;
   flex-shrink: 0;
+  min-width: 0;
+  max-width: calc(100% - 16px);
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  scroll-padding-inline: 6px;
+  scrollbar-width: none;
+}
+.cp-kc-tabs::-webkit-scrollbar {
+  display: none;
+}
+.cp-kc-tabs.is-scroll-right {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent 100%);
+}
+.cp-kc-tabs.is-scroll-left {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 22px);
+  mask-image: linear-gradient(to right, transparent 0, #000 22px);
+}
+.cp-kc-tabs.is-scroll-left.is-scroll-right {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 22px, #000 calc(100% - 22px), transparent 100%);
+  mask-image: linear-gradient(to right, transparent 0, #000 22px, #000 calc(100% - 22px), transparent 100%);
 }
 .cp-kc-tab {
-  flex: 1;
+  flex: 1 0 auto;
   height: 100%;
   display: inline-flex;
   align-items: center;
@@ -866,7 +889,7 @@ body.cp-fullwidth #panel-cross-probe {
 }
 .cp-kc-tab:focus-visible {
   outline: 2px solid var(--gem-ring, var(--primary));
-  outline-offset: 2px;
+  outline-offset: -2px;
 }
 .cp-kc-scroll {
   flex: 1 1 auto;
@@ -2337,6 +2360,7 @@ CROSSPROBE_PANEL_HTML = r"""
                 <div class="cp-kc-tabs" id="cp-pcb-app-tabs" role="tablist" aria-label="PCB appearance tabs">
                   <button type="button" class="cp-kc-tab active" id="cp-pcb-tab-btn-layers" role="tab" aria-selected="true" aria-controls="cp-app-layers" tabindex="0" data-app-tab="layers">Layers</button>
                   <button type="button" class="cp-kc-tab" id="cp-pcb-tab-btn-objects" role="tab" aria-selected="false" aria-controls="cp-app-objects" tabindex="-1" data-app-tab="objects">Objects</button>
+                  <button type="button" class="cp-kc-tab" id="cp-pcb-tab-btn-parts" role="tab" aria-selected="false" aria-controls="cp-app-parts" tabindex="-1" data-app-tab="parts">Parts</button>
                   <button type="button" class="cp-kc-tab" id="cp-pcb-tab-btn-nets" role="tab" aria-selected="false" aria-controls="cp-app-nets" tabindex="-1" data-app-tab="nets">Nets</button>
                   <button type="button" class="cp-kc-tab" id="cp-pcb-tab-btn-props" role="tab" aria-selected="false" aria-controls="cp-app-props" tabindex="-1" data-app-tab="props" title="Component and net properties">Props</button>
                 </div>
@@ -2347,7 +2371,7 @@ CROSSPROBE_PANEL_HTML = r"""
 
                   <details class="cp-kc-sec" open>
                     <summary>Layer Display Options</summary>
-                    <div class="cp-kc-opt-lbl" id="cp-dim-lbl" data-hk-text="Inactive layers{hk:H}:">Inactive layers (H):</div>
+                    <div class="cp-kc-opt-lbl" id="cp-dim-lbl" data-hk-text="Not-active layers{hk:H}:">Not-active layers (H):</div>
                     <div class="cp-kc-radios" id="cp-dim-radios">
                       <label><input type="radio" name="cp-dim" value="normal" checked /> Normal</label>
                       <label><input type="radio" name="cp-dim" value="dim" /> Dim</label>
@@ -2358,7 +2382,7 @@ CROSSPROBE_PANEL_HTML = r"""
                     </label>
                     <div class="cp-kc-opt-lbl">Presets:</div>
                     <select id="cp-pcb-presets" class="cp-kc-sel-dark" aria-label="Layer presets">
-                      <option value="">— Select preset —</option>
+                      <option value="">Select preset</option>
                       <option value="all_copper">All Copper Layers</option>
                       <option value="all">All Layers</option>
                       <option value="back_assy">Back Assembly View</option>
@@ -2370,7 +2394,7 @@ CROSSPROBE_PANEL_HTML = r"""
                     </select>
                     <div class="cp-kc-opt-lbl">Viewports:</div>
                     <select id="cp-pcb-viewports" class="cp-kc-sel-dark" aria-label="Saved viewports">
-                      <option value="">— Viewports —</option>
+                      <option value="">Viewports</option>
                       <option value="__save__">Save viewport</option>
                       <option value="__delete__">Delete viewport</option>
                     </select>
@@ -2392,6 +2416,15 @@ CROSSPROBE_PANEL_HTML = r"""
                 <!-- Appearance -> Objects -->
                 <div class="cp-kc-tabpane" id="cp-app-objects" role="tabpanel" aria-labelledby="cp-pcb-tab-btn-objects">
                   <div class="cp-kc-scroll" id="cp-kc-objects-list"></div>
+                </div>
+
+                <!-- Appearance -> Parts -->
+                <div class="cp-kc-tabpane" id="cp-app-parts" role="tabpanel" aria-labelledby="cp-pcb-tab-btn-parts">
+                  <div style="padding:4px 8px;">
+                    <label for="cp-pcb-comp-filter" class="sr-only">Filter PCB components</label>
+                    <input type="search" id="cp-pcb-comp-filter" class="cp-kc-sel-dark" style="margin-bottom:0;" placeholder="Filter components..." />
+                  </div>
+                  <div class="cp-kc-scroll" id="cp-pcb-comp-list" role="list" aria-label="PCB components" style="flex:1 1 auto;"></div>
                 </div>
 
                 <!-- Appearance -> Nets -->
@@ -2560,6 +2593,18 @@ CROSSPROBE_PANEL_HTML = r"""
                     <button type="button" class="cp-3d-reset-colors" id="cp-3d-show-all-layers" title="Show all PCB layers">Show All</button>
                     <button type="button" class="cp-3d-reset-colors" id="cp-3d-hide-all-layers" title="Hide all PCB layers">Hide All</button>
                     <button type="button" class="cp-3d-reset-colors" id="cp-3d-reset-colors" title="Set default 3D layer colors" hidden>Default Colors</button>
+                  </div>
+                </details>
+
+                <details class="cp-kc-sec" open>
+                  <summary>Selection filter</summary>
+                  <div class="cp-kc-filter-grid" id="cp-3d-filter">
+                    <label><input type="checkbox" data-pf="all" checked /> All items</label>
+                    <label><input type="checkbox" data-pf="footprints" checked /> Footprints</label>
+                    <label><input type="checkbox" data-pf="tracks" checked /> Tracks</label>
+                    <label><input type="checkbox" data-pf="pads" checked /> Pads</label>
+                    <label><input type="checkbox" data-pf="vias" checked /> Vias</label>
+                    <label><input type="checkbox" data-pf="zones" checked /> Zones</label>
                   </div>
                 </details>
               </div>
@@ -3276,6 +3321,32 @@ function initAccessibleTablist(tablistEl, options) {
       };
   const onActivate = typeof opts.onActivate === 'function' ? opts.onActivate : null;
 
+  function updateScrollHints() {
+    const maxScroll = Math.max(0, tablistEl.scrollWidth - tablistEl.clientWidth);
+    const hasOverflow = maxScroll > 1;
+    tablistEl.classList.toggle('is-scroll-left', hasOverflow && tablistEl.scrollLeft > 1);
+    tablistEl.classList.toggle('is-scroll-right', hasOverflow && tablistEl.scrollLeft < maxScroll - 1);
+  }
+  tablistEl.addEventListener('scroll', updateScrollHints, { passive: true });
+  tablistEl.addEventListener('wheel', (e) => {
+    const maxScroll = tablistEl.scrollWidth - tablistEl.clientWidth;
+    if (maxScroll <= 1) return;
+    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+      tablistEl.scrollLeft += e.deltaY;
+      e.preventDefault();
+    }
+  }, { passive: false });
+  if (typeof ResizeObserver === 'function') {
+    const ro = new ResizeObserver(updateScrollHints);
+    ro.observe(tablistEl);
+  }
+  window.addEventListener('resize', updateScrollHints);
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(updateScrollHints);
+  } else {
+    updateScrollHints();
+  }
+
   function activateTabEl(targetTab, moveFocus) {
     const tabs = getTabs();
     if (!tabs.length || !targetTab || !tabs.includes(targetTab)) return false;
@@ -3288,6 +3359,10 @@ function initAccessibleTablist(tablistEl, options) {
       const panelEl = getPanel(tab);
       if (panelEl) panelEl.classList.toggle('active', isActive);
     });
+    if (typeof targetTab.scrollIntoView === 'function') {
+      targetTab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+    updateScrollHints();
     if (moveFocus && typeof targetTab.focus === 'function') {
       targetTab.focus();
     }
@@ -3506,6 +3581,8 @@ window.initAccessibleTablist = initAccessibleTablist;
   const arProps = document.getElementById('cp-ar-props');
   const kcLayersList = document.getElementById('cp-kc-layers-list');
   const kcObjectsList = document.getElementById('cp-kc-objects-list');
+  const kcCompFilter = document.getElementById('cp-pcb-comp-filter');
+  const kcCompList = document.getElementById('cp-pcb-comp-list');
   const kcNetsList = document.getElementById('cp-kc-nets-list');
   const kcNetClasses = document.getElementById('cp-kc-netclasses');
   const netFilterInput = document.getElementById('cp-net-filter');
@@ -4751,6 +4828,9 @@ window.initAccessibleTablist = initAccessibleTablist;
 
   const pcbAppTablist = initAccessibleTablist(document.getElementById('cp-pcb-app-tabs'), {
     getKey: (b) => b.dataset.appTab,
+    onActivate: (target) => {
+      if (target === 'parts') renderPcbComponentList();
+    },
   });
 
   function setPcbAppTab(target) {
@@ -4815,6 +4895,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       }
       buildKcLayersPanel();
       buildKcObjectsPanel();
+      renderPcbComponentList();
       buildKcNetsPanel();
     } else {
       layerSwatch.style.background = 'transparent';
@@ -4823,6 +4904,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       activeLayerLbl.classList.remove('cp-layer-sm');
       kcLayersList.innerHTML = '<div class="cp-empty-state" role="listitem" style="padding:10px;font-size:11.5px;">No PCB file loaded.</div>';
       buildKcObjectsPanel();
+      renderPcbComponentList();
       kcNetsList.innerHTML = '';
       kcNetClasses.innerHTML = '';
     }
@@ -5796,6 +5878,20 @@ window.initAccessibleTablist = initAccessibleTablist;
     }
 
     if (pane === 'pcb') {
+      const partsPane = document.getElementById('cp-app-parts');
+      if (partsPane && partsPane.classList.contains('active') && kcCompList) {
+        const rows = Array.from(kcCompList.querySelectorAll('[data-pcb-ref]'));
+        if (!rows.length) return false;
+        const curIdx = rows.findIndex(r => r.classList.contains('active'));
+        const nextIdx = curIdx < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, curIdx + delta));
+        const ref = rows[nextIdx]?.getAttribute('data-pcb-ref');
+        if (!ref) return false;
+        selectEntity('comp', ref, { jumpSchPage: true });
+        focusSelectionOnPcb();
+        const updated = Array.from(kcCompList.querySelectorAll('[data-pcb-ref]')).find(r => r.getAttribute('data-pcb-ref') === ref);
+        if (updated) updated.scrollIntoView({ block: 'nearest' });
+        return true;
+      }
       const netsPane = document.getElementById('cp-app-nets');
       if (netsPane && netsPane.classList.contains('active')) {
         if (ae && kcNetClasses && kcNetClasses.contains(ae)) {
@@ -9783,7 +9879,7 @@ window.initAccessibleTablist = initAccessibleTablist;
     if (ae && (['INPUT', 'SELECT', 'TEXTAREA'].includes(ae.tagName || '') || ae.isContentEditable)) return;
     const inSidebarList = Boolean(
       ae &&
-      ae.closest('#cp-sch-hierarchy, #cp-kc-layers-list, #cp-kc-nets-list, #cp-3d-layers-list, #cp-3d-comp-list, #cp-3d-nets-list, #cp-ar-comp-list, #cp-ar-nets-list')
+      ae.closest('#cp-sch-hierarchy, #cp-kc-layers-list, #cp-kc-nets-list, #cp-pcb-comp-list, #cp-3d-layers-list, #cp-3d-comp-list, #cp-3d-nets-list, #cp-ar-comp-list, #cp-ar-nets-list')
     );
     if (inSidebarList && !e.shiftKey && [' ', 'Enter', 'Home', 'End', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
       return;
@@ -10097,8 +10193,8 @@ window.initAccessibleTablist = initAccessibleTablist;
     }
     if (val === '__delete__') {
       const names = Object.keys(vps);
-      if (!names.length) { alert('No saved viewports to delete.'); viewportsSel.value = ''; return; }
-      const target = prompt(`Delete which viewport?\n(${names.join(', ')})`, names[0]);
+      if (!names.length) { alert('There are no saved viewports to remove.'); viewportsSel.value = ''; return; }
+      const target = prompt(`Remove which viewport?\n(${names.join(', ')})`, names[0]);
       if (target && vps[target.trim()]) {
         delete vps[target.trim()];
         saveViewportsMap(vps);
@@ -10129,14 +10225,28 @@ window.initAccessibleTablist = initAccessibleTablist;
       state.pcbFilter[k] = changedChk.checked;
     }
     const allChecked = Object.entries(state.pcbFilter).filter(([x]) => x !== 'all').every(([, v]) => v);
-    ['#cp-pcb-filter', '#cp-ar-filter'].forEach(sel => {
+    ['#cp-pcb-filter', '#cp-3d-filter', '#cp-ar-filter'].forEach(sel => {
       document.querySelectorAll(`${sel} input[data-pf]`).forEach(c => {
         const fk = c.dataset.pf;
         c.checked = fk === 'all' ? allChecked : !!state.pcbFilter[fk];
       });
     });
+    if (!state.pcbFilter.footprints && v3d.hoverRef) {
+      v3d.hoverRef = '';
+      request3dRender();
+    }
+    if (v3d.hoverPcbHit) {
+      const hk = String(v3d.hoverPcbHit.hitKind || '').toLowerCase();
+      const allowed = hk === 'via' ? state.pcbFilter.vias
+        : (hk === 'pad' || hk === 'pin') ? state.pcbFilter.pads
+          : hk === 'track' ? state.pcbFilter.tracks
+            : hk === 'zone' ? state.pcbFilter.zones
+              : hk === 'footprint' ? state.pcbFilter.footprints
+                : true;
+      if (!allowed) v3d.hoverPcbHit = null;
+    }
   }
-  document.querySelectorAll('#cp-pcb-filter input[data-pf], #cp-ar-filter input[data-pf]').forEach(chk => {
+  document.querySelectorAll('#cp-pcb-filter input[data-pf], #cp-3d-filter input[data-pf], #cp-ar-filter input[data-pf]').forEach(chk => {
     chk.addEventListener('change', () => syncSelectionFilters(chk));
   });
 
@@ -12184,6 +12294,7 @@ window.initAccessibleTablist = initAccessibleTablist;
     arCompListDirty = true;
     render3dPcbLayersPanel();
     render3dProperties();
+    renderPcbComponentList();
     render3dComponentList();
     render3dNetsList();
     set3dAppTab(hasPcb ? 'layers' : 'props');
@@ -12902,6 +13013,7 @@ window.initAccessibleTablist = initAccessibleTablist;
         }
       }
     }
+    syncComponentListSelection(kcCompList, v3d.selectedRefs, 'data-pcb-ref');
     if (!is3dViewMounted()) {
       dispose3dCopperBatches();
       v3d.copperOverlayDirty = state.selection.length > 0;
@@ -13131,6 +13243,13 @@ window.initAccessibleTablist = initAccessibleTablist;
     }
   }
 
+  function renderPcbComponentList() {
+    renderComponentListInto(kcCompList, kcCompFilter, v3d.selectedRefs, 'data-pcb-ref', (ref, e) => {
+      selectEntity('comp', ref, { jumpSchPage: true, multi: !!e.shiftKey });
+      if (!e.shiftKey) focusSelectionOnPcb();
+    });
+  }
+
   function render3dComponentList() {
     v3d.compListDirty = false;
     renderComponentListInto(view3dCompList, view3dCompFilter, v3d.selectedRefs, 'data-3d-ref', (ref, e) => {
@@ -13146,6 +13265,9 @@ window.initAccessibleTablist = initAccessibleTablist;
     });
   }
 
+  if (kcCompFilter) {
+    kcCompFilter.addEventListener('input', () => renderPcbComponentList());
+  }
   if (view3dCompFilter) {
     view3dCompFilter.addEventListener('input', () => render3dComponentList());
   }
@@ -13804,6 +13926,7 @@ window.initAccessibleTablist = initAccessibleTablist;
   }
 
   function pick3dComponentAt(clientX, clientY) {
+    if (!state.pcbFilter.footprints) return null;
     if (!v3d.model || !v3d.showModel3d || !v3d.model.components?.length || !v3d.lastInvViewProj || !view3dVp) return null;
     const rect = view3dVp.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
@@ -13941,56 +14064,62 @@ window.initAccessibleTablist = initAccessibleTablist;
     };
 
     // 1. Vias / Drills
-    for (const lyr of layers) {
-      if (lyr.group !== 'drill' || !is3dLayerVis(lyr.name)) continue;
-      const hp = checkPadInLayer(lyr, true, true);
-      if (hp) return { type: 'net', id: nets[hp[6]], hitKind: 'Via', layerName: lyr.name, px, py };
+    if (state.pcbFilter.vias) {
+      for (const lyr of layers) {
+        if (lyr.group !== 'drill' || !is3dLayerVis(lyr.name)) continue;
+        const hp = checkPadInLayer(lyr, true, true);
+        if (hp) return { type: 'net', id: nets[hp[6]], hitKind: 'Via', layerName: lyr.name, px, py };
+      }
     }
 
     // 2. Pads / Pins on visible copper (preferring camera-facing side)
-    for (const lyr of cuOrder) {
-      const hp = checkPadInLayer(lyr, false, false);
-      if (hp) {
-        const nidx = hp[6];
-        const compHit = findComponentAt(px, py);
-        if (compHit) {
-          let nearPin = null, bestPd = Math.max(Math.max(hp[3], hp[4]) * 0.8, 0.4);
-          for (const cp of compHit.pins || []) {
-            const pd = Math.hypot(cp.x - hp[0], cp.y - hp[1]);
-            if (pd < bestPd) { bestPd = pd; nearPin = cp; }
+    if (state.pcbFilter.pads) {
+      for (const lyr of cuOrder) {
+        const hp = checkPadInLayer(lyr, false, false);
+        if (hp) {
+          const nidx = hp[6];
+          const compHit = state.pcbFilter.footprints ? findComponentAt(px, py) : null;
+          if (compHit) {
+            let nearPin = null, bestPd = Math.max(Math.max(hp[3], hp[4]) * 0.8, 0.4);
+            for (const cp of compHit.pins || []) {
+              const pd = Math.hypot(cp.x - hp[0], cp.y - hp[1]);
+              if (pd < bestPd) { bestPd = pd; nearPin = cp; }
+            }
+            if (nearPin) {
+              return { type: 'pin', id: `${compHit.refdes}.${nearPin.pin}`, ref: compHit.refdes, pin: nearPin.pin, net: nets[nidx], hitKind: 'Pin', layerName: lyr.name, px, py };
+            }
           }
-          if (nearPin) {
-            return { type: 'pin', id: `${compHit.refdes}.${nearPin.pin}`, ref: compHit.refdes, pin: nearPin.pin, net: nets[nidx], hitKind: 'Pin', layerName: lyr.name, px, py };
-          }
+          return { type: 'net', id: nets[nidx], hitKind: 'Pad', layerName: lyr.name, px, py };
         }
-        return { type: 'net', id: nets[nidx], hitKind: 'Pad', layerName: lyr.name, px, py };
       }
     }
 
     // 3. Tracks on visible copper
-    for (const lyr of cuOrder) {
-      if (!lyr.lines || !lyr.lines.length) continue;
-      const lineSearch = tol * 0.5 + (lyr._maxLineHalfW || 0.25);
-      const [cx0, cy0, cx1, cy1] = getCellRange(px - lineSearch, py - lineSearch, px + lineSearch, py + lineSearch);
-      const stampArr = lyr._lineStamp;
-      const sid = stampArr ? ++lyr._lineStampId : 0;
-      const checkSeg = (seg) => {
-        const nidx = seg[5];
-        if (!nidx || !nets[nidx] || nets[nidx] === '$NONE$') return false;
-        return pointToSegDist(px, py, seg[0], seg[1], seg[2], seg[3]) <= (seg[4] || 0.15) * 0.5 + tol * 0.5;
-      };
-      if (lyr._lineGrid && stampArr) {
-        for (let cy = cy0; cy <= cy1; cy++) {
-          const rowOff = cy * PCB_GRID_N;
-          for (let cx = cx0; cx <= cx1; cx++) {
-            const cell = lyr._lineGrid[rowOff + cx];
-            if (!cell) continue;
-            for (let k = 0; k < cell.length; k++) {
-              const idx = cell[k];
-              if (stampArr[idx] === sid) continue;
-              stampArr[idx] = sid;
-              if (checkSeg(lyr.lines[idx])) {
-                return { type: 'net', id: nets[lyr.lines[idx][5]], hitKind: 'Track', layerName: lyr.name, px, py };
+    if (state.pcbFilter.tracks) {
+      for (const lyr of cuOrder) {
+        if (!lyr.lines || !lyr.lines.length) continue;
+        const lineSearch = tol * 0.5 + (lyr._maxLineHalfW || 0.25);
+        const [cx0, cy0, cx1, cy1] = getCellRange(px - lineSearch, py - lineSearch, px + lineSearch, py + lineSearch);
+        const stampArr = lyr._lineStamp;
+        const sid = stampArr ? ++lyr._lineStampId : 0;
+        const checkSeg = (seg) => {
+          const nidx = seg[5];
+          if (!nidx || !nets[nidx] || nets[nidx] === '$NONE$') return false;
+          return pointToSegDist(px, py, seg[0], seg[1], seg[2], seg[3]) <= (seg[4] || 0.15) * 0.5 + tol * 0.5;
+        };
+        if (lyr._lineGrid && stampArr) {
+          for (let cy = cy0; cy <= cy1; cy++) {
+            const rowOff = cy * PCB_GRID_N;
+            for (let cx = cx0; cx <= cx1; cx++) {
+              const cell = lyr._lineGrid[rowOff + cx];
+              if (!cell) continue;
+              for (let k = 0; k < cell.length; k++) {
+                const idx = cell[k];
+                if (stampArr[idx] === sid) continue;
+                stampArr[idx] = sid;
+                if (checkSeg(lyr.lines[idx])) {
+                  return { type: 'net', id: nets[lyr.lines[idx][5]], hitKind: 'Track', layerName: lyr.name, px, py };
+                }
               }
             }
           }
@@ -13999,17 +14128,19 @@ window.initAccessibleTablist = initAccessibleTablist;
     }
 
     // 4. Component footprints on bare PCB (preferring camera-facing side)
-    const compHit = findComponentAt(px, py);
-    if (compHit) {
-      const compBot = String(compHit.side || '').toLowerCase().startsWith('b');
-      if (compBot === !viewingTop || v3d.xrayActive) {
-        return { type: 'comp', id: compHit.refdes, hitKind: 'Footprint', layerName: compBot ? 'Bottom' : 'Top', px, py };
+    if (state.pcbFilter.footprints) {
+      const compHit = findComponentAt(px, py);
+      if (compHit) {
+        const compBot = String(compHit.side || '').toLowerCase().startsWith('b');
+        if (compBot === !viewingTop || v3d.xrayActive) {
+          return { type: 'comp', id: compHit.refdes, hitKind: 'Footprint', layerName: compBot ? 'Bottom' : 'Top', px, py };
+        }
       }
     }
 
     // 5. Zones on camera-facing copper layer
     const faceCu = cuOrder[0];
-    if (faceCu && faceCu.polys && faceCu.polys.length && faceCu._polyGrid && faceCu._polyStamp) {
+    if (state.pcbFilter.zones && faceCu && faceCu.polys && faceCu.polys.length && faceCu._polyGrid && faceCu._polyStamp) {
       const [cx, cy] = getCellRange(px, py, px, py);
       const stampArr = faceCu._polyStamp;
       const sid = ++faceCu._polyStampId;
@@ -16014,15 +16145,15 @@ window.initAccessibleTablist = initAccessibleTablist;
     const sessionToken = ++arState.sessionToken;
     arHidePermCard();
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      arSetDiscreteStatus('no-camera-api', 'No Camera API', 'Live AR: No Camera API. Camera API unavailable (requires HTTPS or localhost).', 'assertive');
-      if (arFooterStatus) arFooterStatus.textContent = 'Status: Camera API unavailable (requires HTTPS or localhost)';
+      arSetDiscreteStatus('no-camera-api', 'No Camera API', 'Live AR: No Camera API. Camera API is not available (HTTPS or localhost is necessary).', 'assertive');
+      if (arFooterStatus) arFooterStatus.textContent = 'Status: Camera API is not available (HTTPS or localhost is necessary)';
       arShowPermCard({
         title: 'Camera API Unavailable',
-        summary: 'This page is not running in a secure HTTPS context.',
+        summary: 'This page is not active in a secure HTTPS context.',
         steps: [
-          'Open <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> over <strong>HTTPS</strong> (e.g. <code>https://xprobe.jackdojade.top/</code>) rather than plain HTTP.',
+          'Open <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> on <strong>HTTPS</strong> (for example, <code>https://xprobe.jackdojade.top/</code>) instead of HTTP.',
         ],
-        note: 'Browsers disable camera and torch APIs on insecure HTTP origins.',
+        note: 'Browsers deactivate camera and torch APIs on insecure HTTP origins.',
       });
       return;
     }
@@ -16597,19 +16728,19 @@ window.initAccessibleTablist = initAccessibleTablist;
         let chState = 'waiting';
         if (cCount >= 6) {
           chState = 'ready';
-          arSetupPreviewHint.textContent = `ChArUco ready (${chDet.cols}×${chDet.rows} ${chDet.dictionary}): ${cCount} corners, ${cmCount} markers — click Capture Frame.`;
+          arSetupPreviewHint.textContent = `ChArUco ready (${chDet.cols}×${chDet.rows} ${chDet.dictionary}): ${cCount} corners, ${cmCount} markers. Click Capture Frame.`;
         } else if (cmCount > 0) {
           chState = 'markers';
-          arSetupPreviewHint.textContent = `Detected ${cmCount} ArUco marker(s), ${cCount} ChArUco corners (need ≥6). Show a ChArUco checkerboard (${chDet.cols}×${chDet.rows} ${chDet.dictionary}).`;
+          arSetupPreviewHint.textContent = `Found ${cmCount} ArUco markers and ${cCount} ChArUco corners (minimum 6 necessary). Show a ChArUco checkerboard (${chDet.cols}×${chDet.rows} ${chDet.dictionary}).`;
         } else {
-          arSetupPreviewHint.textContent = `Live AR active — expecting ChArUco ${chDet.cols}×${chDet.rows} (${chDet.dictionary}). Need ≥6 corners to enable Capture Frame.`;
+          arSetupPreviewHint.textContent = `Live AR is active. Waiting for ChArUco ${chDet.cols}×${chDet.rows} (${chDet.dictionary}). Minimum 6 corners are necessary for Capture Frame.`;
         }
         if (arSetupModal?.classList.contains('open') && chState !== arState.lastCharucoState) {
           arState.lastCharucoState = chState;
           const chMsg = chState === 'ready'
-            ? 'ChArUco board ready. Click Capture Frame.'
+            ? 'ChArUco board is ready. Click Capture Frame.'
             : chState === 'markers'
-              ? 'ArUco markers detected, but at least 6 ChArUco corners are needed.'
+              ? 'ArUco markers found, but a minimum of 6 ChArUco corners are necessary.'
               : 'Waiting for ChArUco calibration board.';
           announceStatus(chMsg, { politeness: 'polite', dedupeKey: 'ar-calib-preview', minIntervalMs: 1500, skipIfSame: true });
         }
@@ -18081,6 +18212,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       lastPcbFooterHtml = '';
       kcLayersList.innerHTML = '';
       kcObjectsList.innerHTML = '';
+      if (kcCompList) kcCompList.innerHTML = '';
       kcNetsList.innerHTML = '';
       kcNetClasses.innerHTML = '';
       if (arCompList) arCompList.innerHTML = '';
@@ -21307,7 +21439,7 @@ __CROSSPROBE_PANEL_HTML__
       <div class="gem-install-card" id="gem-install-card">
         <div class="gem-install-copy">
           <span class="gem-install-title">Offline app</span>
-          <span class="gem-install-sub" id="gem-install-hint">Install the app one time to open it from your desktop and use it offline.</span>
+          <span class="gem-install-sub" id="gem-install-hint">Install <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> one time to open it from your desktop and use it offline.</span>
         </div>
         <button type="button" class="gem-btn gem-btn-primary gem-install-cta" id="gem-modal-install-btn">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -21357,7 +21489,10 @@ __CROSSPROBE_PANEL_HTML__
         </div>
       </div>
       <div class="gem-clear-status" id="gem-clear-data-status" role="status" aria-live="polite">
-        Clears browser storage, caches, Service Workers, and active Live AR camera streams. Desktop builds also keep persistent storage outside the web sandbox (Windows: <code>%LOCALAPPDATA%\xprobe\profile</code> via <strong>xprobe (Reset Profile)</strong>; Linux: <code>~/.local/share/xprobe/profile</code> via <code>launch.sh --reset-profile</code>; macOS <code>WKWebView</code>: <code>~/Library/WebKit/top.jackdojade.xprobe</code>, <code>~/Library/Caches/top.jackdojade.xprobe</code>, and <code>~/Library/HTTPStorages/top.jackdojade.xprobe</code> via <code>~/Applications/xprobe.app/Contents/Resources/reset-profile.sh</code>).
+        Removes browser storage, caches, Service Workers, and active Live AR camera streams. Desktop apps also keep data in a folder on your device:<br />
+        &bull; Windows: <code>%LOCALAPPDATA%\xprobe\profile</code> (reset with <strong>xprobe (Reset Profile)</strong>)<br />
+        &bull; Linux: <code>~/.local/share/xprobe/profile</code> (reset with <code>launch.sh --reset-profile</code>)<br />
+        &bull; macOS <code>WKWebView</code>: <code>~/Library/WebKit/top.jackdojade.xprobe</code>, <code>~/Library/Caches/top.jackdojade.xprobe</code>, and <code>~/Library/HTTPStorages/top.jackdojade.xprobe</code> (reset with <code>~/Applications/xprobe.app/Contents/Resources/reset-profile.sh</code>)
       </div>
     </div>
   </div>
@@ -21429,7 +21564,7 @@ __CROSSPROBE_PANEL_HTML__
           <div class="ar-gen-group">
             <div class="ar-gen-group-title">Page</div>
             <div class="ar-field">
-              <label for="ar-gen-page">Page size</label>
+              <label for="ar-gen-page">Page dimensions</label>
               <select id="ar-gen-page" class="ar-wide-sel"></select>
             </div>
             <div class="ar-field">
@@ -21439,7 +21574,7 @@ __CROSSPROBE_PANEL_HTML__
           </div>
 
           <div class="ar-gen-group" id="ar-gen-extras-group">
-            <div class="ar-gen-group-title">Sheet Extras</div>
+            <div class="ar-gen-group-title">More Sheet Items</div>
             <div class="ar-field">
               <label for="ar-gen-idpt">ID label, pt</label>
               <input type="number" id="ar-gen-idpt" min="0" max="18" step="1" value="6" />
@@ -21453,9 +21588,9 @@ __CROSSPROBE_PANEL_HTML__
 
         <div class="ar-gen-preview-col">
           <div class="ar-gen-preview-bar">
-            <div class="gem-seg ar-gen-fit-seg" id="ar-gen-preview-mode" role="group" aria-label="Preview fitment">
+            <div class="gem-seg ar-gen-fit-seg" id="ar-gen-preview-mode" role="group" aria-label="Preview scale">
               <button type="button" class="gem-seg-btn active" data-preview-mode="fit">Fit page</button>
-              <button type="button" class="gem-seg-btn" data-preview-mode="actual">Actual size</button>
+              <button type="button" class="gem-seg-btn" data-preview-mode="actual">Actual dimensions</button>
             </div>
             <button type="button" class="gem-btn gem-btn-primary" id="ar-gen-save-pdf">Save PDF</button>
           </div>
@@ -21481,17 +21616,30 @@ __CROSSPROBE_PANEL_HTML__
     </div>
     <div class="gem-terms-body">
       <h3>1. Operator and Jurisdiction</h3>
-      <p><strong>Viktar Hryhoryeu</strong> (an independent private individual in Poland, with no registered business entity) develops and operates <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> on a non-commercial basis. This non-commercial operation applies only to the author&apos;s hosting and maintenance of the project and does not restrict your rights to use, modify, or redistribute the software&mdash;including for commercial purposes&mdash;under the Apache License, Version 2.0 (see Section 6). The laws of Poland and applicable European Union regulations govern these terms.</p>
+      <p><strong>Viktar Hryhoryeu</strong> (a private individual in Poland, with no registered business entity) makes and operates <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> on a non-commercial basis. This non-commercial operation applies only to the author&apos;s hosting and maintenance of the project. It does not restrict your rights to use, modify, or redistribute the software (including for commercial purposes) with the Apache License, Version 2.0 (refer to Section 6). The laws of Poland and applicable European Union rules control these terms.</p>
       <h3>2. Local Processing, Storage, and Privacy</h3>
-      <p><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> processes all loaded files (schematics, PCB files, BOM files, netlists, and 3D models) only in the temporary memory (RAM) on your device. <strong>The app does not send or upload your files to any remote server.</strong> Live AR camera frames stay in local memory and are not recorded or transmitted. When necessary for speed, <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> can save processed data in isolated local storage (Origin Private File System, OPFS), which is cleared on exit or when loading a new design. For returning-user convenience, the app stores only the following preferences in browser <code>localStorage</code> on your device: UI theme preference (<code>sch_odb_viewer_theme_v1</code>), keyboard shortcut mode preference (<code>sch_odb_viewer_shortcut_mode_v1</code>), and hosted-PWA automatic update check preference (<code>sch_odb_viewer_auto_update_v1</code>) (each retained until you change it or clear local data), Live AR camera selection (<code>xprobe_ar_camera_id_v1</code>, retained for up to 30 days), and Live AR ArUco/ChArUco target configurations (<code>xprobe_ar_cfg_aruco_v1</code>, <code>xprobe_ar_cfg_charuco_v1</code>) and per-camera lens calibration (<code>xprobe_ar_calib_v1_*</code>) (retained for up to 90 days); expired AR entries are removed automatically on startup or read. Temporary engineering session state (saved PCB viewports and Live AR board alignment) is stored only in tab-scoped browser <code>sessionStorage</code> and is discarded automatically when the tab closes. You can erase all local browser data at any time through <strong>Settings &rarr; Clear Local Data</strong>, which stops active Live AR camera streams, clears loaded design data and AR reference rasters from memory, deletes OPFS (<code>derived/</code>), clears <code>localStorage</code> and <code>sessionStorage</code>, deletes all Cache Storage entries, and unregisters active Service Workers. On Windows and Linux desktop installations, the standalone launcher also keeps a local Chromium profile folder outside the web sandbox (<code>%LOCALAPPDATA%\xprobe\profile</code> on Windows and <code>~/.local/share/xprobe/profile</code> on Linux) that is preserved across normal reinstalls; you can remove it cleanly with the Windows <strong>xprobe (Reset Profile)</strong> shortcut or <code>--reset-profile</code> installer flag, or by running <code>~/.local/share/xprobe/launch.sh --reset-profile</code> on Linux. On macOS, the standalone <code>WKWebView</code> app stores persistent data outside <code>~/Applications/xprobe.app</code> in <code>~/Library/WebKit/top.jackdojade.xprobe</code>, <code>~/Library/Caches/top.jackdojade.xprobe</code>, and <code>~/Library/HTTPStorages/top.jackdojade.xprobe</code> across normal reinstalls; you can erase these directories cleanly by running <code>~/Applications/xprobe.app/Contents/Resources/reset-profile.sh</code> or passing <code>--reset-profile</code> to the installer <code>run.sh</code>. When you open the web version over HTTPS, the hosting service or CDN can temporarily record standard connection data (for example, IP address and browser type) for security and delivery. In hosted web and installed PWA sessions, automatic update checks are enabled by default and request <code>./version.json</code> and <code>./sw.js</code> on startup, tab focus, network reconnect, and every 15 minutes while the tab is visible; each check sends standard HTTP connection metadata (such as IP address and browser User-Agent) to the origin host. You can disable automatic background update checks at any time in <strong>Settings &rarr; Automatic update checks</strong> and still run a manual update check on demand.</p>
+      <p><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> parses all opened files (schematics, PCB files, BOM files, netlists, and 3D models) only in the temporary memory (RAM) on your device. <strong><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> does not send or upload your files to a remote server.</strong> Live AR camera frames stay in local memory. <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> does not record or transmit camera frames. When necessary for speed, <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> can keep data in isolated local storage (Origin Private File System, OPFS). <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> erases OPFS data when you exit or open a new design.</p>
+      <p>For your convenience, <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> keeps only these preferences in browser <code>localStorage</code> on your device:</p>
+      <p>&bull; UI theme (<code>sch_odb_viewer_theme_v1</code>), keyboard shortcut mode preference (<code>sch_odb_viewer_shortcut_mode_v1</code>), and automatic update check preference (<code>sch_odb_viewer_auto_update_v1</code>). <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> keeps these values until you change them or erase local data.<br />
+      &bull; Live AR camera selection (<code>xprobe_ar_camera_id_v1</code>). <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> keeps this value for a maximum of 30 days.<br />
+      &bull; Live AR ArUco and ChArUco target settings (<code>xprobe_ar_cfg_aruco_v1</code>, <code>xprobe_ar_cfg_charuco_v1</code>) and per-camera lens calibration (<code>xprobe_ar_calib_v1_*</code>). <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> keeps these values for a maximum of 90 days.</p>
+      <p><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> automatically removes expired AR entries at startup or read. Temporary session data (saved PCB viewports and Live AR board alignment) stays only in tab-scoped browser <code>sessionStorage</code>. The browser discards it when the tab closes.</p>
+      <p>You can erase all local browser data through <strong>Settings &rarr; Clear Local Data</strong>. This task does these steps:</p>
+      <p>&bull; Stops active Live AR camera streams.<br />
+      &bull; Erases opened design data and AR reference rasters from memory.<br />
+      &bull; Removes OPFS (<code>derived/</code>), <code>localStorage</code>, <code>sessionStorage</code>, and all Cache Storage entries.<br />
+      &bull; Unregisters active Service Workers.</p>
+      <p>On Windows and Linux desktop installations, the standalone launcher keeps a local Chromium profile folder (<code>%LOCALAPPDATA%\xprobe\profile</code> on Windows and <code>~/.local/share/xprobe/profile</code> on Linux). Usual reinstalls keep this folder. To remove it, use the Windows <strong>xprobe (Reset Profile)</strong> shortcut or the <code>--reset-profile</code> installer flag. On Linux, run <code>~/.local/share/xprobe/launch.sh --reset-profile</code>.</p>
+      <p>On macOS, the standalone <code>WKWebView</code> app keeps data in <code>~/Library/WebKit/top.jackdojade.xprobe</code>, <code>~/Library/Caches/top.jackdojade.xprobe</code>, and <code>~/Library/HTTPStorages/top.jackdojade.xprobe</code>. Usual reinstalls keep these directories. To erase them, run <code>~/Applications/xprobe.app/Contents/Resources/reset-profile.sh</code> or give <code>--reset-profile</code> to the installer <code>run.sh</code>.</p>
+      <p>When you open the web version on HTTPS, the hosting service or CDN can temporarily record standard connection data (for example, IP address and browser type) for safety and delivery. In hosted web and installed PWA sessions, automatic update checks are ON by default. These checks get <code>./version.json</code> and <code>./sw.js</code> on startup, tab focus, network reconnect, and at intervals of 15 minutes while you can see the tab. Each check sends standard HTTP connection metadata (for example, IP address and browser User-Agent) to the source host. You can set automatic update checks to OFF in <strong>Settings &rarr; Automatic update checks</strong>. You can always do a manual update check.</p>
       <h3>3. Cookies</h3>
-      <p><strong><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> does not use cookies.</strong> The app does not store or read tracking, analytics, advertising, or session cookies.</p>
+      <p><strong><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> does not use cookies.</strong> <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> does not keep or read tracking, analytics, advertising, or session cookies.</p>
       <h3>4. Voluntary Support (buycoffee.to)</h3>
-      <p>The optional <strong>buycoffee.to</strong> button opens an external website with its own terms and privacy policy. A contribution is voluntary and does not give extra functions, licenses, or support.</p>
+      <p>The optional <strong>buycoffee.to</strong> button opens an external website with its own terms and privacy policy. A contribution is voluntary. It does not give more functions, licenses, or support.</p>
       <h3>5. Engineering Verification and Warranty Disclaimer</h3>
-      <p>Unless required by applicable law or agreed to in writing, software distributed under the Apache License, Version 2.0 is distributed on an &ldquo;AS IS&rdquo; BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied, including, without limitation, any warranties or conditions of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A PARTICULAR PURPOSE. You are solely responsible for determining the appropriateness of using or redistributing the software and assume any risks associated with your exercise of permissions under the License. Always compare schematic, netlist, BOM, PCB layout, 3D model, and Live AR data against your original design source files before fabrication, assembly, or sign-off.</p>
+      <p>Unless required by applicable law or agreed to in writing, software distributed under the Apache License, Version 2.0 is distributed on an &ldquo;AS IS&rdquo; BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied, including, without limitation, any warranties or conditions of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A PARTICULAR PURPOSE. You are solely responsible for determining the appropriateness of using or redistributing the software and assume any risks associated with your exercise of permissions under the License. Always compare schematic, netlist, BOM, PCB layout, 3D model, and Live AR data with your initial design source files before fabrication, assembly, or sign-off.</p>
       <h3>6. Intellectual Property and Third-Party Software</h3>
-      <p><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> v__APP_VERSION__ &middot; Engineered by <strong>Viktar Hryhoryeu</strong> <em>(with Google Gemini)</em>. Copyright 2026 Viktar Hryhoryeu. Licensed under the <strong>Apache License, Version 2.0</strong>. Complete offline license texts for xprobe (Apache-2.0) and bundled third-party components, including the full SIL Open Font License, Version 1.1 (OFL-1.1) for Roboto, Roboto Mono, and Space Grotesk, are embedded below and bundled in the distributed <code>LICENSE</code> and <code>THIRD_PARTY_LICENSES.txt</code> files.</p>
+      <p><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> v__APP_VERSION__ &middot; Engineered by <strong>Viktar Hryhoryeu</strong> <em>(with Google Gemini)</em>. Copyright 2026 Viktar Hryhoryeu. Licensed with the <strong>Apache License, Version 2.0</strong>. Full offline license texts for <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> (Apache-2.0) and bundled third-party components are below. They include the full SIL Open Font License, Version 1.1 (OFL-1.1) for Roboto, Roboto Mono, and Space Grotesk. The distributed <code>LICENSE</code> and <code>THIRD_PARTY_LICENSES.txt</code> files also contain these texts.</p>
       <div class="gem-license-viewer" id="gem-offline-license-viewer">
         <details class="gem-license-details" id="gem-license-apache">
           <summary>Apache License, Version 2.0 &amp; Project Notices (Offline)</summary>
@@ -21509,14 +21657,14 @@ __CROSSPROBE_PANEL_HTML__
       &bull; <strong>Roboto and Roboto Mono Fonts</strong> &mdash; Copyright 2011 The Roboto Project Authors; Copyright 2015 The Roboto Mono Project Authors. Licensed under the SIL Open Font License, Version 1.1 (OFL-1.1).<br />
       &bull; <strong>Space Grotesk Font</strong> &mdash; Copyright 2020 The Space Grotesk Project Authors; Copyright Florian Karsten. Licensed under the SIL Open Font License, Version 1.1 (OFL-1.1).<br />
       &bull; <strong>Google Material Icons and Material Symbols</strong> &mdash; Copyright Google LLC. Licensed under the Apache License, Version 2.0.<br />
-      &bull; <strong>buycoffee.to Button Graphics</strong> &mdash; Trademarks and brand assets of buycoffee.to (Coffee Cup Sp. z o.o.). Used only to link to the author&apos;s support page and excluded from the Apache-2.0 license.</p>
+      &bull; <strong>buycoffee.to Button Graphics</strong> &mdash; Trademarks and brand assets of buycoffee.to (Coffee Cup Sp. z o.o.). Used only to connect to the author&apos;s support page and not included in the Apache-2.0 license.</p>
       <p><strong>External Sources:</strong></p>
       <p><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> does not include source code, text, or images from the external sources that follow.</p>
       <p>&bull; <strong>arucogrid.com</strong> (Sebastian Bitsch, <a href="https://www.arucogrid.com/" target="_blank" rel="noopener noreferrer">https://www.arucogrid.com/</a>) &mdash; External source for ArUco and ChArUco target layouts, vector PDF print scale, and camera calibration theory. Copyright: Sebastian Bitsch (all rights reserved). <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> makes all target layouts and PDF files independently with OpenCV.js.<br />
       &bull; <strong>ARDW (ubicomplab/ar-debug-workbench)</strong> (UbiComp Lab, University of Washington, UIST 2022, <a href="https://github.com/ubicomplab/ar-debug-workbench" target="_blank" rel="noopener noreferrer">https://github.com/ubicomplab/ar-debug-workbench</a>) &mdash; External source for the AR PCB workbench method. License: GNU General Public License, Version 3.0 (GPL-3.0). <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> uses different client-side code and does not include GPL-3.0 code.<br />
       &bull; <strong>KiCad</strong> (KiCad Developers Team, <a href="https://www.kicad.org/" target="_blank" rel="noopener noreferrer">https://www.kicad.org/</a>) &mdash; External source for GUI layout and element ideas (schematic navigation and PCB appearance panels). License: GNU General Public License, Version 3.0 or later (GPL-3.0-or-later). <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> uses independent web UI code and does not include GPL-3.0 code or assets.</p>
       <h3>7. Contact and Privacy Rights</h3>
-      <p>For questions, licensing, or privacy and GDPR requests, contact <a href="mailto:contact@jackdojade.top">contact@jackdojade.top</a>. You also have the right to send a complaint to the Polish Data Protection Authority (UODO, Urz&#261;d Ochrony Danych Osobowych).</p>
+      <p>For questions, licensing, or privacy and GDPR requests, contact <a href="mailto:contact@jackdojade.top">contact@jackdojade.top</a>. You can also send a complaint to the Polish Data Protection Authority (UODO, Urz&#261;d Ochrony Danych Osobowych).</p>
     </div>
   </div>
 </div>
@@ -21571,7 +21719,7 @@ __CROSSPROBE_PANEL_HTML__
                   <span class="howto-mode-title">Cross-probe</span>
                   <span class="howto-mode-tag">Dual pane</span>
                 </div>
-                <p>Shows two synchronized panes side by side (default: Schematic and PCB). You can set each pane to Schematic, PCB, 3D, or Live AR. Click a component, pin, pad, trace, via, copper zone, or net in one pane to highlight and focus it in the other pane. Drag the center divider to change pane width.</p>
+                <p>Shows two synchronized panes side by side (default: Schematic and PCB). You can set each pane to Schematic, PCB, 3D, or Live AR. Click an item in one pane to highlight it in the other pane. Drag the center divider to change pane width.</p>
               </div>
             </div>
             <div class="howto-mode-card">
@@ -21595,7 +21743,7 @@ __CROSSPROBE_PANEL_HTML__
                   <span class="howto-mode-title">PCB layout</span>
                   <span class="howto-mode-tag">PCB</span>
                 </div>
-                <p>Shows 2D copper, silkscreen, soldermask, and drill layers from VisECAD (<code>*_PCB.ccz</code>), ODB++, IPC-2581, GenCAD, or Gerber/Excellon files. Includes the Appearance panel (Layers, Objects, Nets, Props), layer presets, board flip (<code class="howto-single-key" data-single-key="V">V</code>), saved viewports, and Selection filter. Press <code>⇧&uarr;</code>/<code>&darr;</code> or <code>PgUp</code>/<code>PgDn</code> to step through layers, and press <code class="howto-single-key" data-single-key="H">H</code> to cycle inactive layer visibility (Normal, Dim, Hide).</p>
+                <p>Shows 2D copper, silkscreen, soldermask, and drill layers from VisECAD (<code>*_PCB.ccz</code>), ODB++, IPC-2581, GenCAD, or Gerber/Excellon files. It includes the Appearance panel (Layers, Objects, Nets, Props), layer presets, board flip (<code class="howto-single-key" data-single-key="V">V</code>), saved viewports, and Selection filter. Press <code>⇧&uarr;</code>/<code>&darr;</code> or <code>PgUp</code>/<code>PgDn</code> to step through layers. Press <code class="howto-single-key" data-single-key="H">H</code> to cycle not-active layer visibility (Normal, Dim, Hide).</p>
               </div>
             </div>
             <div class="howto-mode-card">
@@ -21619,7 +21767,7 @@ __CROSSPROBE_PANEL_HTML__
                   <span class="howto-mode-title">Live AR view</span>
                   <span class="howto-mode-tag">AR</span>
                 </div>
-                <p>Uses your device camera and offline OpenCV.js to project PCB footprints, pads, traces, and nets onto a physical PCB on a printed ArUco grid. Includes built-in ArUco and ChArUco vector PDF Target Generators, camera lens calibration, 2-corner, 4-corner, and PCB-contour alignment, and cross-probing with Schematic, PCB, or 3D panes.</p>
+                <p>This mode uses your device camera and offline OpenCV.js. It projects PCB footprints, pads, tracks, and nets onto a physical PCB on a printed ArUco grid. It includes ArUco and ChArUco Target Generators, camera lens calibration, and 2-corner, 4-corner, or PCB-contour alignment. It also cross-probes with Schematic, PCB, or 3D panes.</p>
               </div>
             </div>
           </div>
@@ -21660,7 +21808,7 @@ __CROSSPROBE_PANEL_HTML__
                 <td><strong>Generic full set</strong><br />SCH <code>.pdf</code> + PCB + BOM <code>.xlsx</code> + Netlist</td>
                 <td>Cross-probe, SCH, PCB, 3D, AR</td>
                 <td>Full cross-probe across standard CAD exports, BOM data, and accurate pin links.</td>
-                <td>Requires four exported files from your CAD tool.</td>
+                <td>Four exported files from your CAD tool are necessary.</td>
               </tr>
               <tr>
                 <td><strong>Generic SCH + PCB</strong><br />SCH <code>.pdf</code> + ODB++ / IPC-2581 / GenCAD / Gerber</td>
@@ -21693,13 +21841,13 @@ __CROSSPROBE_PANEL_HTML__
                 <td>Properties and Search show only CAD-embedded fields.</td>
               </tr>
               <tr>
-                <td><strong>Optional: Netlist</strong><br />EDIF, KiCad, IPC-D-356, etc.</td>
+                <td><strong>Optional: Netlist</strong><br />EDIF, KiCad, IPC-D-356, and other netlist formats</td>
                 <td>Enriches SCH, PCB, Gerber, 3D</td>
-                <td>Adds net names and pad links to Gerber and PDF schematics. Enables 3D XY mapping without PCB (IPC-D-356).</td>
-                <td>Raw Gerber has no net intelligence. PDF schematics lose pin-level links.</td>
+                <td>Adds net names and pad links to Gerber and PDF schematics. Lets 3D XY mapping work without PCB (IPC-D-356).</td>
+                <td>Raw Gerber has no net data. PDF schematics do not have pin-level links.</td>
               </tr>
               <tr>
-                <td><strong>Optional: 3D model</strong><br /><code>.glb</code>, <code>.step</code>, <code>.stl</code>, <code>.wrl</code>, <code>.emn</code>, etc.</td>
+                <td><strong>Optional: 3D model</strong><br /><code>.glb</code>, <code>.step</code>, <code>.stl</code>, <code>.wrl</code>, <code>.emn</code>, and other 3D formats</td>
                 <td>3D (alone or cross-probed)</td>
                 <td>Shows mechanical 3D parts. Formats like <code>.glb</code>, <code>.step</code>, and <code>.emn</code> keep RefDes names.</td>
                 <td>3D mode shows only the extruded PCB substrate and copper layers.</td>
@@ -21710,7 +21858,7 @@ __CROSSPROBE_PANEL_HTML__
 
         <!-- Tab 2: Hotkeys -->
         <div class="howto-panel" id="howto-panel-2" data-howto-panel="2" role="tabpanel" aria-labelledby="howto-tab-2">
-          <p class="howto-intro" id="howto-hotkeys-intro">Pane-local single-key shortcuts act on the focused pane. Change shortcut mode in Settings.</p>
+          <p class="howto-intro" id="howto-hotkeys-intro">Pane-local single-key shortcuts operate on the focused pane. Change shortcut mode in Settings.</p>
           <table class="howto-table">
             <colgroup>
               <col class="howto-col-key" />
@@ -21721,7 +21869,7 @@ __CROSSPROBE_PANEL_HTML__
               <tr>
                 <th>Shortcut</th>
                 <th>Scope</th>
-                <th>Action</th>
+                <th>Task</th>
               </tr>
             </thead>
             <tbody>
@@ -21748,7 +21896,7 @@ __CROSSPROBE_PANEL_HTML__
               <tr>
                 <td><span class="howto-kbd">Esc</span></td>
                 <td>Global</td>
-                <td>Close active window or menu, cancel AR alignment, deactivate ruler, or clear selection.</td>
+                <td>Close active window or menu, cancel AR alignment, deactivate ruler, or erase selection.</td>
               </tr>
               <tr>
                 <td><span class="howto-kbd howto-mod-key" data-mod-key="⇧M">Ctrl+⇧+M</span></td>
@@ -21793,7 +21941,7 @@ __CROSSPROBE_PANEL_HTML__
               <tr>
                 <td><span class="howto-kbd howto-single-key" data-single-key="H">H</span></td>
                 <td>PCB</td>
-                <td>Cycle inactive layer display: Normal, Dim, Hide.</td>
+                <td>Cycle not-active layer display: Normal, Dim, Hide.</td>
               </tr>
               <tr>
                 <td><span class="howto-kbd howto-single-key" data-single-key="V">V</span></td>
@@ -21838,7 +21986,7 @@ __CROSSPROBE_PANEL_HTML__
               <tr>
                 <td><span class="howto-kbd howto-single-key" data-single-key="C">C</span> / <span class="howto-kbd howto-single-key" data-single-key="R">R</span> / <span class="howto-kbd">Enter</span></td>
                 <td>Live AR</td>
-                <td><code>C</code> captures calibration frame. <code>R</code> clears alignment. <code>Enter</code> confirms PCB contour.</td>
+                <td><code>C</code> captures a calibration frame. <code>R</code> erases alignment. <code>Enter</code> accepts the PCB contour.</td>
               </tr>
             </tbody>
           </table>
@@ -21853,7 +22001,7 @@ __CROSSPROBE_PANEL_HTML__
   <div class="gem-update-toast-title" id="gem-update-toast-title">New version available</div>
   <div class="gem-update-toast-sub" id="gem-update-toast-sub">A new version of <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> is available to install.</div>
   <div class="gem-update-toast-actions">
-    <button type="button" class="gem-btn gem-btn-sm" id="gem-update-later-btn">Later</button>
+    <button type="button" class="gem-btn gem-btn-sm" id="gem-update-later-btn">Close</button>
     <button type="button" class="gem-btn gem-btn-primary gem-btn-sm" id="gem-update-install-btn">Install update</button>
   </div>
 </div>
@@ -22089,8 +22237,8 @@ GEMINI_SHELL_JS = r"""
     const xprobeWordmarkHtml = '<span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span>';
     const escVer = (v) => String(v ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
     const subHtml = hasDistinctVer
-      ? `${xprobeWordmarkHtml} v${escVer(nextVer)} is ready to install (currently v${escVer(currentAppVersion)}). Installing reloads the app.`
-      : `A newer version of ${xprobeWordmarkHtml} is ready to install${currentAppVersion ? ` (currently v${escVer(currentAppVersion)})` : ''}. Installing reloads the app.`;
+      ? `${xprobeWordmarkHtml} v${escVer(nextVer)} is ready to install (currently v${escVer(currentAppVersion)}). Installing reloads ${xprobeWordmarkHtml}.`
+      : `A newer version of ${xprobeWordmarkHtml} is ready to install${currentAppVersion ? ` (currently v${escVer(currentAppVersion)})` : ''}. Installing reloads ${xprobeWordmarkHtml}.`;
     const btnText = isApplyingUpdate
       ? 'Installing…'
       : (hasDistinctVer ? `Install v${nextVer}` : 'Install Latest');
@@ -22186,9 +22334,9 @@ GEMINI_SHELL_JS = r"""
       dismissedVersionKey = '';
       if (checkUpdateBtn) {
         checkUpdateBtn.disabled = true;
-        checkUpdateBtn.textContent = 'Checking…';
+        checkUpdateBtn.textContent = 'Update check…';
       }
-      if (updateCheckStatus) updateCheckStatus.textContent = 'Checking for updates…';
+      if (updateCheckStatus) updateCheckStatus.textContent = 'Update check in progress…';
     }
     checkInFlight = (async () => {
       try {
@@ -22212,13 +22360,13 @@ GEMINI_SHELL_JS = r"""
         presentUpdateProposition();
         if (manual && updateCheckStatus) {
           if (found) {
-            updateCheckStatus.textContent = 'Update available — install above.';
+            updateCheckStatus.textContent = 'Update available. Install it above.';
           } else if (remoteInfo) {
             updateCheckStatus.textContent = currentAppVersion
               ? `Up to date (v${currentAppVersion}).`
               : 'Up to date.';
           } else {
-            updateCheckStatus.textContent = 'Could not reach update server. Check your connection and try again.';
+            updateCheckStatus.textContent = 'Cannot connect to the update server. Make sure that your connection works, and try again.';
           }
         }
         return found;
@@ -23308,11 +23456,11 @@ GEMINI_SHELL_JS = r"""
     }
     if (howtoHotkeysIntro) {
       if (m === 'alt-shift') {
-        howtoHotkeysIntro.textContent = `Single-key shortcuts require ${altShiftLabel} (${altShiftName}). Change shortcut mode in Settings.`;
+        howtoHotkeysIntro.textContent = `Single-key shortcuts need ${altShiftLabel} (${altShiftName}). Change shortcut mode in Settings.`;
       } else if (m === 'off') {
-        howtoHotkeysIntro.textContent = `Single-key shortcuts are Off in Settings. Non-character keys (Esc, F1, Home, PgUp/PgDn, ⇧+arrows) and ${modLabel} shortcuts remain active.`;
+        howtoHotkeysIntro.textContent = `Single-key shortcuts are Off in Settings. Non-character keys (Esc, F1, Home, PgUp/PgDn, ⇧+arrows) and ${modLabel} shortcuts stay active.`;
       } else {
-        howtoHotkeysIntro.textContent = 'Pane-local single-key shortcuts act on the focused pane. Change shortcut mode in Settings.';
+        howtoHotkeysIntro.textContent = 'Pane-local single-key shortcuts operate on the focused pane. Change shortcut mode in Settings.';
       }
     }
     const isTouch = isTouchMobilePlatform();
@@ -23637,7 +23785,7 @@ GEMINI_SHELL_JS = r"""
       const cls = ok ? 'ok' : (opt ? 'opt' : 'missing');
       const val = ok ? f.name : (opt ? 'OPTIONAL' : 'MISSING');
       const rmBtn = ok && allowRemove && !isProcessingFolder
-        ? `<button type="button" class="gem-chk-rm" data-slot="${key}" title="Remove staged ${label}" aria-label="Remove staged ${label}">&times;</button>`
+        ? `<button type="button" class="gem-chk-rm" data-slot="${key}" title="Remove selected ${label}" aria-label="Remove selected ${label}">&times;</button>`
         : '';
       return `<div class="gem-chk-item ${cls}"><span class="gem-chk-lbl">${label}</span><span class="gem-chk-val" title="${esc(val)}">${esc(val)}</span>${rmBtn}</div>`;
     }).join('')}</div>`;
@@ -23772,12 +23920,28 @@ GEMINI_SHELL_JS = r"""
   }
 
   async function extractDroppedFiles(dataTransfer) {
+    // Snapshot files and FileSystemEntry handles synchronously before any await:
+    // browsers clear DataTransfer.items / .files once the drop handler yields.
+    const fallbackFiles = Array.from(dataTransfer?.files || []);
     const items = dataTransfer?.items ? Array.from(dataTransfer.items) : [];
     const hasEntries = items.some((it) => typeof it.webkitGetAsEntry === 'function');
     if (!hasEntries) {
-      return Array.from(dataTransfer?.files || []);
+      return fallbackFiles;
     }
-    const collected = [];
+    const syncEntries = [];
+    const syncDirectFiles = [];
+    for (const item of items) {
+      if (item.kind !== 'file') continue;
+      let entry = null;
+      try { entry = item.webkitGetAsEntry(); } catch (_) { entry = null; }
+      if (entry) {
+        syncEntries.push(entry);
+      } else {
+        const f = item.getAsFile?.();
+        if (f) syncDirectFiles.push(f);
+      }
+    }
+    const collected = [...syncDirectFiles];
     const readFileEntry = (entry) => new Promise((resolve) => {
       entry.file((f) => resolve(f), () => resolve(null));
     });
@@ -23792,28 +23956,22 @@ GEMINI_SHELL_JS = r"""
       };
       pump();
     });
-    for (const item of items) {
-      if (item.kind !== 'file') continue;
-      const entry = item.webkitGetAsEntry();
-      if (!entry) {
-        const f = item.getAsFile?.();
-        if (f) collected.push(f);
-        continue;
-      }
+    const walkEntry = async (entry, depth = 0) => {
+      if (!entry || depth > 8) return;
       if (entry.isFile) {
         const f = await readFileEntry(entry);
         if (f) collected.push(f);
       } else if (entry.isDirectory) {
         const children = await readDirEntries(entry);
         for (const child of children) {
-          if (child.isFile) {
-            const f = await readFileEntry(child);
-            if (f) collected.push(f);
-          }
+          await walkEntry(child, depth + 1);
         }
       }
+    };
+    for (const entry of syncEntries) {
+      await walkEntry(entry, 0);
     }
-    return collected.length ? collected : Array.from(dataTransfer?.files || []);
+    return collected.length >= fallbackFiles.length ? collected : fallbackFiles;
   }
 
   if (dropzone && directFilesInput) {

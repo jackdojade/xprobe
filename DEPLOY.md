@@ -1,22 +1,22 @@
 <!--
-Engineered by Viktar Hryhoryeu (with Google Gemini) | v1.12.15
+Engineered by Viktar Hryhoryeu (with Google Gemini) | v1.13.8
 © 2026 Viktar Hryhoryeu · Licensed under Apache-2.0 · contact@jackdojade.top
 -->
 
 # Deploy xprobe (Static Web App)
 
-**xprobe** is a client-side static Progressive Web App (PWA). All schematic PDF rendering, PCB parsing, netlist parsing, BOM parsing, 3D WebGL2 rendering, Live AR OpenCV.js tracking, and cross-probing operate locally in the user's browser. No backend server, database, or Node.js runtime is necessary.
+**xprobe** is a client-side static Progressive Web App (PWA). The user's browser does schematic PDF rendering, PCB parsing, netlist parsing, and BOM parsing locally. It also does 3D WebGL2 rendering, Live AR OpenCV.js tracking, and cross-probing locally. No backend server, database, or Node.js runtime is necessary.
 
 ---
 
 ## 1. Deployment Package
 
-Download `xprobe_Web_v1.12.15.zip` from **GitHub Releases**, or build it locally into `release/1.12.15/xprobe_Web_v1.12.15.zip` with `python3 source/build_all.py`.
+Download `xprobe_Web_v1.13.8.zip` from **GitHub Releases**, or build it locally into `release/1.13.8/xprobe_Web_v1.13.8.zip` with `python3 source/build_all.py`.
 
 This archive contains the static files from `viewer/` with `index.html` at the archive root:
 
 ```text
-xprobe_Web_v1.12.15.zip
+xprobe_Web_v1.13.8.zip
 ├── _headers                        # Security headers (HSTS, CSP, Permissions-Policy)
 ├── app.js                          # Viewer application and cross-probe logic
 ├── index.html                      # Application HTML shell (no inline scripts)
@@ -52,18 +52,18 @@ xprobe_Web_v1.12.15.zip
     └── buycoffee-white--en.png
 ```
 
-NOTE: All file paths inside the app are relative (`./`). You can host the app at a domain root (`https://viewer.example.com/`) or at a subpath (`https://example.com/xprobe/`) without a rebuild.
+NOTE: All file paths in xprobe are relative (`./`). You can host xprobe at a domain root (`https://viewer.example.com/`) or at a subpath (`https://example.com/xprobe/`) without a rebuild.
 
 ---
 
 ## 2. Hosting and Security Requirements
 
 1. **HTTPS, HTTP Redirect, and HSTS:**
-   Browsers require HTTPS (`https://`) for Service Workers, PWA installation, and Live AR camera access. Always redirect `http://` requests to `https://` and send the `Strict-Transport-Security` header.
+   HTTPS (`https://`) is necessary for Service Workers, PWA installation, and Live AR camera access. Always redirect `http://` requests to `https://` and send the `Strict-Transport-Security` header.
 2. **Cloudflare Configuration (when proxied through Cloudflare):**
    - Set **SSL/TLS → Edge Certificates → Always Use HTTPS** to **ON**.
    - Set **SSL/TLS → Edge Certificates → HTTP Strict Transport Security (HSTS)** to **ON** (`max-age=31536000; includeSubDomains`).
-   - Disable **Bot Fight Mode** and **JavaScript Detections** for the viewer hostname. This prevents Cloudflare from injecting inline `/cdn-cgi/challenge-platform/` scripts that conflict with the Content Security Policy or enter the Service Worker cache.
+   - Disable **Bot Fight Mode** and **JavaScript Detections** for the viewer hostname. Cloudflare then does not inject inline `/cdn-cgi/challenge-platform/` scripts. Those scripts can conflict with the Content Security Policy or enter the Service Worker cache.
 3. **MIME Types:**
    Configure your web server to send the correct `Content-Type` header for these extensions:
    - `.mjs` → `application/javascript`
@@ -71,8 +71,8 @@ NOTE: All file paths inside the app are relative (`./`). You can host the app at
    - `.svg` → `image/svg+xml`
    - `.woff2` → `font/woff2`
    - `.webp` → `image/webp`
-4. **Service Worker Cache Control:**
-   Do not set immutable cache headers on `sw.js` or `version.json`. Serve `sw.js` and `version.json` with `Cache-Control: no-cache, no-store, must-revalidate` so browsers detect new versions.
+4. **Cache Control for the Service Worker:**
+   Do not set immutable cache headers on `sw.js` or `version.json`. Send `Cache-Control: no-cache, no-store, must-revalidate` for `sw.js` and `version.json` so browsers find new versions.
 
 ---
 
@@ -80,18 +80,18 @@ NOTE: All file paths inside the app are relative (`./`). You can host the app at
 
 ### Method A: Static Cloud Hosts (Netlify, Cloudflare Pages, Vercel)
 
-1. Extract `xprobe_Web_v1.12.15.zip` into a folder (or use the local `viewer/` folder directly).
+1. Unpack `xprobe_Web_v1.13.8.zip` into a folder (or use the local `viewer/` folder directly).
 2. Deploy the folder with one of these methods:
-   - **Netlify Drop:** Drag and drop the extracted folder onto [app.netlify.com/drop](https://app.netlify.com/drop).
-   - **Cloudflare Pages:** Create a project, select **Upload assets**, and upload the extracted folder (or connect the Git repository with publish directory `viewer`).
-   - **Vercel:** Run `npx vercel --prod` inside the extracted folder.
+   - **Netlify Drop:** Drag the unpacked folder onto [app.netlify.com/drop](https://app.netlify.com/drop).
+   - **Cloudflare Pages:** Make a project, select **Upload assets**, and upload the unpacked folder (or connect the Git repository with publish directory `viewer`).
+   - **Vercel:** Run `npx vercel --prod` in the unpacked folder.
 
 ### Method B: Self-Hosted Nginx (Internal HTTPS Server)
 
-1. Extract the package to your web root:
+1. Unpack the package to your web root:
    ```bash
    sudo mkdir -p /var/www/xprobe
-   sudo unzip xprobe_Web_v1.12.15.zip -d /var/www/xprobe
+   sudo unzip xprobe_Web_v1.13.8.zip -d /var/www/xprobe
    ```
 2. Configure Nginx to redirect HTTP to HTTPS, map `.mjs`, `.woff2`, and `.webp`, and send all security headers:
    ```nginx
@@ -160,7 +160,7 @@ python3 source/launch_viewer.py --open
 As an alternative, serve the extracted package with Python:
 
 ```bash
-mkdir -p /tmp/xprobe-web && unzip -q release/1.12.15/xprobe_Web_v1.12.15.zip -d /tmp/xprobe-web
+mkdir -p /tmp/xprobe-web && unzip -q release/1.13.8/xprobe_Web_v1.13.8.zip -d /tmp/xprobe-web
 python3 -m http.server 8080 --directory /tmp/xprobe-web
 ```
 
@@ -170,18 +170,23 @@ python3 -m http.server 8080 --directory /tmp/xprobe-web
 
 Open the deployed `https://` URL in Chrome or Edge DevTools and do these checks:
 
-1. **Console and Network:** Make sure that there are no 404 errors or MIME errors for `./vendor/pdf.min.mjs`, `./vendor/pdf.worker.min.mjs`, `./vendor/opencv.js`, or the bundled fonts under `./fonts/` (`roboto-400.woff2`, `roboto-600.woff2`, `roboto-mono-400.woff2`, `roboto-mono-600.woff2`, `roboto-mono-700.woff2`, `space-grotesk-500.woff2`, `space-grotesk-700.woff2`).
-2. **Application → Service Workers:** Make sure that `sw.js` is activated and running.
-3. **Application → Manifest:** Make sure that `manifest.webmanifest` loads with no errors and shows the 192×192 and 512×512 icons.
-4. **Offline Check:** Set **Offline** in DevTools → Network and reload the page. The app must load from the Service Worker cache.
-5. **Install Check:** Click **Install app** in the address bar (Desktop or Android), **Share → Add to Home Screen** (iOS Safari), or **File → Add to Dock** (macOS Safari).
+1. **Console and Network:** Make sure that there are no 404 errors or MIME errors for these files:
+   - `./vendor/pdf.min.mjs`, `./vendor/pdf.worker.min.mjs`, and `./vendor/opencv.js`
+   - Bundled fonts in `./fonts/` (`roboto-400.woff2`, `roboto-600.woff2`, `roboto-mono-400.woff2`, `roboto-mono-600.woff2`, `roboto-mono-700.woff2`, `space-grotesk-500.woff2`, `space-grotesk-700.woff2`)
+2. **Application → Service Workers:** Make sure that `sw.js` is activated and active.
+3. **Application → Manifest:** Make sure that `manifest.webmanifest` opens with no errors and shows the 192×192 and 512×512 icons.
+4. **Offline Check:** Set **Offline** in DevTools → Network and reload the page. Make sure that xprobe opens from the Service Worker cache.
+5. **Install Check:** Select the install option for your platform:
+   - **Desktop or Android:** Click **Install app** in the address bar.
+   - **iOS Safari:** Tap **Share → Add to Home Screen**.
+   - **macOS Safari:** Click **File → Add to Dock**.
 
 ---
 
 ## 5. Rebuild the Web Package
 
-To rebuild `viewer/` and `release/1.12.15/xprobe_Web_v1.12.15.zip` for version `1.12.15`:
+To rebuild `viewer/` and `release/1.13.8/xprobe_Web_v1.13.8.zip` for version `1.13.8`:
 
 ```bash
-python3 source/build_all.py --version 1.12.15 --skip-apk
+python3 source/build_all.py --version 1.13.8 --skip-apk
 ```
