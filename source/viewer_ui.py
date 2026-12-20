@@ -3570,6 +3570,7 @@ window.initAccessibleTablist = initAccessibleTablist;
   const pcbCanvas = document.getElementById('cp-pcb-canvas');
   const pcbCtx = pcbCanvas.getContext('2d', { alpha: false });
   const pcbVp = document.getElementById('cp-pcb-viewport');
+  const view3dVp = document.getElementById('cp-3d-viewport');
   const pcbTip = document.getElementById('cp-pcb-tooltip');
   const layerSwatch = document.getElementById('cp-layer-swatch');
   const activeLayerLbl = document.getElementById('cp-active-layer-lbl');
@@ -4216,11 +4217,23 @@ window.initAccessibleTablist = initAccessibleTablist;
 
   let schVpRect = { left: 0, top: 0, width: 0, height: 0 };
   let pcbVpRect = { left: 0, top: 0, width: 0, height: 0 };
+  let view3dVpRect = { left: 0, top: 0, width: 0, height: 0 };
+  function refresh3dVpRect() {
+    if (!view3dVp) return view3dVpRect;
+    const vr = view3dVp.getBoundingClientRect();
+    view3dVpRect = { left: vr.left, top: vr.top, width: vr.width, height: vr.height };
+    return view3dVpRect;
+  }
+  function getCached3dRect() {
+    if (view3dVpRect && view3dVpRect.width > 0 && view3dVpRect.height > 0) return view3dVpRect;
+    return refresh3dVpRect();
+  }
   function refreshVpRects() {
     const sr = schVp.getBoundingClientRect();
     schVpRect = { left: sr.left, top: sr.top, width: sr.width, height: sr.height };
     const pr = pcbVp.getBoundingClientRect();
     pcbVpRect = { left: pr.left, top: pr.top, width: pr.width, height: pr.height };
+    refresh3dVpRect();
   }
 
   let footerRafId = 0;
@@ -10657,7 +10670,6 @@ window.initAccessibleTablist = initAccessibleTablist;
   document.getElementById('cp-pcb-sb-close').addEventListener('click', () => togglePcbSidebar(false));
 
   // ── WEBGL 3D MODEL VIEWER ENGINE (SMOOTH CAMERA, MODES & CROSS-PROBING) ──
-  const view3dVp = document.getElementById('cp-3d-viewport');
   let view3dCanvas = document.getElementById('cp-3d-canvas');
   const view3dRulerCanvas = document.getElementById('cp-3d-ruler-canvas');
   const view3dRulerBtn = document.getElementById('cp-3d-ruler');
@@ -10956,6 +10968,7 @@ window.initAccessibleTablist = initAccessibleTablist;
     lastTs: 0,
     lastViewProj: null,
     lastInvViewProj: null,
+    rulerOverlayDirty: false,
   };
 
   function v3dMat4Mul(a, b, out = new Float32Array(16)) {
@@ -12475,7 +12488,7 @@ window.initAccessibleTablist = initAccessibleTablist;
 
   function resize3dCanvas() {
     if (!view3dVp || !view3dCanvas) return;
-    const rect = view3dVp.getBoundingClientRect();
+    const rect = refresh3dVpRect();
     if (rect.width <= 0 || rect.height <= 0) return;
     if (v3d.pendingInit && is3dViewMounted()) {
       v3d.pendingInit = false;
@@ -12559,7 +12572,7 @@ window.initAccessibleTablist = initAccessibleTablist;
     if (!sb) return v3d.baseDist;
     const sz = sb.size;
     const fovHalf = Math.tan(18 * Math.PI / 180);
-    const rect = view3dVp ? view3dVp.getBoundingClientRect() : null;
+    const rect = view3dVp ? getCached3dRect() : null;
     const aspect = rect && rect.width > 0 && rect.height > 0 ? rect.width / rect.height : 1.3;
     if (preset === 'top' || preset === 'bottom') {
       const halfH = Math.max(sz[1] * 0.5, (sz[0] * 0.5) / Math.max(aspect, 0.25)) * 1.16;
@@ -13901,7 +13914,7 @@ window.initAccessibleTablist = initAccessibleTablist;
 
   function pick3dPointAt(clientX, clientY) {
     if (!v3d.lastInvViewProj || !view3dVp) return null;
-    const rect = view3dVp.getBoundingClientRect();
+    const rect = getCached3dRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
     const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
     const ndcY = 1 - ((clientY - rect.top) / rect.height) * 2;
@@ -14034,7 +14047,20 @@ window.initAccessibleTablist = initAccessibleTablist;
 
   function render3dRulerOverlay() {
     if (!view3dRulerCanvas || !view3dVp) return;
-    const rect = view3dVp.getBoundingClientRect();
+    const r = rulerState.v3d;
+    const hasDrawableRuler = Boolean(r.active && r.p1 && v3d.lastViewProj);
+    if (!hasDrawableRuler) {
+      if (!v3d.rulerOverlayDirty) return;
+      const ctx = view3dRulerCanvas.getContext('2d');
+      if (ctx) {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, view3dRulerCanvas.width, view3dRulerCanvas.height);
+      }
+      v3d.rulerOverlayDirty = false;
+      return;
+    }
+
+    const rect = getCached3dRect();
     const w = Math.max(1, Math.round(rect.width));
     const h = Math.max(1, Math.round(rect.height));
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -14048,9 +14074,7 @@ window.initAccessibleTablist = initAccessibleTablist;
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
-
-    const r = rulerState.v3d;
-    if (!r.active || !r.p1 || !v3d.lastViewProj) return;
+    v3d.rulerOverlayDirty = false;
 
     const proj = (x, y, z) => project3dToScreen(x, y, z, w, h);
     if (r.p2) {
@@ -14098,6 +14122,7 @@ window.initAccessibleTablist = initAccessibleTablist;
           },
         ],
       });
+      v3d.rulerOverlayDirty = true;
     } else if (r.hover) {
       const dx = r.hover.x - r.p1.x;
       const dy = r.hover.y - r.p1.y;
@@ -14115,6 +14140,7 @@ window.initAccessibleTablist = initAccessibleTablist;
         { dx, dy, dz },
         { is3d: true }
       );
+      v3d.rulerOverlayDirty = true;
     } else {
       const sP1 = proj(r.p1.x, r.p1.y, r.p1.z);
       if (!sP1) return;
@@ -14128,13 +14154,14 @@ window.initAccessibleTablist = initAccessibleTablist;
       ctx.fillStyle = '#111827';
       ctx.fill();
       ctx.restore();
+      v3d.rulerOverlayDirty = true;
     }
   }
 
   function pick3dComponentAt(clientX, clientY) {
     if (!state.pcbFilter.footprints) return null;
     if (!v3d.model || !v3d.showModel3d || !v3d.model.components?.length || !v3d.lastInvViewProj || !view3dVp) return null;
-    const rect = view3dVp.getBoundingClientRect();
+    const rect = getCached3dRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
     const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
     const ndcY = 1 - ((clientY - rect.top) / rect.height) * 2;
@@ -14148,34 +14175,53 @@ window.initAccessibleTablist = initAccessibleTablist;
     };
     const pNear = unproj(ndcX, ndcY, -1);
     const pFar = unproj(ndcX, ndcY, 1);
-    const dx = pFar[0] - pNear[0], dy = pFar[1] - pNear[1], dz = pFar[2] - pNear[2];
+    const ox = pNear[0], oy = pNear[1], oz = pNear[2];
+    const dx = pFar[0] - ox, dy = pFar[1] - oy, dz = pFar[2] - oz;
     const len = Math.hypot(dx, dy, dz) || 1;
     const rdx = dx / len, rdy = dy / len, rdz = dz / len;
 
     let best = null, bestT = Infinity;
-    for (const c of v3d.model.components) {
+    const pad = 0.25;
+    const comps = v3d.model.components;
+    for (let i = 0; i < comps.length; i++) {
+      const c = comps[i];
       const b = c.bbox;
-      const pad = 0.25;
       let tmin = -Infinity, tmax = Infinity;
-      const axes = [
-        [pNear[0], rdx, b[0] - pad, b[3] + pad],
-        [pNear[1], rdy, b[1] - pad, b[4] + pad],
-        [pNear[2], rdz, b[2] - pad, b[5] + pad],
-      ];
-      let hit = true;
-      for (const [ro, rd, b0, b1] of axes) {
-        if (Math.abs(rd) < 1e-9) {
-          if (ro < b0 || ro > b1) { hit = false; break; }
-        } else {
-          let t1 = (b0 - ro) / rd;
-          let t2 = (b1 - ro) / rd;
-          if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
-          if (t1 > tmin) tmin = t1;
-          if (t2 < tmax) tmax = t2;
-          if (tmin > tmax) { hit = false; break; }
-        }
+
+      if (Math.abs(rdx) < 1e-9) {
+        if (ox < b[0] - pad || ox > b[3] + pad) continue;
+      } else {
+        let t1 = (b[0] - pad - ox) / rdx;
+        let t2 = (b[3] + pad - ox) / rdx;
+        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+        if (t1 > tmin) tmin = t1;
+        if (t2 < tmax) tmax = t2;
+        if (tmin > tmax) continue;
       }
-      if (hit && tmax >= 0) {
+
+      if (Math.abs(rdy) < 1e-9) {
+        if (oy < b[1] - pad || oy > b[4] + pad) continue;
+      } else {
+        let t1 = (b[1] - pad - oy) / rdy;
+        let t2 = (b[4] + pad - oy) / rdy;
+        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+        if (t1 > tmin) tmin = t1;
+        if (t2 < tmax) tmax = t2;
+        if (tmin > tmax) continue;
+      }
+
+      if (Math.abs(rdz) < 1e-9) {
+        if (oz < b[2] - pad || oz > b[5] + pad) continue;
+      } else {
+        let t1 = (b[2] - pad - oz) / rdz;
+        let t2 = (b[5] + pad - oz) / rdz;
+        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+        if (t1 > tmin) tmin = t1;
+        if (t2 < tmax) tmax = t2;
+        if (tmin > tmax) continue;
+      }
+
+      if (tmax >= 0) {
         const tHit = tmin >= 0 ? tmin : tmax;
         if (tHit < bestT) { bestT = tHit; best = c; }
       }
@@ -14186,7 +14232,7 @@ window.initAccessibleTablist = initAccessibleTablist;
   function pick3dPcbAt(clientX, clientY) {
     const sc = v3d.pcbScene;
     if (!sc || !CP_DATA?.pcb || !v3d.lastInvViewProj || !view3dVp) return null;
-    const rect = view3dVp.getBoundingClientRect();
+    const rect = getCached3dRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
     const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
     const ndcY = 1 - ((clientY - rect.top) / rect.height) * 2;
@@ -14383,13 +14429,25 @@ window.initAccessibleTablist = initAccessibleTablist;
     let downX = 0, downY = 0, lastX = 0, lastY = 0, moved = false;
     const activePtrs = new Map();
     let pinchDist = 0, pinchMidX = 0, pinchMidY = 0;
+    let hoverRafId = 0;
+    let pendingHoverClientX = 0;
+    let pendingHoverClientY = 0;
+    const cancelHoverRaf = () => {
+      if (hoverRafId) {
+        cancelAnimationFrame(hoverRafId);
+        hoverRafId = 0;
+      }
+    };
 
     // Prevent mobile Safari / Android Chrome page scroll & pull-to-refresh during 1-finger orbit and 2-finger pan/zoom
     view3dVp.addEventListener('touchstart', (e) => { if (e.cancelable) e.preventDefault(); }, { passive: false });
     view3dVp.addEventListener('touchmove', (e) => { if (e.cancelable) e.preventDefault(); }, { passive: false });
     view3dVp.addEventListener('contextmenu', (e) => e.preventDefault());
+    view3dVp.addEventListener('pointerenter', () => refresh3dVpRect());
     view3dVp.addEventListener('pointerdown', (e) => {
       if (!has3dScene() || e.target.closest('#cp-3d-viewcube')) return;
+      refresh3dVpRect();
+      cancelHoverRaf();
       if (e.pointerType === 'touch' && e.cancelable) e.preventDefault();
       activePtrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
       view3dVp.setPointerCapture(e.pointerId);
@@ -14426,7 +14484,7 @@ window.initAccessibleTablist = initAccessibleTablist;
         const mdx = midX - pinchMidX;
         const mdy = midY - pinchMidY;
         if (Math.abs(mdx) > 0.01 || Math.abs(mdy) > 0.01) {
-          const rect = view3dVp.getBoundingClientRect();
+          const rect = getCached3dRect();
           const scale = (v3d.tgt.dist * 0.72) / Math.max(rect.height, 1);
           const camRight = qRotVec(v3d.cur.q, [1, 0, 0]);
           const camUp = qRotVec(v3d.cur.q, [0, 1, 0]);
@@ -14463,7 +14521,7 @@ window.initAccessibleTablist = initAccessibleTablist;
           }
           request3dRender();
         } else if (dragMode === 'pan') {
-          const rect = view3dVp.getBoundingClientRect();
+          const rect = getCached3dRect();
           const scale = (v3d.tgt.dist * 0.72) / Math.max(rect.height, 1);
           const camRight = qRotVec(v3d.cur.q, [1, 0, 0]);
           const camUp = qRotVec(v3d.cur.q, [0, 1, 0]);
@@ -14474,46 +14532,54 @@ window.initAccessibleTablist = initAccessibleTablist;
         }
         return;
       }
-      if (rulerState.v3d.active) {
-        if (v3d.hoverRef) { v3d.hoverRef = ''; request3dRender(); }
-        v3d.hoverPcbHit = null;
-        view3dVp.style.cursor = 'crosshair';
-        if (view3dTip) view3dTip.style.display = 'none';
-        if (rulerState.v3d.p1 && !rulerState.v3d.p2) {
-          rulerState.v3d.hover = pick3dPointAt(e.clientX, e.clientY);
-          render3dRulerOverlay();
-        }
-        return;
-      }
-      const hit = pick3dComponentAt(e.clientX, e.clientY);
-      const pcbHit = hit ? null : pick3dPcbAt(e.clientX, e.clientY);
-      const nextRef = hit ? hit.refdes : '';
-      if (nextRef !== v3d.hoverRef) {
-        v3d.hoverRef = nextRef;
-        request3dRender();
-      }
-      v3d.hoverPcbHit = pcbHit;
-      view3dVp.style.cursor = (nextRef || pcbHit) ? 'pointer' : 'grab';
-      if (view3dTip) {
-        if (hit) {
-          const rect = view3dVp.getBoundingClientRect();
-          view3dTip.textContent = `Component: ${hit.refdes}${hit.packageName ? ' (' + hit.packageName + ')' : ''}`;
-          view3dTip.style.left = `${e.clientX - rect.left + 14}px`;
-          view3dTip.style.top = `${e.clientY - rect.top + 14}px`;
-          view3dTip.style.display = 'block';
-        } else if (pcbHit) {
-          const rect = view3dVp.getBoundingClientRect();
-          let tipTxt = '';
-          if (pcbHit.type === 'pin') tipTxt = `Pin ${pcbHit.id}${pcbHit.net ? ' · Net: ' + pcbHit.net : ''} (${pcbHit.layerName})`;
-          else if (pcbHit.type === 'comp') tipTxt = `Footprint: ${pcbHit.id} (${pcbHit.layerName})`;
-          else tipTxt = `${pcbHit.hitKind || 'Net'}: ${pcbHit.id} (${pcbHit.layerName})`;
-          view3dTip.textContent = tipTxt;
-          view3dTip.style.left = `${e.clientX - rect.left + 14}px`;
-          view3dTip.style.top = `${e.clientY - rect.top + 14}px`;
-          view3dTip.style.display = 'block';
-        } else {
-          view3dTip.style.display = 'none';
-        }
+      pendingHoverClientX = e.clientX;
+      pendingHoverClientY = e.clientY;
+      if (!hoverRafId) {
+        hoverRafId = requestAnimationFrame(() => {
+          hoverRafId = 0;
+          if (dragMode || activePtrs.size > 0 || !has3dScene()) return;
+          if (rulerState.v3d.active) {
+            if (v3d.hoverRef) { v3d.hoverRef = ''; request3dRender(); }
+            v3d.hoverPcbHit = null;
+            view3dVp.style.cursor = 'crosshair';
+            if (view3dTip) view3dTip.style.display = 'none';
+            if (rulerState.v3d.p1 && !rulerState.v3d.p2) {
+              rulerState.v3d.hover = pick3dPointAt(pendingHoverClientX, pendingHoverClientY);
+              render3dRulerOverlay();
+            }
+            return;
+          }
+          const hit = pick3dComponentAt(pendingHoverClientX, pendingHoverClientY);
+          const pcbHit = hit ? null : pick3dPcbAt(pendingHoverClientX, pendingHoverClientY);
+          const nextRef = hit ? hit.refdes : '';
+          if (nextRef !== v3d.hoverRef) {
+            v3d.hoverRef = nextRef;
+            request3dRender();
+          }
+          v3d.hoverPcbHit = pcbHit;
+          view3dVp.style.cursor = (nextRef || pcbHit) ? 'pointer' : 'grab';
+          if (view3dTip) {
+            if (hit) {
+              const rect = getCached3dRect();
+              view3dTip.textContent = `Component: ${hit.refdes}${hit.packageName ? ' (' + hit.packageName + ')' : ''}`;
+              view3dTip.style.left = `${pendingHoverClientX - rect.left + 14}px`;
+              view3dTip.style.top = `${pendingHoverClientY - rect.top + 14}px`;
+              view3dTip.style.display = 'block';
+            } else if (pcbHit) {
+              const rect = getCached3dRect();
+              let tipTxt = '';
+              if (pcbHit.type === 'pin') tipTxt = `Pin ${pcbHit.id}${pcbHit.net ? ' · Net: ' + pcbHit.net : ''} (${pcbHit.layerName})`;
+              else if (pcbHit.type === 'comp') tipTxt = `Footprint: ${pcbHit.id} (${pcbHit.layerName})`;
+              else tipTxt = `${pcbHit.hitKind || 'Net'}: ${pcbHit.id} (${pcbHit.layerName})`;
+              view3dTip.textContent = tipTxt;
+              view3dTip.style.left = `${pendingHoverClientX - rect.left + 14}px`;
+              view3dTip.style.top = `${pendingHoverClientY - rect.top + 14}px`;
+              view3dTip.style.display = 'block';
+            } else {
+              view3dTip.style.display = 'none';
+            }
+          }
+        });
       }
     });
 
@@ -14559,6 +14625,7 @@ window.initAccessibleTablist = initAccessibleTablist;
     view3dVp.addEventListener('pointerup', endPtr);
     view3dVp.addEventListener('pointercancel', endPtr);
     view3dVp.addEventListener('pointerleave', () => {
+      cancelHoverRaf();
       if (v3d.hoverRef) { v3d.hoverRef = ''; request3dRender(); }
       v3d.hoverPcbHit = null;
       if (view3dTip) view3dTip.style.display = 'none';
