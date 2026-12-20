@@ -23112,6 +23112,7 @@ GEMINI_SHELL_JS = r"""
       if (howtoModal && howtoModal.classList.contains('open')) closeHowto();
       searchModal.classList.add('open');
     }
+    cancelPendingSearchRender();
     renderSearchResults();
     if (searchInput) {
       searchInput.focus();
@@ -23125,6 +23126,7 @@ GEMINI_SHELL_JS = r"""
   }
   function closeSearch(opts = {}) {
     if (!searchModal) return;
+    cancelPendingSearchRender();
     if (modalManager) modalManager.close(searchModal, opts);
     else searchModal.classList.remove('open');
     activeResultIdx = -1;
@@ -24334,15 +24336,52 @@ GEMINI_SHELL_JS = r"""
   let currentMatches = [];
   let renderedMatchCount = 0;
   const SEARCH_RENDER_CHUNK = 150;
+  const SEARCH_INPUT_DEBOUNCE_MS = 120;
+  let searchDebounceTimer = null;
+  let cachedSearchDataRef = null;
+  let cachedSearchIndex = { items: [], compCnt: 0, netCnt: 0 };
+
+  function cancelPendingSearchRender() {
+    if (searchDebounceTimer !== null) {
+      clearTimeout(searchDebounceTimer);
+      searchDebounceTimer = null;
+    }
+  }
+
+  function flushPendingSearchRender() {
+    if (searchDebounceTimer !== null) {
+      clearTimeout(searchDebounceTimer);
+      searchDebounceTimer = null;
+      renderSearchResults();
+    }
+  }
+
+  function scheduleSearchRender() {
+    const rawVal = searchInput.value || '';
+    searchClear.classList.toggle('visible', rawVal.length > 0);
+    cancelPendingSearchRender();
+    searchDebounceTimer = setTimeout(() => {
+      searchDebounceTimer = null;
+      renderSearchResults();
+    }, SEARCH_INPUT_DEBOUNCE_MS);
+  }
 
   function ownProp(obj, key) {
     if (!obj || typeof obj !== 'object') return undefined;
     return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
   }
 
-  function buildSearchItems() {
+  function getSearchIndex() {
     const data = window.__CP_API__?.getData();
-    if (!data) return [];
+    if (!data) {
+      if (cachedSearchDataRef !== null || cachedSearchIndex.items.length) {
+        cachedSearchDataRef = null;
+        cachedSearchIndex = { items: [], compCnt: 0, netCnt: 0 };
+      }
+      return cachedSearchIndex;
+    }
+    if (data === cachedSearchDataRef) return cachedSearchIndex;
+
     const items = [];
     const compMap = Object.create(null);
     (data.pcb?.components || []).forEach(c => { compMap[c.refdes] = c; });
@@ -24358,6 +24397,7 @@ GEMINI_SHELL_JS = r"""
       if (!ref) return;
       const c = ownProp(compMap, ref) || {};
       const b = ownProp(bom, ref) || {};
+      const refStr = String(ref);
       const mpn = b.mpn || '';
       const part = c.part || '';
       const val = b.value || '';
@@ -24365,58 +24405,99 @@ GEMINI_SHELL_JS = r"""
       const pkg = c.pkg || b.package || '';
       items.push({
         type: 'comp',
-        id: ref,
-        refdes: ref,
+        id: refStr,
+        refdes: refStr,
+        refdesLow: refStr.toLowerCase(),
         mpn,
+        mpnLow: mpn ? String(mpn).toLowerCase() : '',
         part,
+        partLow: part ? String(part).toLowerCase() : '',
         value: val,
+        valueLow: val ? String(val).toLowerCase() : '',
         sub: [val, mpn || part, pkg, mfg].filter(Boolean).join(' · ') || (b.desc || 'Component'),
+        idRank: 0,
       });
     });
+    const compCnt = items.length;
 
     const netSet = new Set();
     (data.pcb?.nets || []).forEach(n => { if (n && n !== '$NONE$') netSet.add(n); });
     Object.keys(data.edif_nets || {}).forEach(n => { if (n && n !== '$NONE$') netSet.add(n); });
     Object.keys(data.schematic?.net_pages || {}).forEach(n => { if (n && n !== '$NONE$') netSet.add(n); });
     netSet.forEach(net => {
+      const netStr = String(net);
       const pins = ownProp(data.edif_nets, net) || [];
       items.push({
         type: 'net',
-        id: net,
-        net,
+        id: netStr,
+        net: netStr,
+        netLow: netStr.toLowerCase(),
         sub: pins.length ? `${pins.length} pins (${pins.slice(0, 4).join(', ')}${pins.length > 4 ? '…' : ''})` : 'PCB / Schematic Net',
+        idRank: 0,
       });
     });
-    return items;
+    const netCnt = items.length - compCnt;
+
+    const sortedById = items.slice().sort((a, b) => a.id.localeCompare(b.id));
+    for (let i = 0; i < sortedById.length; i++) {
+      sortedById[i].idRank = i;
+    }
+
+    cachedSearchDataRef = data;
+    cachedSearchIndex = { items, compCnt, netCnt };
+    return cachedSearchIndex;
+  }
+
+  function buildSearchItems() {
+    return getSearchIndex().items;
   }
 
   function scoreMatch(item, q) {
     if (item.type === 'net') {
-      const nl = item.net.toLowerCase();
+      const nl = item.netLow;
       if (nl === q) return { score: 1, field: 'Net' };
       if (nl.startsWith(q)) return { score: 4, field: 'Net' };
       if (nl.includes(q)) return { score: 8, field: 'Net' };
       return null;
     }
-    const checks = [
-      ['RefDes', item.refdes, 0],
-      ['MPN', item.mpn, 2],
-      ['Part', item.part, 2],
-      ['Value', item.value, 3],
-    ];
-    let best = null;
-    for (const [label, raw, base] of checks) {
-      if (!raw) continue;
-      const low = String(raw).toLowerCase();
-      let s = null;
-      if (low === q) s = base;
-      else if (low.startsWith(q)) s = base + 4;
-      else if (low.includes(q)) s = base + 8;
-      if (s !== null && (!best || s < best.score)) {
-        best = { score: s, field: label };
-      }
+    let bestScore = 99;
+    let bestField = null;
+
+    const r = item.refdesLow;
+    if (r) {
+      if (r === q) return { score: 0, field: 'RefDes' };
+      if (r.startsWith(q)) { bestScore = 4; bestField = 'RefDes'; }
+      else if (r.includes(q)) { bestScore = 8; bestField = 'RefDes'; }
     }
-    return best;
+
+    const m = item.mpnLow;
+    if (m) {
+      let s = 99;
+      if (m === q) s = 2;
+      else if (m.startsWith(q)) s = 6;
+      else if (m.includes(q)) s = 10;
+      if (s < bestScore) { bestScore = s; bestField = 'MPN'; }
+    }
+
+    const p = item.partLow;
+    if (p) {
+      let s = 99;
+      if (p === q) s = 2;
+      else if (p.startsWith(q)) s = 6;
+      else if (p.includes(q)) s = 10;
+      if (s < bestScore) { bestScore = s; bestField = 'Part'; }
+    }
+
+    const v = item.valueLow;
+    if (v) {
+      let s = 99;
+      if (v === q) s = 3;
+      else if (v.startsWith(q)) s = 7;
+      else if (v.includes(q)) s = 11;
+      if (s < bestScore) { bestScore = s; bestField = 'Value'; }
+    }
+
+    return bestField !== null ? { score: bestScore, field: bestField } : null;
   }
 
   function selectMatch(m, opts = {}) {
@@ -24450,14 +24531,22 @@ GEMINI_SHELL_JS = r"""
     }
   }
 
-  function syncSearchActiveOption(scrollIntoView = false) {
-    searchResults.querySelectorAll('.gem-search-item').forEach((el) => {
-      const idx = Number(el.dataset.srIdx);
-      const isActive = idx === activeResultIdx;
-      el.classList.toggle('active', isActive);
-      el.setAttribute('aria-selected', isActive ? 'true' : 'false');
-      if (isActive && scrollIntoView) el.scrollIntoView({ block: 'nearest' });
-    });
+  function syncSearchActiveOption(prevIdx, scrollIntoView = false) {
+    if (prevIdx !== activeResultIdx && prevIdx >= 0) {
+      const prevEl = document.getElementById(`gem-search-opt-${prevIdx}`);
+      if (prevEl) {
+        prevEl.classList.remove('active');
+        prevEl.setAttribute('aria-selected', 'false');
+      }
+    }
+    if (activeResultIdx >= 0) {
+      const nextEl = document.getElementById(`gem-search-opt-${activeResultIdx}`);
+      if (nextEl) {
+        nextEl.classList.add('active');
+        nextEl.setAttribute('aria-selected', 'true');
+        if (scrollIntoView) nextEl.scrollIntoView({ block: 'nearest' });
+      }
+    }
     syncSearchActiveDescendant();
   }
 
@@ -24484,10 +24573,11 @@ GEMINI_SHELL_JS = r"""
   }
 
   function renderSearchResults() {
+    cancelPendingSearchRender();
     const rawVal = searchInput.value || '';
     const q = rawVal.trim().toLowerCase();
     searchClear.classList.toggle('visible', rawVal.length > 0);
-    const allItems = buildSearchItems();
+    const { items: allItems, compCnt, netCnt } = getSearchIndex();
     const isOpen = Boolean(searchModal && searchModal.classList.contains('open'));
     renderedMatchCount = 0;
     searchResults.scrollTop = 0;
@@ -24512,8 +24602,6 @@ GEMINI_SHELL_JS = r"""
         searchInput.removeAttribute('aria-activedescendant');
         return;
       }
-      const compCnt = allItems.filter(x => x.type === 'comp').length;
-      const netCnt = allItems.filter(x => x.type === 'net').length;
       if (searchStatus) searchStatus.textContent = '';
       if (searchSectionLbl) {
         searchSectionLbl.textContent = `All items (${compCnt} components, ${netCnt} nets)`;
@@ -24532,7 +24620,7 @@ GEMINI_SHELL_JS = r"""
       const m = scoreMatch(it, q);
       if (m) hits.push({ ...it, score: m.score, field: m.field });
     }
-    hits.sort((a, b) => (a.score - b.score) || a.id.localeCompare(b.id));
+    hits.sort((a, b) => (a.score - b.score) || (a.idRank - b.idRank));
     currentMatches = hits;
     activeResultIdx = currentMatches.length ? 0 : -1;
 
@@ -24592,32 +24680,41 @@ GEMINI_SHELL_JS = r"""
     }
   });
 
-  searchInput.addEventListener('input', renderSearchResults);
+  searchInput.addEventListener('input', scheduleSearchRender);
   searchClear.addEventListener('click', () => {
+    cancelPendingSearchRender();
     searchInput.value = '';
     renderSearchResults();
     searchInput.focus();
   });
   searchInput.addEventListener('keydown', e => {
+    if (e.key === 'Enter') {
+      flushPendingSearchRender();
+      if (activeResultIdx >= 0 && activeResultIdx < currentMatches.length) {
+        e.preventDefault();
+        selectMatch(currentMatches[activeResultIdx]);
+        closeSearch();
+      }
+      return;
+    }
     if (!currentMatches.length) return;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
+      const prevIdx = activeResultIdx;
       activeResultIdx = (activeResultIdx + 1) % currentMatches.length;
       while (renderedMatchCount <= activeResultIdx && renderedMatchCount < currentMatches.length) {
         appendSearchChunk();
       }
-      syncSearchActiveOption(true);
+      syncSearchActiveOption(prevIdx, true);
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
-      activeResultIdx = activeResultIdx <= 0 ? currentMatches.length - 1 : activeResultIdx - 1;
-      while (renderedMatchCount <= activeResultIdx && renderedMatchCount < currentMatches.length) {
-        appendSearchChunk();
+      const prevIdx = activeResultIdx;
+      if (activeResultIdx <= 0) {
+        activeResultIdx = renderedMatchCount >= currentMatches.length ? currentMatches.length - 1 : 0;
+      } else {
+        activeResultIdx = activeResultIdx - 1;
       }
-      syncSearchActiveOption(true);
-    } else if (e.key === 'Enter' && activeResultIdx >= 0) {
-      e.preventDefault();
-      selectMatch(currentMatches[activeResultIdx]);
-      closeSearch();
+      syncSearchActiveOption(prevIdx, true);
     }
   });
 })();
