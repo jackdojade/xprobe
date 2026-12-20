@@ -12092,8 +12092,8 @@ window.initAccessibleTablist = initAccessibleTablist;
     const thick = Math.max(0.2, zTop - zBot);
     const mapXY = (x, y) => [x + align.offX, y * align.yFlip + align.offY];
 
-    // Cap default 3D PCB texture resolution to 2048px (respecting safeTexCap and gl.MAX_TEXTURE_SIZE)
-    const capLimit = v3d.safeTexCap > 0 ? Math.min(2048, v3d.safeTexCap) : 2048;
+    // Full 4096px texture resolution by default (respecting safeTexCap and gl.MAX_TEXTURE_SIZE)
+    const capLimit = v3d.safeTexCap > 0 ? Math.min(4096, v3d.safeTexCap) : 4096;
     const maxTex = Math.min(capLimit, gl.getParameter(gl.MAX_TEXTURE_SIZE) || capLimit);
     let texW, texH;
     if (bw >= bh) {
@@ -12961,11 +12961,14 @@ window.initAccessibleTablist = initAccessibleTablist;
     const [xmin, ymin, xmax, ymax] = bbox;
     const bw = Math.max(1e-3, xmax - xmin);
     const bh = Math.max(1e-3, ymax - ymin);
-    const glMaxTex = gl ? (gl.getParameter(gl.MAX_TEXTURE_SIZE) || 1024) : 1024;
-    const safeOvCap = v3d.safeTexCap > 0 ? Math.min(1024, v3d.safeTexCap) : 1024;
+    const glMaxTex = gl ? (gl.getParameter(gl.MAX_TEXTURE_SIZE) || 4096) : 4096;
+    const safeOvCap = v3d.safeTexCap > 0 ? Math.min(4096, v3d.safeTexCap) : 4096;
     const maxOvDim = Math.min(safeOvCap, glMaxTex);
     let texW, texH;
-    if (bw >= bh) {
+    if (sc && v3d.safeTexCap === 0 && sc.texW <= glMaxTex && sc.texH <= glMaxTex) {
+      texW = sc.texW;
+      texH = sc.texH;
+    } else if (bw >= bh) {
       texW = maxOvDim;
       texH = Math.max(64, Math.min(maxOvDim, Math.round(maxOvDim * (bh / bw))));
     } else {
@@ -13302,7 +13305,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       addPt(wx, wy, isBot ? zBot : zTop);
     }
 
-    // Upload textured highlight quads to GPU (pooled textures, texSubImage2D on matching dims, no mipmaps)
+    // Upload textured highlight quads to GPU (pooled textures, texSubImage2D on matching dims)
     if (gl && v3d.texProg && !v3d.contextLost) {
       for (const b of overlayBuckets.values()) {
         if (!b.dirty) continue;
@@ -13316,7 +13319,7 @@ window.initAccessibleTablist = initAccessibleTablist;
           entry.gl = gl;
         }
         const canSubImage = Boolean(entry.tex && entry.texW === texW && entry.texH === texH);
-        entry.tex = v3dUploadCanvasTex(gl, entry.tex, entry.canvas, false, canSubImage);
+        entry.tex = v3dUploadCanvasTex(gl, entry.tex, entry.canvas, true, canSubImage);
         entry.texW = texW;
         entry.texH = texH;
         const vboKey = `${xmin},${ymin},${xmax},${ymax}|${align.offX},${align.offY},${align.yFlip}|${b.z}|${b.nz}`;
@@ -22015,8 +22018,8 @@ __CROSSPROBE_PANEL_HTML__
     </div>
     <div class="gem-modal-body">
       <div class="gem-add-files-section">
-        <span class="gem-field-lbl" id="gem-files-lbl">Design files (VisECAD CCZ, SCH, PCB, BOM, Netlist, or 3D model)</span>
-        <div class="gem-dropzone" id="gem-dropzone" role="button" tabindex="0" aria-describedby="gem-files-lbl" title="Drag and drop VisECAD (.ccz), Generic (SCH PDF, PCB output, BOM, Netlist), or optional 3D model files here, or click to select files">
+        <span class="gem-field-lbl" id="gem-files-lbl">Design files (KiCad, EAGLE, EasyEDA, Specctra, VisECAD CCZ, PDF, Fab, BOM, Netlist, or 3D)</span>
+        <div class="gem-dropzone" id="gem-dropzone" role="button" tabindex="0" aria-describedby="gem-files-lbl" title="Drag and drop native open EDA (KiCad, EAGLE XML, EasyEDA, Specctra), VisECAD (.ccz), Generic (SCH PDF, PCB output, BOM, Netlist), or optional 3D model files here, or click to select files">
           <span class="gem-dropzone-badge" id="gem-dropzone-badge" aria-hidden="true">
             <svg id="gem-dropzone-icon-upload" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
               <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
@@ -22030,13 +22033,14 @@ __CROSSPROBE_PANEL_HTML__
           </span>
           <div class="gem-dropzone-copy">
             <div class="gem-dropzone-title" id="gem-dropzone-title">Drag and drop design files here, or click to select files</div>
-            <div class="gem-dropzone-sub" id="gem-dropzone-sub">Full cross-probe or single mode: SCH, PCB, or 3D (.ccz, PDF, PCB output, optional 3D model)</div>
+            <div class="gem-dropzone-sub" id="gem-dropzone-sub">Full cross-probe or single mode: KiCad, EAGLE XML, EasyEDA, Specctra, VisECAD .ccz, PDF, PCB fab, or 3D</div>
           </div>
-          <input type="file" id="gem-files-input" multiple accept=".ccz,.cc,.cce,.pdf,.tgz,.gz,.tar,.odb,.zip,.xml,.cvg,.cad,.gcd,.gbr,.ger,.gtl,.gbl,.gts,.gbs,.gto,.gbo,.gtp,.gbp,.gko,.gml,.gm1,.gm2,.gm3,.g1,.g2,.g3,.g4,.drl,.xln,.exc,.pos,.cpl,.csv,.xlsx,.edn,.edf,.net,.frp,.asc,.txt,.tel,.d356,.356,.ipc,.glb,.gltf,.step,.stp,.stpz,.stl,.ply,.wrl,.vrml,.brep,.brp,.xao,.emn,.emp,.u3d" hidden />
+          <input type="file" id="gem-files-input" multiple accept=".kicad_sch,.kicad_pcb,.sch,.brd,.esch,.epcb,.dsn,.ccz,.cc,.cce,.pdf,.tgz,.gz,.tar,.odb,.zip,.xml,.cvg,.cad,.gcd,.gbr,.ger,.gtl,.gbl,.gts,.gbs,.gto,.gbo,.gtp,.gbp,.gko,.gml,.gm1,.gm2,.gm3,.g1,.g2,.g3,.g4,.drl,.xln,.exc,.pos,.cpl,.csv,.xlsx,.edn,.edf,.net,.frp,.asc,.txt,.tel,.d356,.356,.ipc,.glb,.gltf,.step,.stp,.stpz,.stl,.ply,.wrl,.vrml,.brep,.brp,.xao,.emn,.emp,.u3d" hidden />
         </div>
         <div class="gem-folder-status" id="gem-folder-status">
           <strong>Compatible file sets</strong> (add together or one after the other):
           <div class="gem-hint-modes">
+            <div>&bull; <strong>Native Open EDA:</strong> KiCad (<code>.kicad_sch</code> + <code>.kicad_pcb</code>), EAGLE/Fusion XML (<code>.sch</code> + <code>.brd</code>), EasyEDA (<code>.esch</code> + <code>.epcb</code>), or standalone Specctra <code>.dsn</code> <em>(BOM, netlist &amp; 3D optional)</em>.</div>
             <div>&bull; <strong>VisECAD:</strong> <code>*_SCH.ccz</code> + <code>*_PCB.ccz</code> for Cross-probe, or one <code>*.ccz</code> file <em>(3D model is optional)</em>.</div>
             <div>&bull; <strong>Generic:</strong> Schematic <code>.pdf</code> + PCB output file for Cross-probe <em>(BOM, netlist, and 3D model are optional)</em>, or SCH or PCB only.</div>
             <div>&bull; <strong>3D model <em>(optional)</em>:</strong> <code>.glb</code>, <code>.gltf</code>, <code>.step</code>, <code>.stpz</code>, <code>.u3d</code>, <code>3D .pdf</code>, <code>.wrl</code>, <code>.ply</code>, <code>.stl</code>, <code>.brep</code>, <code>.xao</code>, <code>.emn/.emp</code> (alone or with SCH/PCB).</div>
@@ -22376,7 +22380,7 @@ __CROSSPROBE_PANEL_HTML__
                   <span class="howto-mode-title">Schematic</span>
                   <span class="howto-mode-tag">SCH</span>
                 </div>
-                <p>Shows schematic sheets from VisECAD (<code>*_SCH.ccz</code>) or PDF files. Includes the Properties panel, hierarchical sheet tree, and Selection filter (Symbols and Wires). Press <code>⇧&larr;</code>/<code>&rarr;</code> or <code>PgUp</code>/<code>PgDn</code> to change sheets.</p>
+                <p>Shows schematic sheets from native open EDA files (KiCad <code>.kicad_sch</code>, EAGLE/Fusion XML <code>.sch</code>, EasyEDA <code>.esch</code>), VisECAD (<code>*_SCH.ccz</code>), or PDF files. Includes the Properties panel, hierarchical sheet tree, and Selection filter (Symbols and Wires). Press <code>⇧&larr;</code>/<code>&rarr;</code> or <code>PgUp</code>/<code>PgDn</code> to change sheets.</p>
               </div>
             </div>
             <div class="howto-mode-card">
@@ -22388,7 +22392,7 @@ __CROSSPROBE_PANEL_HTML__
                   <span class="howto-mode-title">PCB layout</span>
                   <span class="howto-mode-tag">PCB</span>
                 </div>
-                <p>Shows 2D copper, silkscreen, soldermask, and drill layers from VisECAD (<code>*_PCB.ccz</code>), ODB++, IPC-2581, GenCAD, or Gerber/Excellon files. It includes the Appearance panel (Layers, Objects, Nets, Props), layer presets, board flip (<code class="howto-single-key" data-single-key="V">V</code>), saved viewports, and Selection filter. Press <code>⇧&uarr;</code>/<code>&darr;</code> or <code>PgUp</code>/<code>PgDn</code> to step through layers. Press <code class="howto-single-key" data-single-key="H">H</code> to cycle not-active layer visibility (Normal, Dim, Hide).</p>
+                <p>Shows 2D copper, silkscreen, soldermask, and drill layers from native open EDA boards (KiCad <code>.kicad_pcb</code>, EAGLE/Fusion XML <code>.brd</code>, EasyEDA <code>.epcb</code>, Specctra <code>.dsn</code>), VisECAD (<code>*_PCB.ccz</code>), ODB++, IPC-2581, GenCAD, or Gerber/Excellon files. It includes the Appearance panel (Layers, Objects, Nets, Props), layer presets, board flip (<code class="howto-single-key" data-single-key="V">V</code>), saved viewports, and Selection filter. Press <code>⇧&uarr;</code>/<code>&darr;</code> or <code>PgUp</code>/<code>PgDn</code> to step through layers. Press <code class="howto-single-key" data-single-key="H">H</code> to cycle not-active layer visibility (Normal, Dim, Hide).</p>
               </div>
             </div>
             <div class="howto-mode-card">
@@ -22437,6 +22441,18 @@ __CROSSPROBE_PANEL_HTML__
               </tr>
             </thead>
             <tbody>
+              <tr>
+                <td><strong>Native Open EDA pair</strong><br />KiCad (<code>.kicad_sch</code> + <code>.kicad_pcb</code>), EAGLE XML (<code>.sch</code> + <code>.brd</code>), or EasyEDA (<code>.esch</code> + <code>.epcb</code>)</td>
+                <td>Cross-probe, SCH, PCB, 3D, AR</td>
+                <td>Zero-export native loading with full vector schematics, clickable components, pins, nets, and 2D/3D/AR cross-probing.</td>
+                <td>Cannot cross-probe SCH and PCB if one file is missing. Proprietary binary <code>.sch</code>/<code>.brd</code>/<code>.dsn</code> files require ODB++, IPC-2581, or EDIF export.</td>
+              </tr>
+              <tr>
+                <td><strong>Native PCB / Specctra</strong><br /><code>.kicad_pcb</code>, EAGLE <code>.brd</code>, EasyEDA <code>.epcb</code>, or Specctra <code>.dsn</code></td>
+                <td>PCB, 3D, AR</td>
+                <td>Inspect board outline, copper layers, pads, traces, components, and nets directly without exporting Gerber or ODB++.</td>
+                <td>No schematic view until paired with a schematic file.</td>
+              </tr>
               <tr>
                 <td><strong>VisECAD pair</strong><br /><code>*_SCH.ccz</code> + <code>*_PCB.ccz</code></td>
                 <td>Cross-probe, SCH, PCB, 3D, AR</td>
@@ -24323,8 +24339,8 @@ GEMINI_SHELL_JS = r"""
 
   // ── DESIGN FILE LOADER & OFFLINE PROCESSOR ─────────────────────────
   const ORIGINAL_SLOTS = [
-    { key: 'sch', label: 'SCH PDF', desc: 'SCH PDF (*.pdf)' },
-    { key: 'odb', label: 'Fabrication', desc: 'Fabrication output file' },
+    { key: 'sch', label: 'Schematic', desc: 'Schematic (KiCad / EAGLE XML / EasyEDA / PDF)' },
+    { key: 'odb', label: 'PCB / Fab', desc: 'PCB / Fabrication (KiCad / EAGLE XML / EasyEDA / Specctra / ODB++ / IPC-2581 / GenCAD / Gerber)' },
     { key: 'bom', label: 'BOM', desc: 'BOM (*.xlsx)' },
     { key: 'netlist', label: 'Netlist', desc: 'Netlist file' },
     { key: 'model3d', label: '3D Model', desc: '3D Model (optional)', optional: true },
@@ -24337,6 +24353,7 @@ GEMINI_SHELL_JS = r"""
   const DEFAULT_DROP_HINT =
     '<strong>Supported file sets</strong> (add together or one by one):' +
     '<div class="gem-hint-modes">' +
+    '<div>&bull; <strong>Native Open EDA:</strong> KiCad (<code>.kicad_sch</code> + <code>.kicad_pcb</code>), EAGLE/Fusion XML (<code>.sch</code> + <code>.brd</code>), EasyEDA (<code>.esch</code> + <code>.epcb</code>), or Specctra <code>.dsn</code> <em>(BOM, netlist &amp; 3D optional)</em></div>' +
     '<div>&bull; <strong>VisECAD:</strong> <code>*_SCH.ccz</code> + <code>*_PCB.ccz</code> for Cross-Probe, or <strong>either standalone <code>*.ccz</code> file</strong> <em>(3D model optional)</em></div>' +
     '<div>&bull; <strong>Generic:</strong> <code>*_SCH .pdf</code> + <code>Fabrication output file</code> for Cross-Probe <em>(BOM, netlist &amp; 3D model optional)</em>, or standalone SCH / PCB</div>' +
     '<div>&bull; <strong>3D Model <em>(optional)</em>:</strong> <code>.glb/.gltf</code>, <code>.step/.stpz</code>, <code>.u3d</code>, <code>3D .pdf</code>, <code>.wrl</code>, <code>.ply</code>, <code>.stl</code>, <code>.brep</code>, <code>.xao</code>, <code>.emn/.emp</code> — standalone or cross-probed with SCH / PCB</div>' +
@@ -24388,14 +24405,16 @@ GEMINI_SHELL_JS = r"""
         missingLabels.push(s.label);
       }
     }
-    const fullReady = mode !== 'empty' && count === reqSlots.length;
+    const isNativeSchFile = Boolean(filesObj && filesObj.sch && /\.(kicad_sch|esch|sch|xml)$/i.test(filesObj.sch.name || ''));
+    const isNativePcbFile = Boolean(filesObj && filesObj.odb && /\.(kicad_pcb|epcb|brd|dsn|xml)$/i.test(filesObj.odb.name || ''));
+    const fullReady = (mode !== 'empty' && count === reqSlots.length) || (mode === 'original' && isNativeSchFile && isNativePcbFile);
     let singleReady = null;
     if (!fullReady && mode === 'visecad') {
       if (filesObj.schCcz && !filesObj.pcbCcz) singleReady = 'visecad-sch';
       else if (filesObj.pcbCcz && !filesObj.schCcz) singleReady = 'visecad-pcb';
     } else if (!fullReady && mode === 'original') {
       if (filesObj.sch && filesObj.odb) singleReady = 'original-partial-cross';
-      else if (filesObj.sch && !filesObj.odb) singleReady = filesObj.netlist ? 'original-sch' : 'original-sch-visual';
+      else if (filesObj.sch && !filesObj.odb) singleReady = (isNativeSchFile || filesObj.netlist) ? 'original-sch' : 'original-sch-visual';
       else if (filesObj.odb && !filesObj.sch) singleReady = 'original-pcb';
       else if (filesObj.model3d && !filesObj.sch && !filesObj.odb) singleReady = 'model-3d';
     }
@@ -24797,8 +24816,38 @@ GEMINI_SHELL_JS = r"""
     const found = proc.discoverDesignFiles(allFiles);
     const allSlotKeys = ['sch', 'odb', 'bom', 'netlist', 'schCcz', 'pcbCcz', 'model3d', 'model3dLib'];
     let addedCount = 0;
+    const rejectedBinaryMsgs = [];
+    const rejectedBinarySet = new Set();
+
+    // Sniff native CAD & XML files upfront to disambiguate EAGLE XML vs IPC-2581 and reject binary proprietary CAD files
+    if (typeof proc.sniffNativeCadFormat === 'function') {
+      for (const cf of allFiles) {
+        if (!cf || !/\.(kicad_sch|kicad_pcb|sch|brd|esch|epcb|dsn|xml)$/i.test(cf.name || '')) continue;
+        try {
+          const sniff = await proc.sniffNativeCadFormat(cf);
+          if (sniff && sniff.kind === 'unsupported-binary') {
+            rejectedBinarySet.add(cf);
+            rejectedBinaryMsgs.push(sniff.message);
+          } else if (sniff && sniff.kind === 'native') {
+            if (sniff.role === 'sch') {
+              found.files.sch = cf;
+              if (found.files.odb === cf) found.files.odb = null;
+            } else if (sniff.role === 'pcb') {
+              found.files.odb = cf;
+              if (found.files.sch === cf) found.files.sch = null;
+            }
+          }
+        } catch (err) {
+          if (proc.isUnsupportedBinaryCadError?.(err)) {
+            rejectedBinarySet.add(cf);
+            rejectedBinaryMsgs.push(err.message);
+          }
+        }
+      }
+    }
+
     for (const key of allSlotKeys) {
-      if (found.files[key]) {
+      if (found.files[key] && !rejectedBinarySet.has(found.files[key])) {
         stagedFiles[key] = found.files[key];
         addedCount++;
       }
@@ -24866,18 +24915,23 @@ GEMINI_SHELL_JS = r"""
 
     const cceWarnHtml = buildCceWarningHtml(found.cceFiles);
     const cceWarnText = buildCceWarningText(found.cceFiles);
+    const binaryErrHtml = rejectedBinaryMsgs.length
+      ? rejectedBinaryMsgs.map((m) => `<div class="gem-alert-err"><strong>Unsupported binary CAD file:</strong> ${esc(m)}</div>`).join('')
+      : '';
+    const binaryErrText = rejectedBinaryMsgs.join(' ');
+    const extraAlertsHtml = binaryErrHtml + cceWarnHtml;
 
     if (addedCount === 0) {
-      if (cceWarnHtml) {
-        renderStagedStatus(cceWarnHtml, { skipAnnounce: true });
-        window.announceStatus?.(cceWarnText, { politeness: 'assertive', dedupeKey: 'add-files-cce-warn' });
+      if (extraAlertsHtml) {
+        renderStagedStatus(extraAlertsHtml, { skipAnnounce: true });
+        window.announceStatus?.(binaryErrText || cceWarnText, { politeness: 'assertive', dedupeKey: 'add-files-error' });
       } else {
         renderStagedStatus(
-          `<div class="gem-alert-err">No recognized design file (VisECAD <code>.ccz</code>, SCH PDF, Fabrication output file, BOM <code>.xlsx</code>, or Netlist) found in the selected/dropped file(s).</div>`,
+          `<div class="gem-alert-err">No recognized design file (KiCad, EAGLE XML, EasyEDA, Specctra, VisECAD <code>.ccz</code>, SCH PDF, Fabrication output, BOM <code>.xlsx</code>, or Netlist) found in the selected/dropped file(s).</div>`,
           { skipAnnounce: true }
         );
         window.announceStatus?.(
-          'No recognized design file (VisECAD .ccz, SCH PDF, Fabrication output file, BOM .xlsx, or Netlist) found in the selected or dropped files.',
+          'No recognized design file (KiCad, EAGLE XML, EasyEDA, Specctra, VisECAD .ccz, SCH PDF, Fabrication output, BOM .xlsx, or Netlist) found in the selected or dropped files.',
           { politeness: 'assertive', dedupeKey: 'add-files-error' }
         );
       }
@@ -24886,15 +24940,15 @@ GEMINI_SHELL_JS = r"""
 
     const summary = getStagedSummary(stagedFiles);
     if (!summary.fullReady) {
-      renderStagedStatus(cceWarnHtml);
-      if (cceWarnText) {
-        window.announceStatus?.(cceWarnText, { politeness: 'assertive', dedupeKey: 'add-files-cce-warn' });
+      renderStagedStatus(extraAlertsHtml);
+      if (binaryErrText || cceWarnText) {
+        window.announceStatus?.(binaryErrText || cceWarnText, { politeness: 'assertive', dedupeKey: 'add-files-cce-warn' });
       }
       return;
     }
 
-    if (cceWarnText) {
-      window.announceStatus?.(cceWarnText, { politeness: 'assertive', dedupeKey: 'add-files-cce-warn' });
+    if (binaryErrText || cceWarnText) {
+      window.announceStatus?.(binaryErrText || cceWarnText, { politeness: 'assertive', dedupeKey: 'add-files-cce-warn' });
     }
     await processStagedFiles(summary);
   }
@@ -25041,6 +25095,7 @@ GEMINI_SHELL_JS = r"""
   let activeResultIdx = -1;
   let currentMatches = [];
   let renderedMatchCount = 0;
+  let markedActiveIndices = new Set();
   const SEARCH_RENDER_CHUNK = 150;
   const SEARCH_INPUT_DEBOUNCE_MS = 120;
   let searchDebounceTimer = null;
@@ -25239,17 +25294,23 @@ GEMINI_SHELL_JS = r"""
 
   function syncSearchActiveOption(prevIdx, scrollIntoView = false) {
     if (prevIdx !== activeResultIdx && prevIdx >= 0) {
-      const prevEl = document.getElementById(`gem-search-opt-${prevIdx}`);
+      markedActiveIndices.add(prevIdx);
+    }
+    for (const idx of markedActiveIndices) {
+      if (idx === activeResultIdx) continue;
+      const prevEl = document.getElementById(`gem-search-opt-${idx}`);
       if (prevEl) {
         prevEl.classList.remove('active');
         prevEl.setAttribute('aria-selected', 'false');
       }
+      markedActiveIndices.delete(idx);
     }
     if (activeResultIdx >= 0) {
       const nextEl = document.getElementById(`gem-search-opt-${activeResultIdx}`);
       if (nextEl) {
         nextEl.classList.add('active');
         nextEl.setAttribute('aria-selected', 'true');
+        markedActiveIndices.add(activeResultIdx);
         if (scrollIntoView) nextEl.scrollIntoView({ block: 'nearest' });
       }
     }
@@ -25257,12 +25318,14 @@ GEMINI_SHELL_JS = r"""
   }
 
   function syncSearchSelectionHighlight() {
+    markedActiveIndices.clear();
     searchResults.querySelectorAll('[data-sr-idx]').forEach(el => {
       const idx = Number(el.dataset.srIdx);
       const m = currentMatches[idx];
       const on = m ? isMatchSelected(m) : false;
       el.classList.toggle('active', on);
       el.setAttribute('aria-selected', on ? 'true' : 'false');
+      if (on) markedActiveIndices.add(idx);
     });
     syncSearchActiveDescendant();
   }
@@ -25286,6 +25349,7 @@ GEMINI_SHELL_JS = r"""
     const { items: allItems, compCnt, netCnt } = getSearchIndex();
     const isOpen = Boolean(searchModal && searchModal.classList.contains('open'));
     renderedMatchCount = 0;
+    markedActiveIndices.clear();
     searchResults.scrollTop = 0;
 
     if (!q) {
@@ -25355,6 +25419,7 @@ GEMINI_SHELL_JS = r"""
     const typeCls = m.type === 'comp' ? 'gem-badge-comp' : 'gem-badge-net';
     const typeTxt = m.type === 'comp' ? 'COMP' : 'NET';
     const isSel = isMatchSelected(m) || (activeResultIdx >= 0 && idx === activeResultIdx && !(window.__CP_API__?.getSelection?.() || []).length);
+    if (isSel) markedActiveIndices.add(idx);
     const actCls = isSel ? ' active' : '';
     return `
       <button type="button" id="gem-search-opt-${idx}" class="gem-search-item${actCls}" data-sr-idx="${idx}" role="option" aria-selected="${isSel ? 'true' : 'false'}">
@@ -25403,22 +25468,22 @@ GEMINI_SHELL_JS = r"""
       }
       return;
     }
-    if (!currentMatches.length) return;
-    if (e.key === 'ArrowDown') {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      flushPendingSearchRender();
+      if (!currentMatches.length) return;
       e.preventDefault();
       const prevIdx = activeResultIdx;
-      activeResultIdx = (activeResultIdx + 1) % currentMatches.length;
-      while (renderedMatchCount <= activeResultIdx && renderedMatchCount < currentMatches.length) {
-        appendSearchChunk();
-      }
-      syncSearchActiveOption(prevIdx, true);
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      const prevIdx = activeResultIdx;
-      if (activeResultIdx <= 0) {
-        activeResultIdx = renderedMatchCount >= currentMatches.length ? currentMatches.length - 1 : 0;
+      if (e.key === 'ArrowDown') {
+        activeResultIdx = (activeResultIdx + 1) % currentMatches.length;
+        while (renderedMatchCount <= activeResultIdx && renderedMatchCount < currentMatches.length) {
+          appendSearchChunk();
+        }
       } else {
-        activeResultIdx = activeResultIdx - 1;
+        if (activeResultIdx <= 0) {
+          activeResultIdx = renderedMatchCount >= currentMatches.length ? currentMatches.length - 1 : 0;
+        } else {
+          activeResultIdx = activeResultIdx - 1;
+        }
       }
       syncSearchActiveOption(prevIdx, true);
     }

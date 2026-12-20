@@ -250,6 +250,8 @@ function createHarness(opts = {}) {
     view3dShowModelChk: null,
     view3dNetFilter: null,
     view3dNetsList: null,
+    kcCompFilter: null,
+    kcCompList: null,
     view3dCompFilter: null,
     view3dCompList: null,
     arCompFilter: null,
@@ -298,6 +300,8 @@ function createHarness(opts = {}) {
     getTopCopperName: () => '',
     getBotCopperName: () => '',
     ownGet: (obj, k) => (obj && Object.prototype.hasOwnProperty.call(obj, k) ? obj[k] : undefined),
+    getCached3dRect: () => ({ width: 1280, height: 720, left: 0, top: 0 }),
+    refresh3dVpRect: () => ({ width: 1280, height: 720, left: 0, top: 0 }),
     compByRef: null,
     netNameToIdx: null,
   };
