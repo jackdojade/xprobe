@@ -625,6 +625,33 @@ async function parseZip(buffer) {
   };
 }
 
+const ZIP_DECOMPRESS_CONCURRENCY = 8;
+
+async function mapWithConcurrency(items, limit, worker) {
+  const len = items.length;
+  if (!len) return [];
+  const concurrency = Math.min(len, Math.max(1, Math.floor(limit) || ZIP_DECOMPRESS_CONCURRENCY));
+  const results = new Array(len);
+  let nextIdx = 0;
+  let failed = false;
+  const runWorker = async () => {
+    while (!failed) {
+      const idx = nextIdx++;
+      if (idx >= len) break;
+      try {
+        results[idx] = await worker(items[idx], idx);
+      } catch (err) {
+        failed = true;
+        throw err;
+      }
+    }
+  };
+  const workers = new Array(concurrency);
+  for (let i = 0; i < concurrency; i++) workers[i] = runWorker();
+  await Promise.all(workers);
+  return results;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // 3. ODB++ Parser (JS port of scripts/toolkit/odb_parser.py)
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1282,19 +1309,47 @@ async function parseOdbFile(file) {
     const ml = m.toLowerCase();
     if (!normLowerMap.has(ml)) normLowerMap.set(ml, m);
   }
+  let suffixMap = null;
+  let suffixLowerMap = null;
+  const ensureSuffixMap = () => {
+    if (suffixMap) return;
+    suffixMap = new Map();
+    for (const m of memberNames) {
+      let slashIdx = m.indexOf('/');
+      while (slashIdx >= 0) {
+        const sub = m.slice(slashIdx + 1);
+        if (!suffixMap.has(sub)) suffixMap.set(sub, m);
+        slashIdx = m.indexOf('/', slashIdx + 1);
+      }
+    }
+  };
+  const ensureSuffixLowerMap = () => {
+    if (suffixLowerMap) return;
+    suffixLowerMap = new Map();
+    for (const m of memberNames) {
+      let slashIdx = m.indexOf('/');
+      if (slashIdx < 0) continue;
+      const ml = m.toLowerCase();
+      const sameLen = ml.length === m.length;
+      while (slashIdx >= 0) {
+        const subLow = sameLen ? ml.slice(slashIdx + 1) : m.slice(slashIdx + 1).toLowerCase();
+        if (!suffixLowerMap.has(subLow)) suffixLowerMap.set(subLow, m);
+        slashIdx = m.indexOf('/', slashIdx + 1);
+      }
+    }
+  };
   const findPath = (relPath) => {
     const rel = normalizeMemberPath(relPath);
     if (normSet.has(rel)) return rel;
-    const suffix = '/' + rel;
-    for (const m of memberNames) {
-      if (m.endsWith(suffix)) return m;
-    }
+    ensureSuffixMap();
+    const exactSuffix = suffixMap.get(rel);
+    if (exactSuffix !== undefined) return exactSuffix;
     const relLow = rel.toLowerCase();
-    if (normLowerMap.has(relLow)) return normLowerMap.get(relLow);
-    const suffixLow = '/' + relLow;
-    for (const m of memberNames) {
-      if (m.toLowerCase().endsWith(suffixLow)) return m;
-    }
+    const exactLower = normLowerMap.get(relLow);
+    if (exactLower !== undefined) return exactLower;
+    ensureSuffixLowerMap();
+    const lowerSuffix = suffixLowerMap.get(relLow);
+    if (lowerSuffix !== undefined) return lowerSuffix;
     return null;
   };
   const readRel = async (relPath) => {
@@ -1308,14 +1363,23 @@ async function parseOdbFile(file) {
   const boardStep = steps.find((s) => !s.toLowerCase().startsWith('panel')) || steps[0] || '';
   const stepPrefix = boardStep ? `steps/${boardStep}/` : '';
 
-  const customSymbols = new Map();
+  const symbolEntries = [];
   for (const m of memberNames) {
     const ml = m.toLowerCase();
     if ((ml.startsWith('symbols/') || ml.includes('/symbols/')) && ml.endsWith('/features')) {
       const symName = m.slice(ml.indexOf('symbols/') + 8).split('/')[0];
-      const txt = await readMember(m);
-      if (txt) customSymbols.set(symName, parseCustomSymbol(txt));
+      symbolEntries.push({ member: m, symName });
     }
+  }
+  const symbolTexts = await mapWithConcurrency(
+    symbolEntries,
+    ZIP_DECOMPRESS_CONCURRENCY,
+    (entry) => readMember(entry.member)
+  );
+  const customSymbols = new Map();
+  for (let i = 0; i < symbolEntries.length; i++) {
+    const txt = symbolTexts[i];
+    if (txt) customSymbols.set(symbolEntries[i].symName, parseCustomSymbol(txt));
   }
 
   const profileTxt = await readRel(`${stepPrefix}profile`);
@@ -1379,29 +1443,44 @@ async function parseOdbFile(file) {
   const topCopperName = parseableCopperNames[0] || '';
   const botCopperName = parseableCopperNames.length >= 2 ? parseableCopperNames[parseableCopperNames.length - 1] : '';
 
-  const layersOut = [];
-  let copperIdx = 0;
-  let drillIdx = 0;
-  let docColorIdx = 0;
-
+  const layerCandidates = [];
   for (let mIdx = 0; mIdx < matrixLayers.length; mIdx++) {
     const ml = matrixLayers[mIdx];
     const ltype = (ml.TYPE || '').toUpperCase();
     const lname = ml.NAME || '';
     if (!lname || skippedTypes.has(ltype)) continue;
-    const featTxt = await readRel(`${stepPrefix}layers/${lname}/features`);
-    if (!featTxt) continue;
-    const lnameLow = lname.toLowerCase();
-    const geom = parseLayerFeatures(
-      featTxt,
-      lname,
-      ltype,
-      featToNetByLayer.get(lnameLow) || null,
-      featViaByLayer.get(lnameLow) || null,
-      customSymbols
-    );
+    const featPath = findPath(`${stepPrefix}layers/${lname}/features`);
+    if (!featPath) continue;
+    layerCandidates.push({ mIdx, ml, ltype, lname, lnameLow: lname.toLowerCase(), featPath });
+  }
+  const parsedLayerGeoms = await mapWithConcurrency(
+    layerCandidates,
+    ZIP_DECOMPRESS_CONCURRENCY,
+    async (cand) => {
+      const featTxt = await readMember(cand.featPath);
+      if (!featTxt) return null;
+      return parseLayerFeatures(
+        featTxt,
+        cand.lname,
+        cand.ltype,
+        featToNetByLayer.get(cand.lnameLow) || null,
+        featViaByLayer.get(cand.lnameLow) || null,
+        customSymbols
+      );
+    }
+  );
+
+  const layersOut = [];
+  let copperIdx = 0;
+  let drillIdx = 0;
+  let docColorIdx = 0;
+
+  for (let i = 0; i < layerCandidates.length; i++) {
+    const geom = parsedLayerGeoms[i];
+    if (!geom) continue;
     const hasGeom = geom.pads.length > 0 || geom.lines.length > 0 || geom.arcs.length > 0 || geom.polys.length > 0;
     if (!hasGeom) continue;
+    const { mIdx, ml, ltype, lname, lnameLow } = layerCandidates[i];
 
     let color, group, label, side;
     if (copperTypes.has(ltype)) {
@@ -4435,14 +4514,25 @@ async function parseGerberFile(file) {
   } else if (lowName.endsWith('.zip')) {
     const buf = await file.arrayBuffer();
     const z = await parseZip(buf);
+    const validEntries = [];
     for (const k of z.names) {
       if (k.includes('__MACOSX') || k.endsWith('/')) continue;
       const base = k.split('/').pop();
       if (!base || base.startsWith('.')) continue;
-      const bytes = await z.readBytes(k);
-      if (!bytes) continue;
-      const txt = new TextDecoder('latin1').decode(bytes);
-      classifyEntry(base, txt);
+      validEntries.push({ key: k, base });
+    }
+    const latin1Decoder = new TextDecoder('latin1');
+    const decodedTexts = await mapWithConcurrency(
+      validEntries,
+      ZIP_DECOMPRESS_CONCURRENCY,
+      async (entry) => {
+        const bytes = await z.readBytes(entry.key);
+        return bytes ? latin1Decoder.decode(bytes) : null;
+      }
+    );
+    for (let i = 0; i < validEntries.length; i++) {
+      const txt = decodedTexts[i];
+      if (txt !== null) classifyEntry(validEntries[i].base, txt);
     }
   } else {
     const txt = typeof file.text === 'function' ? await file.text() : new TextDecoder('latin1').decode(await file.arrayBuffer());
