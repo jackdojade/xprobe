@@ -14812,6 +14812,11 @@ window.initAccessibleTablist = initAccessibleTablist;
     torchOn: false,
     stream: null,
     rafId: 0,
+    rvfcId: 0,
+    lastVideoTime: -1,
+    canvasW: 0,
+    canvasH: 0,
+    calibCache: new Map(),
     zoom: 1,
     panX: 0,
     panY: 0,
@@ -15047,7 +15052,12 @@ window.initAccessibleTablist = initAccessibleTablist;
 
   function arGetCalib(deviceId) {
     const key = AR_LS_CALIB_PREFIX + (deviceId || 'default');
-    return arTtlGetObject(key, AR_CALIB_TTL_MS);
+    if (arState.calibCache.has(key)) {
+      return arState.calibCache.get(key);
+    }
+    const val = arTtlGetObject(key, AR_CALIB_TTL_MS);
+    arState.calibCache.set(key, val);
+    return val;
   }
 
   function arSaveCalib(deviceId, calib) {
@@ -15056,6 +15066,8 @@ window.initAccessibleTablist = initAccessibleTablist;
       if (!calib) localStorage.removeItem(key);
       else arTtlSet(key, calib, AR_CALIB_TTL_MS);
     } catch (_) {}
+    if (!calib) arState.calibCache.delete(key);
+    else arState.calibCache.set(key, calib);
     arUpdateCalibLabels({ announce: true });
   }
 
@@ -15950,6 +15962,33 @@ window.initAccessibleTablist = initAccessibleTablist;
     return false;
   }
 
+  function arSyncCanvasSize() {
+    if (!arCanvas) return;
+    const rect = arCanvas.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      arState.canvasW = Math.max(1, Math.round(rect.width));
+      arState.canvasH = Math.max(1, Math.round(rect.height));
+    }
+  }
+
+  if (arCanvas) {
+    if (typeof ResizeObserver === 'function') {
+      const arResizeObs = new ResizeObserver((entries) => {
+        const entry = entries && entries[0];
+        const cr = entry && entry.contentRect;
+        if (cr && cr.width > 0 && cr.height > 0) {
+          arState.canvasW = Math.max(1, Math.round(cr.width));
+          arState.canvasH = Math.max(1, Math.round(cr.height));
+        } else {
+          arSyncCanvasSize();
+        }
+      });
+      arResizeObs.observe(arCanvas);
+    } else {
+      window.addEventListener('resize', arSyncCanvasSize);
+    }
+  }
+
   function stopLiveAr() {
     arState.sessionToken += 1;
     const wasActive = arState.running || Boolean(arState.stream) || arState.lastDiscreteStatus === 'requesting' || arState.lastDiscreteStatus === 'loading-cv';
@@ -15961,10 +16000,15 @@ window.initAccessibleTablist = initAccessibleTablist;
     arHideTooltip();
     arSyncAlignModeButtons();
     if (arAlignBanner) arAlignBanner.hidden = true;
+    if (arState.rvfcId && arVideo && typeof arVideo.cancelVideoFrameCallback === 'function') {
+      try { arVideo.cancelVideoFrameCallback(arState.rvfcId); } catch (_) {}
+    }
+    arState.rvfcId = 0;
     if (arState.rafId) {
       cancelAnimationFrame(arState.rafId);
       arState.rafId = 0;
     }
+    arState.lastVideoTime = -1;
     if (arState.stream) {
       try { arState.stream.getTracks().forEach(t => t.stop()); } catch (_) {}
       arState.stream = null;
@@ -16205,22 +16249,33 @@ window.initAccessibleTablist = initAccessibleTablist;
     arState.fpsLastTs = performance.now();
     arState.fpsVal = 0;
     arState.frameCounter = 0;
+    arState.lastVideoTime = -1;
+    arSyncCanvasSize();
     arSetDiscreteStatus('live', undefined, 'Live AR active.', 'polite');
     arUpdateToolbarVisuals();
 
+    const useRvfc = Boolean(arVideo && typeof arVideo.requestVideoFrameCallback === 'function');
+    const scheduleNext = () => {
+      if (!arState.running || !arState.mounted) return;
+      if (useRvfc) {
+        arState.rvfcId = arVideo.requestVideoFrameCallback(loop);
+      } else {
+        arState.rafId = requestAnimationFrame(loop);
+      }
+    };
     const loop = () => {
+      arState.rvfcId = 0;
+      arState.rafId = 0;
       if (!arState.running || !arState.mounted) return;
       try {
         arProcessFrame();
       } catch (err) {
         console.error('[Live AR] frame error:', err);
       } finally {
-        if (arState.running && arState.mounted) {
-          arState.rafId = requestAnimationFrame(loop);
-        }
+        scheduleNext();
       }
     };
-    arState.rafId = requestAnimationFrame(loop);
+    scheduleNext();
   }
 
   function arProcessFrame() {
@@ -16228,11 +16283,19 @@ window.initAccessibleTablist = initAccessibleTablist;
     const vw = arVideo.videoWidth;
     const vh = arVideo.videoHeight;
     if (!vw || !vh) return;
+    const curTime = arVideo.currentTime;
+    if (Number.isFinite(curTime) && curTime === arState.lastVideoTime) return;
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const rect = arCanvas.getBoundingClientRect();
-    const cw = Math.max(1, Math.round(rect.width));
-    const ch = Math.max(1, Math.round(rect.height));
+    let cw = arState.canvasW;
+    let ch = arState.canvasH;
+    if (!cw || !ch) {
+      arSyncCanvasSize();
+      cw = arState.canvasW;
+      ch = arState.canvasH;
+    }
+    if (!cw || !ch) return;
+    arState.lastVideoTime = Number.isFinite(curTime) ? curTime : -1;
     if (arCanvas.width !== Math.round(cw * dpr) || arCanvas.height !== Math.round(ch * dpr)) {
       arCanvas.width = Math.round(cw * dpr);
       arCanvas.height = Math.round(ch * dpr);
@@ -17720,6 +17783,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       closeArSetupModal();
     } else {
       arEnsureBoardRefs();
+      arSyncCanvasSize();
       refreshCameraList();
       arUpdateCalibLabels();
       updateCalibSampleUI();
@@ -18018,9 +18082,13 @@ window.initAccessibleTablist = initAccessibleTablist;
       if (arState.mounted) arEnsureBoardRefs();
       syncArSelection();
     },
+    clearArCalibCache: () => {
+      arState.calibCache.clear();
+    },
     clearArSettingsState: () => {
       arState.sessionToken += 1;
       arState.selectedDeviceId = '';
+      arState.calibCache.clear();
       arState.alignData = { top: null, bottom: null };
       arState.calibSamples = [];
       arState.arucoCfg = window.XprobeAR ? Object.assign({}, window.XprobeAR.DEFAULT_ARUCO_CFG) : null;
@@ -24157,6 +24225,7 @@ GEMINI_SHELL_JS = r"""
     try { sessionStorage.removeItem(LEGACY_FOLDER_KEY); } catch (_) {}
     clearStorageByPrefixes(sessionStorage, ENGINEERING_LS_PREFIXES);
     try { sessionStorage.clear(); } catch (_) {}
+    try { window.__CP_API__?.clearArCalibCache?.(); } catch (_) {}
   }
 
   function cleanupEngineeringDataOnExit() {
