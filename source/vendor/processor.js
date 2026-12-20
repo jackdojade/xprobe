@@ -442,6 +442,98 @@ async function decompressStreamBytes(uint8, format, budget = null, label = 'Arch
   return out;
 }
 
+function isZlibHeader(b) {
+  return Boolean(b && b.length >= 2 && (b[0] & 0x0f) === 0x08 && (b[0] >> 4) <= 7 && (((b[0] << 8) | b[1]) % 31) === 0);
+}
+
+function decompressUnixLzw(bytes, budget = null, label = 'Archive') {
+  if (!bytes || bytes.length < 3 || bytes[0] !== 0x1f || bytes[1] !== 0x9d) throw new Error(`${label}: Invalid .Z LZW header.`);
+  if (budget && bytes.byteLength > 0 && isDecompressionBudgetExhausted(budget)) {
+    throw createResourceLimitError(`${label} exceeds maximum allowed decompressed size (${formatBudgetLimitMb(typeof budget.limit === 'number' ? budget.limit : MAX_DECOMPRESSED_BYTES)} MB).`);
+  }
+  const fl = bytes[2], maxBits = fl & 0x1f, blk = (fl & 0x80) !== 0;
+  if ((fl & 0x60) !== 0 || maxBits < 9 || maxBits > 16) throw new Error(`${label}: Unsupported .Z LZW flags.`);
+  if (bytes.length === 3) return new Uint8Array(0);
+  const maxMax = 1 << maxBits, pref = new Int32Array(maxMax), suff = new Uint8Array(maxMax), stk = new Uint8Array(maxMax);
+  for (let i = 0; i < 256; i++) suff[i] = i;
+  let nb = 9, mc = 511, fe = blk ? 257 : 256, cf = false, pos = 3, bo = 0, bs = 0;
+  const len = bytes.length, gb = new Uint8Array(16);
+  const getCode = () => {
+    if (cf || bo >= bs || fe > mc) {
+      if (fe > mc) { nb++; mc = nb === maxBits ? maxMax : ((1 << nb) - 1); }
+      if (cf) { nb = 9; mc = 511; cf = false; }
+      if (pos >= len) return -1;
+      const av = Math.min(nb, len - pos);
+      for (let i = 0; i < av; i++) gb[i] = bytes[pos + i];
+      pos += av; bo = 0; bs = (av << 3) - (nb - 1);
+      if (bs <= 0) return -1;
+    }
+    let r = bo, b = nb, bp = r >> 3;
+    r &= 7;
+    let c = gb[bp++] >> r, sh = 8 - r;
+    b -= sh;
+    if (b >= 8) { c |= gb[bp++] << sh; sh += 8; b -= 8; }
+    if (b > 0) c |= (gb[bp] & ((1 << b) - 1)) << sh;
+    bo += nb;
+    return c;
+  };
+  const CH = 65536, chunks = [];
+  let cur = new Uint8Array(CH), cp = 0, tot = 0;
+  const flush = () => {
+    if (!cp) return;
+    const sl = cp === CH ? cur : cur.subarray(0, cp);
+    if (budget) consumeDecompressionBudget(budget, sl.byteLength, label);
+    else if (tot > MAX_DECOMPRESSED_BYTES) throw createResourceLimitError(`${label} exceeds maximum allowed decompressed size (256 MB).`);
+    chunks.push(sl); cur = new Uint8Array(CH); cp = 0;
+  };
+  const emit = (b) => {
+    cur[cp++] = b;
+    if (++tot && cp === CH) flush();
+    else if (!budget && tot > MAX_DECOMPRESSED_BYTES) throw createResourceLimitError(`${label} exceeds maximum allowed decompressed size (256 MB).`);
+  };
+  let old = getCode();
+  if (old < 0) return new Uint8Array(0);
+  if (old >= 256) throw new Error(`${label}: Corrupt .Z LZW stream.`);
+  let fin = old;
+  emit(fin);
+  while (true) {
+    let code = getCode();
+    if (code < 0) break;
+    if (code === 256 && blk) { pref.fill(0, 0, 256); cf = true; fe = 256; code = getCode(); if (code < 0) break; }
+    const inc = code;
+    let sp = 0;
+    if (code >= fe) {
+      if (code > fe) throw new Error(`${label}: Corrupt .Z LZW code.`);
+      stk[sp++] = fin; code = old;
+    }
+    while (code >= 256) {
+      if (sp >= maxMax) throw new Error(`${label}: Corrupt .Z LZW cycle.`);
+      stk[sp++] = suff[code]; code = pref[code];
+    }
+    fin = suff[code]; stk[sp++] = fin;
+    while (sp > 0) emit(stk[--sp]);
+    if (fe < maxMax) { pref[fe] = old; suff[fe] = fin; fe++; }
+    old = inc;
+  }
+  flush();
+  const out = new Uint8Array(tot);
+  let off = 0;
+  for (const c of chunks) { out.set(c, off); off += c.byteLength; }
+  return out;
+}
+
+async function decompressOdbMemberBytes(bytes, memberName, budget = null) {
+  if (!bytes || !bytes.byteLength) return bytes;
+  const label = `ODB++ member "${memberName}"`;
+  if (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) return await decompressStreamBytes(bytes, 'gzip', budget, label);
+  if (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x9d) return decompressUnixLzw(bytes, budget, label);
+  if (isZlibHeader(bytes)) return await decompressStreamBytes(bytes, 'deflate', budget, label);
+  if (/\.z$/i.test(memberName)) {
+    try { return await decompressStreamBytes(bytes, 'gzip', budget, label); } catch (err) { if (isResourceLimitError(err)) throw err; }
+  }
+  return bytes;
+}
+
 function readAscii(bytes, start, len) {
   let end = start;
   const max = Math.min(start + len, bytes.length);
@@ -702,33 +794,106 @@ function detectOdbUnitsIsMm(lines) {
   return false;
 }
 
+function sampleArcPoints(r, a0, a1, maxSegDeg = 12.0) {
+  const sw = a1 - a0, n = Math.max(2, Math.ceil((Math.abs(sw) * 180) / Math.PI / maxSegDeg)), pts = [];
+  for (let i = 0; i <= n; i++) { const a = a0 + sw * (i / n); pts.push([roundNum(r * Math.cos(a)), roundNum(r * Math.sin(a))]); }
+  return pts;
+}
+
+function buildRectPoints(hw, hh) {
+  const x0 = roundNum(-hw), x1 = roundNum(hw), y0 = roundNum(-hh), y1 = roundNum(hh);
+  return [[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]];
+}
+
+function buildObroundPoints(w, h, segs = 16) {
+  const pts = [], hz = w >= h, r = (hz ? h : w) * 0.5, c = (hz ? w : h) * 0.5 - r;
+  for (let s = 0; s < 2; s++) {
+    const a0 = hz ? (s ? Math.PI * 0.5 : -Math.PI * 0.5) : (s ? Math.PI : 0), off = s ? -c : c;
+    for (let i = 0; i <= segs; i++) {
+      const a = a0 + (Math.PI * i) / segs, cx = r * Math.cos(a), sy = r * Math.sin(a);
+      pts.push(hz ? [roundNum(off + cx), roundNum(sy)] : [roundNum(cx), roundNum(off + sy)]);
+    }
+  }
+  if (pts.length) pts.push([pts[0][0], pts[0][1]]);
+  return pts;
+}
+
+function squareCornersBetween(a0, a1) {
+  const cs = [], q = Math.PI * 0.25, h = Math.PI * 0.5;
+  for (let k = Math.ceil((a0 - q) / h); k <= Math.floor((a1 - q) / h); k++) { const a = q + k * h; if (a > a0 + 1e-6 && a < a1 - 1e-6) cs.push(a); }
+  return cs;
+}
+
+function buildThermalSurfaces(od, id, angDeg, spokes, gap, outSq, inRnd) {
+  const ro = od * 0.5, ri = id * 0.5;
+  if (ro <= 0 || ri <= 0 || ri >= ro) return [];
+  const n = Math.max(1, Math.round(spokes)), step = (2 * Math.PI) / n, base = (angDeg * Math.PI) / 180;
+  const gO = gap > 0 ? Math.asin(Math.min(0.999, (gap * 0.5) / ro)) : 0;
+  const gI = gap > 0 ? Math.asin(Math.min(0.999, (gap * 0.5) / ri)) : 0;
+  const sq = (a, h) => { const c = Math.cos(a), s = Math.sin(a), r = h / Math.max(Math.abs(c), Math.abs(s)); return [roundNum(r * c), roundNum(r * s)]; };
+  const sfs = [];
+  for (let k = 0; k < n; k++) {
+    const a0 = base + k * step + gO, a1 = base + (k + 1) * step - gO;
+    if (a1 <= a0 + 1e-5) continue;
+    const b0 = base + k * step + gI, b1 = base + (k + 1) * step - gI;
+    const pts = outSq ? [a0, ...squareCornersBetween(a0, a1), a1].map((a) => sq(a, ro)) : sampleArcPoints(ro, a0, a1);
+    if (b1 <= b0 + 1e-5) { const m = (a0 + a1) * 0.5; pts.push(inRnd ? [roundNum(ri * Math.cos(m)), roundNum(ri * Math.sin(m))] : sq(m, ri)); }
+    else if (inRnd) for (const p of sampleArcPoints(ri, b1, b0)) pts.push(p);
+    else for (const b of [b0, ...squareCornersBetween(b0, b1), b1].reverse()) pts.push(sq(b, ri));
+    pts.push([pts[0][0], pts[0][1]]);
+    sfs.push([{ i: 1, pts }]);
+  }
+  return sfs;
+}
+
 function parseStandardSymbol(name, isMm) {
-  const scale = isMm ? 0.001 : INCH_TO_MM / 1000.0;
-  const s = name.trim();
+  const sc = isMm ? 0.001 : INCH_TO_MM / 1000.0, s = name.trim(), R = roundNum;
   let m;
-  if ((m = s.match(/^r(\d+(?:\.\d+)?)$/i))) {
-    const d = parseFloat(m[1]) * scale;
-    return { t: 'c', w: roundNum(d), h: roundNum(d) };
-  }
-  if ((m = s.match(/^s(\d+(?:\.\d+)?)$/i))) {
-    const w = parseFloat(m[1]) * scale;
-    return { t: 'r', w: roundNum(w), h: roundNum(w) };
-  }
-  if ((m = s.match(/^rect(\d+(?:\.\d+)?)x(\d+(?:\.\d+)?)(?:x[rc]\d+(?:\.\d+)?(?:x\d+)?)?$/i))) {
-    const w = parseFloat(m[1]) * scale;
-    const h = parseFloat(m[2]) * scale;
-    return { t: 'r', w: roundNum(w), h: roundNum(h) };
-  }
-  if ((m = s.match(/^oval(?:_[hv])?(\d+(?:\.\d+)?)x(\d+(?:\.\d+)?)$/i))) {
-    const w = parseFloat(m[1]) * scale;
-    const h = parseFloat(m[2]) * scale;
-    return { t: 'o', w: roundNum(w), h: roundNum(h) };
-  }
+  const F = (i) => parseFloat(m[i]) * sc;
+  if ((m = s.match(/^r(\d+(?:\.\d+)?)$/i))) { const d = R(F(1)); return { t: 'c', w: d, h: d }; }
+  if ((m = s.match(/^s(\d+(?:\.\d+)?)$/i))) { const w = R(F(1)); return { t: 'r', w, h: w }; }
+  if ((m = s.match(/^rect(\d+(?:\.\d+)?)x(\d+(?:\.\d+)?)(?:x[rc]\d+(?:\.\d+)?(?:x\d+)?)?$/i))) return { t: 'r', w: R(F(1)), h: R(F(2)) };
+  if ((m = s.match(/^oval(?:_[hv])?(\d+(?:\.\d+)?)x(\d+(?:\.\d+)?)$/i))) return { t: 'o', w: R(F(1)), h: R(F(2)) };
   if ((m = s.match(/^donut_[rs](\d+(?:\.\d+)?)x(\d+(?:\.\d+)?)$/i))) {
-    const od = parseFloat(m[1]) * scale;
-    const id = parseFloat(m[2]) * scale;
-    if (id > 0 && id < od) return { t: 'd', w: roundNum(od), h: roundNum(id) };
-    return { t: 'c', w: roundNum(od), h: roundNum(od) };
+    const od = F(1), id = F(2);
+    return id > 0 && id < od ? { t: 'd', w: R(od), h: R(id) } : { t: 'c', w: R(od), h: R(od) };
+  }
+  if ((m = s.match(/^(thr|ths|s_tho|s_ths|sr_ths)(\d+(?:\.\d+)?)x(\d+(?:\.\d+)?)x(-?\d+(?:\.\d+)?)x(\d+)x(\d+(?:\.\d+)?)$/i))) {
+    const k = m[1].toLowerCase(), od = F(2), id = F(3), ang = parseFloat(m[4]), sp = parseInt(m[5], 10), gap = F(6);
+    if (sp <= 0 || gap <= 0) return id > 0 && id < od ? { t: 'd', w: R(od), h: R(id) } : { t: 'c', w: R(od), h: R(od) };
+    const isR = k === 'thr' || k === 'ths';
+    const surfaces = buildThermalSurfaces(od, id, ang, sp, gap, !isR, isR || k === 'sr_ths');
+    return surfaces.length ? { t: 'poly', w: R(od), h: R(od), surfaces } : { t: 'd', w: R(od), h: R(Math.max(0, Math.min(id, od))) };
+  }
+  if ((m = s.match(/^(oct|hex_l|hex_s)(\d+(?:\.\d+)?)x(\d+(?:\.\d+)?)x(\d+(?:\.\d+)?)$/i))) {
+    const k = m[1].toLowerCase(), w = F(2), h = F(3), hw = w * 0.5, hh = h * 0.5, r = F(4);
+    const c = k === 'oct' ? Math.min(r, hw, hh) : Math.min(r, k === 'hex_l' ? hw : hh);
+    const raw = k === 'oct'
+      ? [[-hw + c, -hh], [hw - c, -hh], [hw, -hh + c], [hw, hh - c], [hw - c, hh], [-hw + c, hh], [-hw, hh - c], [-hw, -hh + c], [-hw + c, -hh]]
+      : k === 'hex_l'
+        ? [[-hw, 0], [-hw + c, -hh], [hw - c, -hh], [hw, 0], [hw - c, hh], [-hw + c, hh], [-hw, 0]]
+        : [[0, -hh], [hw, -hh + c], [hw, hh - c], [0, hh], [-hw, hh - c], [-hw, -hh + c], [0, -hh]];
+    return { t: 'poly', w: R(w), h: R(h), surfaces: [[{ i: 1, pts: raw.map(([x, y]) => [R(x), R(y)]) }]] };
+  }
+  if ((m = s.match(/^(tri|el)(\d+(?:\.\d+)?)x(\d+(?:\.\d+)?)$/i))) {
+    const w = F(2), h = F(3), hw = w * 0.5, hh = h * 0.5;
+    let pts;
+    if (m[1].toLowerCase() === 'tri') pts = [[R(-hw), R(-hh)], [R(hw), R(-hh)], [0, R(hh)], [R(-hw), R(-hh)]];
+    else { pts = []; for (let i = 0; i <= 32; i++) { const a = (2 * Math.PI * i) / 32; pts.push([R(hw * Math.cos(a)), R(hh * Math.sin(a))]); } }
+    return { t: 'poly', w: R(w), h: R(h), surfaces: [[{ i: 1, pts }]] };
+  }
+  if ((m = s.match(/^(bfr|bfs)(\d+(?:\.\d+)?)$/i))) {
+    const d = F(2), r = d * 0.5, isR = m[1].toLowerCase() === 'bfr', rr = R(r);
+    const q1 = isR ? [[0, 0], ...sampleArcPoints(r, 0, Math.PI * 0.5), [0, 0]] : [[0, 0], [rr, 0], [rr, rr], [0, rr], [0, 0]];
+    const q3 = isR ? [[0, 0], ...sampleArcPoints(r, Math.PI, Math.PI * 1.5), [0, 0]] : [[0, 0], [-rr, 0], [-rr, -rr], [0, -rr], [0, 0]];
+    return { t: 'poly', w: R(d), h: R(d), surfaces: [[{ i: 1, pts: q1 }], [{ i: 1, pts: q3 }]] };
+  }
+  if ((m = s.match(/^(rc_donut|donut_rc|oval_donut|donut_o)(\d+(?:\.\d+)?)x(\d+(?:\.\d+)?)x(\d+(?:\.\d+)?)(?:x[rc]\d+(?:\.\d+)?(?:x\d+)?)?$/i))) {
+    const isO = !m[1].toLowerCase().includes('rc'), ow = F(2), oh = F(3), lw = F(4);
+    const mk = (w, h) => (isO ? buildObroundPoints(w, h) : buildRectPoints(w * 0.5, h * 0.5));
+    const cs = [{ i: 1, pts: mk(ow, oh) }];
+    if (ow - 2 * lw > 1e-5 && oh - 2 * lw > 1e-5) cs.push({ i: 0, pts: mk(ow - 2 * lw, oh - 2 * lw) });
+    return { t: 'poly', w: R(ow), h: R(oh), surfaces: [cs] };
   }
   return { t: 'custom', name: s };
 }
@@ -772,35 +937,72 @@ function parseSurfaceContours(lines, startIdx, unitScale) {
   return [contours, i];
 }
 
+function isCenteredAxisRectContour(cs) {
+  if (!cs || cs.length !== 1 || cs[0].i !== 1) return false;
+  const raw = cs[0].pts;
+  if (!raw || raw.length < 4 || raw.length > 5) return false;
+  const pts = raw.length === 5 && Math.abs(raw[0][0] - raw[4][0]) < 1e-4 && Math.abs(raw[0][1] - raw[4][1]) < 1e-4 ? raw.slice(0, 4) : raw;
+  if (pts.length !== 4) return false;
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  for (const [x, y] of pts) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  if (Math.abs(x0 + x1) > 1e-3 || Math.abs(y0 + y1) > 1e-3 || x1 - x0 <= 1e-4 || y1 - y0 <= 1e-4) return false;
+  return pts.every(([x, y]) => (Math.abs(x - x0) < 1e-3 || Math.abs(x - x1) < 1e-3) && (Math.abs(y - y0) < 1e-3 || Math.abs(y - y1) < 1e-3));
+}
+
+function transformContoursLocal(cs, ox, oy, rot, mx) {
+  return cs.map((c) => ({ i: c.i, pts: c.pts.map(([lx, ly]) => { const [rx, ry] = rotatePoint(lx, ly, rot, mx); return [roundNum(ox + rx), roundNum(oy + ry)]; }) }));
+}
+
 function parseCustomSymbol(text) {
-  const lines = text.split(/\r?\n/);
-  const isMm = detectOdbUnitsIsMm(lines);
-  const scale = isMm ? 1.0 : INCH_TO_MM;
-  const polys = [];
-  const xs = [];
-  const ys = [];
-  let i = 0;
-  while (i < lines.length) {
+  const lines = text.split(/\r?\n/), isMm = detectOdbUnitsIsMm(lines), sc = isMm ? 1.0 : INCH_TO_MM;
+  const st = new Map(), surfaces = [], pads = [], segs = [], arcs = [];
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  const exp = (x, y, r = 0) => {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (x - r < x0) x0 = x - r; if (x + r > x1) x1 = x + r;
+    if (y - r < y0) y0 = y - r; if (y + r > y1) y1 = y + r;
+  };
+  for (let i = 0; i < lines.length; i++) {
     const ln = lines[i].trim();
-    if (ln.startsWith('S ')) {
-      const [contours, nextI] = parseSurfaceContours(lines, i, scale);
+    if (!ln) continue;
+    const semi = ln.indexOf(';'), h = (semi >= 0 ? ln.slice(0, semi) : ln).trim().split(/\s+/);
+    const F = (k) => parseFloat(h[k]) * sc;
+    if (ln[0] === '$' && h.length >= 2) {
+      const idx = parseInt(h[0].slice(1), 10);
+      if (!Number.isNaN(idx)) st.set(idx, parseStandardSymbol(h[1], isMm));
+    } else if (ln.startsWith('S ')) {
+      const [cs, nextI] = parseSurfaceContours(lines, i, sc);
       i = nextI;
-      for (const c of contours) {
-        if (c.i === 1) {
-          polys.push(c.pts);
-          for (const [px, py] of c.pts) {
-            xs.push(px);
-            ys.push(py);
-          }
-        }
+      if ((h.length <= 1 || h[1] === 'P') && cs.length) {
+        surfaces.push(cs);
+        for (const c of cs) for (const [px, py] of c.pts) exp(px, py);
       }
+    } else if (ln.startsWith('P ') && h.length >= 7 && h[4] === 'P') {
+      const px = F(1), py = F(2), [rot, mx] = parseOrient(h.slice(6));
+      const sym = st.get(parseInt(h[3], 10)) || { t: 'c', w: 0.2, h: 0.2 };
+      if (sym.t === 'poly' && sym.surfaces) {
+        for (const sf of sym.surfaces) {
+          const xf = transformContoursLocal(sf, px, py, rot, mx);
+          surfaces.push(xf);
+          for (const c of xf) for (const [cx, cy] of c.pts) exp(cx, cy);
+        }
+      } else if (sym.t !== 'custom') {
+        pads.push({ x: px, y: py, t: sym.t, w: sym.w, h: sym.h, rot, mirrorX: mx });
+        exp(px, py, Math.max(sym.w, sym.h) * 0.5);
+      }
+    } else if (ln.startsWith('L ') && h.length >= 7 && h[6] === 'P') {
+      const xs = F(1), ys = F(2), xe = F(3), ye = F(4), w = (st.get(parseInt(h[5], 10)) || { w: 0.1 }).w || 0.1;
+      segs.push({ xs, ys, xe, ye, w }); exp(xs, ys, w * 0.5); exp(xe, ye, w * 0.5);
+    } else if (ln.startsWith('A ') && h.length >= 10 && h[8] === 'P') {
+      const xs = F(1), ys = F(2), xe = F(3), ye = F(4), xc = F(5), yc = F(6);
+      const cw = h.length > 10 && h[10] === 'Y' ? 1 : 0, w = (st.get(parseInt(h[7], 10)) || { w: 0.1 }).w || 0.1;
+      arcs.push({ xs, ys, xe, ye, xc, yc, cw, w }); exp(xs, ys, w * 0.5); exp(xe, ye, w * 0.5);
+      for (const [ax, ay] of interpolateArc(xs, ys, xe, ye, xc, yc, cw === 1)) exp(ax, ay, w * 0.5);
     }
-    i++;
   }
-  if (xs.length && ys.length) {
-    const w = Math.max(...xs) - Math.min(...xs);
-    const h = Math.max(...ys) - Math.min(...ys);
-    return { t: 'r', w: roundNum(Math.max(w, 0.05)), h: roundNum(Math.max(h, 0.05)), polys };
+  if ((surfaces.length || pads.length || segs.length || arcs.length) && Number.isFinite(x0)) {
+    const isCenteredRect = surfaces.length === 1 && !pads.length && !segs.length && !arcs.length && isCenteredAxisRectContour(surfaces[0]);
+    return { t: 'custom_geom', w: roundNum(Math.max(x1 - x0, 0.05)), h: roundNum(Math.max(y1 - y0, 0.05)), surfaces, pads, lines: segs, arcs, isCenteredRect };
   }
   return { t: 'c', w: 0.2, h: 0.2 };
 }
@@ -823,11 +1025,18 @@ function rotatePoint(x, y, cwDeg, mirrorX = false) {
   return [rx * c - y * s, rx * s + y * c];
 }
 
+function normalizeDeg(deg) {
+  let d = deg % 360;
+  if (d < 0) d += 360;
+  return d;
+}
+
 function parseMatrix(text) {
   const steps = [];
   const layers = [];
   let curType = null;
   let cur = {};
+  let layerOrder = 0;
   for (const raw of text.split(/\r?\n/)) {
     const ln = raw.trim();
     if (ln.startsWith('STEP {')) {
@@ -838,7 +1047,14 @@ function parseMatrix(text) {
       cur = {};
     } else if (ln === '}' && curType) {
       if (curType === 'STEP' && cur.NAME) steps.push(cur.NAME);
-      else if (curType === 'LAYER' && cur.NAME) layers.push(cur);
+      else if (curType === 'LAYER' && cur.NAME) {
+        const parsedRow = cur.ROW !== undefined ? Number(cur.ROW) : NaN;
+        layers.push({
+          layer: cur,
+          row: Number.isFinite(parsedRow) ? parsedRow : Infinity,
+          order: layerOrder++,
+        });
+      }
       curType = null;
       cur = {};
     } else if (curType && ln.includes('=')) {
@@ -846,7 +1062,69 @@ function parseMatrix(text) {
       cur[ln.slice(0, idx).trim()] = ln.slice(idx + 1).trim();
     }
   }
-  return [steps, layers];
+  layers.sort((a, b) => (a.row !== b.row ? a.row - b.row : a.order - b.order));
+  return [steps, layers.map((entry) => entry.layer)];
+}
+
+const MAX_STEP_REPEAT_DEPTH = 8;
+const MAX_STEP_REPEAT_INSTANCES = 4096;
+
+function parseStepHdr(text) {
+  const lines = String(text || '').split(/\r?\n/), scale = detectOdbUnitsIsMm(lines) ? 1.0 : INCH_TO_MM;
+  let xDatum = 0, yDatum = 0, cur = null;
+  const stepRepeats = [];
+  for (const raw of lines) {
+    const ln = raw.trim();
+    if (!ln || ln[0] === '#') continue;
+    if (ln.startsWith('STEP-REPEAT {')) { cur = {}; continue; }
+    if (ln === '}' && cur) {
+      if (cur.NAME) {
+        const nx = cur.NX !== undefined ? parseInt(cur.NX, 10) : 1;
+        const ny = cur.NY !== undefined ? parseInt(cur.NY, 10) : 1;
+        stepRepeats.push({
+          name: cur.NAME, x: (parseFloat(cur.X) || 0) * scale, y: (parseFloat(cur.Y) || 0) * scale,
+          dx: (parseFloat(cur.DX) || 0) * scale, dy: (parseFloat(cur.DY) || 0) * scale,
+          nx: Number.isFinite(nx) ? nx : 1, ny: Number.isFinite(ny) ? ny : 1,
+          angle: parseFloat(cur.ANGLE) || 0,
+          mirror: String(cur.MIRROR || '').toUpperCase() === 'YES',
+          flip: String(cur.FLIP || '').toUpperCase() === 'YES',
+        });
+      }
+      cur = null;
+    } else if (ln.includes('=')) {
+      const idx = ln.indexOf('='), k = ln.slice(0, idx).trim().toUpperCase(), v = ln.slice(idx + 1).trim();
+      if (cur) cur[k] = v;
+      else if (k === 'X_DATUM' && Number.isFinite(parseFloat(v))) xDatum = parseFloat(v) * scale;
+      else if (k === 'Y_DATUM' && Number.isFinite(parseFloat(v))) yDatum = parseFloat(v) * scale;
+    }
+  }
+  return { xDatum, yDatum, stepRepeats };
+}
+
+function makeIdentityTransform() {
+  return { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0, rotDeg: 0, mirrorX: false, flip: false, isIdentity: true };
+}
+
+function makeStepRepeatTransform(px, py, ang, mx, fl, dx0, dy0) {
+  const rad = (-ang * Math.PI) / 180.0, cos = Math.cos(rad), sin = Math.sin(rad), sx = mx ? -1 : 1;
+  const a = sx * cos, b = -sin, c = sx * sin, d = cos;
+  return { a, b, c, d, tx: px - (a * dx0 + b * dy0), ty: py - (c * dx0 + d * dy0), rotDeg: normalizeDeg(ang), mirrorX: Boolean(mx), flip: Boolean(fl), isIdentity: false };
+}
+
+function composeStepTransforms(p, l) {
+  if (p.isIdentity) return l;
+  if (l.isIdentity) return p;
+  const a = p.a * l.a + p.b * l.c, b = p.a * l.b + p.b * l.d, c = p.c * l.a + p.d * l.c, d = p.c * l.b + p.d * l.d;
+  const mx = (a * d - b * c) < 0;
+  return {
+    a, b, c, d, tx: p.a * l.tx + p.b * l.ty + p.tx, ty: p.c * l.tx + p.d * l.ty + p.ty,
+    rotDeg: normalizeDeg((-(mx ? Math.atan2(-c, -a) : Math.atan2(c, a)) * 180.0) / Math.PI),
+    mirrorX: mx, flip: p.flip !== l.flip, isIdentity: false,
+  };
+}
+
+function applyStepTransformPt(m, x, y) {
+  return [roundNum(m.a * x + m.b * y + m.tx), roundNum(m.c * x + m.d * y + m.ty)];
 }
 
 function parseEdaData(text) {
@@ -1106,7 +1384,7 @@ function parseOdbComponents(text, side, packages, netNames, odbBomOut = null) {
   return comps;
 }
 
-function parseLayerFeatures(text, layerName, layerType, featToNetArr, featViaSet, customSymbols) {
+function parseLayerFeatures(text, layerName, layerType, featToNetArr, featViaSet, customSymbols, customSymbolsLower = null) {
   const lines = text.split(/\r?\n/);
   const isMm = detectOdbUnitsIsMm(lines);
   const scale = isMm ? 1.0 : INCH_TO_MM;
@@ -1136,7 +1414,10 @@ function parseLayerFeatures(text, layerName, layerType, featToNetArr, featViaSet
         const idx = parseInt(parts[0].slice(1), 10);
         let parsed = parseStandardSymbol(parts[1], isMm);
         if (parsed.t === 'custom') {
-          parsed = customSymbols.get(parts[1]) || { t: 'c', w: 0.25, h: 0.25 };
+          parsed =
+            customSymbols.get(parts[1]) ||
+            (customSymbolsLower ? customSymbolsLower.get(parts[1].toLowerCase()) : null) ||
+            { t: 'c', w: 0.25, h: 0.25 };
         }
         symTable.set(idx, parsed);
       }
@@ -1172,9 +1453,8 @@ function parseLayerFeatures(text, layerName, layerType, featToNetArr, featViaSet
           const x = parseFloat(head[1]) * scale;
           const y = parseFloat(head[2]) * scale;
           const symIdx = parseInt(head[3], 10);
-          const [rotDeg] = parseOrient(head.slice(6));
+          const [rotDeg, mirrorX] = parseOrient(head.slice(6));
           const sym = symTable.get(symIdx) || { t: 'c', w: 0.2, h: 0.2 };
-          const st = sym.t === 'c' ? 0 : sym.t === 'r' ? 1 : sym.t === 'd' ? 3 : 2;
           let isVia = isDrillLayer || (featViaSet !== null && featViaSet.has(featIdx));
           if (!isVia && padUsageToken !== null && attrStr && attrStr.includes(padUsageToken)) {
             const attrTokens = attrStr.split(',');
@@ -1182,7 +1462,22 @@ function parseLayerFeatures(text, layerName, layerType, featToNetArr, featViaSet
               if (attrTokens[a].trim() === padUsageToken) { isVia = true; break; }
             }
           }
-          pads.push([roundNum(x), roundNum(y), st, sym.w, sym.h, roundNum(rotDeg, 1), netIdx, isVia ? 1 : 0]);
+          const via = isVia ? 1 : 0;
+          if (sym.t === 'poly' && sym.surfaces) {
+            for (const sf of sym.surfaces) polys.push({ n: netIdx, c: transformContoursLocal(sf, x, y, rotDeg, mirrorX) });
+          } else if (sym.t === 'custom_geom') {
+            const rp = (lx, ly) => { const [rx, ry] = rotatePoint(lx, ly, rotDeg, mirrorX); return [roundNum(x + rx), roundNum(y + ry)]; };
+            for (const sf of sym.surfaces) polys.push({ n: netIdx, c: transformContoursLocal(sf, x, y, rotDeg, mirrorX) });
+            for (const cp of sym.pads) {
+              const [px, py] = rp(cp.x, cp.y), er = normalizeDeg(mirrorX ? (rotDeg - cp.rot) : (rotDeg + cp.rot));
+              pads.push([px, py, cp.t === 'c' ? 0 : cp.t === 'r' ? 1 : cp.t === 'd' ? 3 : 2, cp.w, cp.h, roundNum(er, 1), netIdx, via]);
+            }
+            for (const cl of sym.lines) segs.push([...rp(cl.xs, cl.ys), ...rp(cl.xe, cl.ye), cl.w, netIdx]);
+            for (const ca of sym.arcs) arcs.push([...rp(ca.xs, ca.ys), ...rp(ca.xe, ca.ye), ...rp(ca.xc, ca.yc), mirrorX ? (ca.cw ? 0 : 1) : ca.cw, ca.w, netIdx]);
+            if (sym.isCenteredRect) pads.push([roundNum(x), roundNum(y), 1, sym.w, sym.h, roundNum(rotDeg, 1), netIdx, via]);
+          } else {
+            pads.push([roundNum(x), roundNum(y), sym.t === 'c' ? 0 : sym.t === 'r' ? 1 : sym.t === 'd' ? 3 : 2, sym.w, sym.h, roundNum(rotDeg, 1), netIdx, via]);
+          }
         }
       }
       featIdx++;
@@ -1228,7 +1523,7 @@ function parseLayerFeatures(text, layerName, layerType, featToNetArr, featViaSet
         polys.push({ n: netIdx, c: contours });
       }
       featIdx++;
-    } else if (c0 === 84 && ln.charCodeAt(1) === 32) { // 'T '
+    } else if ((c0 === 84 || c0 === 66) && ln.charCodeAt(1) === 32) { // 'T ' text or 'B ' barcode
       featIdx++;
     }
     i++;
@@ -1272,7 +1567,7 @@ async function isOdbZipFile(file) {
       return false;
     }
     const zip = await parseZip(buf);
-    return zip.names.some((n) => n.toLowerCase() === 'matrix/matrix' || n.toLowerCase().endsWith('/matrix/matrix'));
+    return zip.names.some((n) => /^(?:.*\/)?matrix\/matrix(?:\.z)?$/i.test(n));
   } catch (err) {
     if (isResourceLimitError(err)) throw err;
     return false;
@@ -1283,6 +1578,7 @@ async function parseOdbFile(file) {
   const buf = await file.arrayBuffer();
   const low = file.name.toLowerCase();
   const decoder = new TextDecoder('utf-8');
+  const odbBudget = createDecompressionBudget(MAX_DECOMPRESSED_BYTES);
 
   let memberNames = [];
   let readMember;
@@ -1290,16 +1586,28 @@ async function parseOdbFile(file) {
   if (low.endsWith('.zip')) {
     const zip = await parseZip(buf);
     memberNames = zip.names;
-    readMember = (name) => zip.readText(name);
+    readMember = async (name) => {
+      const b = await zip.readBytes(name);
+      if (!b) return null;
+      const out = /\.z$/i.test(name) ? await decompressOdbMemberBytes(b, name, odbBudget) : b;
+      return decoder.decode(out);
+    };
   } else {
     const raw = new Uint8Array(buf);
     const isGzip = raw.length >= 2 && raw[0] === 0x1f && raw[1] === 0x8b;
-    const tarBytes = isGzip ? await decompressStreamBytes(raw, 'gzip') : raw;
+    const isUnixZ = raw.length >= 2 && raw[0] === 0x1f && raw[1] === 0x9d;
+    const tarBytes = isGzip
+      ? await decompressStreamBytes(raw, 'gzip', odbBudget, file.name)
+      : isUnixZ
+        ? decompressUnixLzw(raw, odbBudget, file.name)
+        : raw;
     const tarMap = parseTar(tarBytes);
     memberNames = Array.from(tarMap.keys());
     readMember = async (name) => {
       const b = tarMap.get(name);
-      return b ? decoder.decode(b) : null;
+      if (!b) return null;
+      const out = /\.z$/i.test(name) ? await decompressOdbMemberBytes(b, name, odbBudget) : b;
+      return decoder.decode(out);
     };
   }
 
@@ -1338,8 +1646,7 @@ async function parseOdbFile(file) {
       }
     }
   };
-  const findPath = (relPath) => {
-    const rel = normalizeMemberPath(relPath);
+  const findExactPath = (rel) => {
     if (normSet.has(rel)) return rel;
     ensureSuffixMap();
     const exactSuffix = suffixMap.get(rel);
@@ -1352,6 +1659,10 @@ async function parseOdbFile(file) {
     if (lowerSuffix !== undefined) return lowerSuffix;
     return null;
   };
+  const findPath = (relPath) => {
+    const rel = normalizeMemberPath(relPath);
+    return findExactPath(rel) || findExactPath(`${rel}.z`) || findExactPath(`${rel}.Z`);
+  };
   const readRel = async (relPath) => {
     const hit = findPath(relPath);
     return hit ? await readMember(hit) : null;
@@ -1360,13 +1671,11 @@ async function parseOdbFile(file) {
   const matrixTxt = await readRel('matrix/matrix');
   if (!matrixTxt) throw new Error(`No matrix/matrix found inside ODB++ archive ${file.name}`);
   const [steps, matrixLayers] = parseMatrix(matrixTxt);
-  const boardStep = steps.find((s) => !s.toLowerCase().startsWith('panel')) || steps[0] || '';
-  const stepPrefix = boardStep ? `steps/${boardStep}/` : '';
 
   const symbolEntries = [];
   for (const m of memberNames) {
     const ml = m.toLowerCase();
-    if ((ml.startsWith('symbols/') || ml.includes('/symbols/')) && ml.endsWith('/features')) {
+    if ((ml.startsWith('symbols/') || ml.includes('/symbols/')) && (ml.endsWith('/features') || ml.endsWith('/features.z'))) {
       const symName = m.slice(ml.indexOf('symbols/') + 8).split('/')[0];
       symbolEntries.push({ member: m, symName });
     }
@@ -1377,28 +1686,26 @@ async function parseOdbFile(file) {
     (entry) => readMember(entry.member)
   );
   const customSymbols = new Map();
+  const customSymbolsLower = new Map();
   for (let i = 0; i < symbolEntries.length; i++) {
     const txt = symbolTexts[i];
-    if (txt) customSymbols.set(symbolEntries[i].symName, parseCustomSymbol(txt));
-  }
-
-  const profileTxt = await readRel(`${stepPrefix}profile`);
-  let profileContours = [];
-  if (profileTxt) {
-    const plines = profileTxt.split(/\r?\n/);
-    const pIsMm = detectOdbUnitsIsMm(plines);
-    const pScale = pIsMm ? 1.0 : INCH_TO_MM;
-    for (let idx = 0; idx < plines.length; idx++) {
-      if (plines[idx].trim().startsWith('S ')) {
-        [profileContours] = parseSurfaceContours(plines, idx, pScale);
-        break;
-      }
+    if (txt) {
+      const parsedSym = parseCustomSymbol(txt);
+      customSymbols.set(symbolEntries[i].symName, parsedSym);
+      customSymbolsLower.set(symbolEntries[i].symName.toLowerCase(), parsedSym);
     }
   }
 
-  const edaTxt = (await readRel(`${stepPrefix}eda/data`)) || '';
-  const { netNames: rawNetNames, featToNetByLayer, featViaByLayer, packages } = parseEdaData(edaTxt);
-  const netNames = rawNetNames.length ? rawNetNames : ['$NONE$'];
+  const stepHdrTexts = await mapWithConcurrency(steps, ZIP_DECOMPRESS_CONCURRENCY, (s) => readRel(`steps/${s}/stephdr`));
+  const stepHdrByLower = new Map(), stepCanonicalByLower = new Map(), refSteps = new Set(), srSteps = [];
+  for (let i = 0; i < steps.length; i++) {
+    const s = steps[i], low = s.toLowerCase(), h = stepHdrTexts[i] ? parseStepHdr(stepHdrTexts[i]) : { xDatum: 0, yDatum: 0, stepRepeats: [] };
+    stepHdrByLower.set(low, h); stepCanonicalByLower.set(low, s);
+    if (h.stepRepeats.length) { srSteps.push(s); for (const sr of h.stepRepeats) refSteps.add(sr.name.toLowerCase()); }
+  }
+  const boardStep = srSteps.length
+    ? (srSteps.find((s) => !refSteps.has(s.toLowerCase())) || srSteps[0])
+    : (steps.find((s) => !s.toLowerCase().startsWith('panel')) || steps[0] || '');
 
   const copperTypes = new Set(['SIGNAL', 'POWER_GROUND', 'MIXED']);
   const copperPositions = [];
@@ -1407,80 +1714,174 @@ async function parseOdbFile(file) {
   });
   const firstCopperPos = copperPositions.length ? copperPositions[0] : null;
   const lastCopperPos = copperPositions.length ? copperPositions[copperPositions.length - 1] : null;
+  const skippedTypes = new Set(['COMPONENT', 'DIELECTRIC']);
 
-  const components = [];
-  const odbBom = Object.create(null);
-  const seenCompLayers = new Set();
-  for (const [sideLyr, sideLbl] of [['comp_+_top', 'top'], ['comp_+_bot', 'bot']]) {
-    const compTxt = await readRel(`${stepPrefix}layers/${sideLyr}/components`);
-    if (compTxt) {
-      seenCompLayers.add(sideLyr);
-      components.push(...parseOdbComponents(compTxt, sideLbl, packages, netNames, odbBom));
+  const stepDataCache = new Map();
+  const loadStepData = async (stepName) => {
+    const key = String(stepName || '').toLowerCase();
+    if (stepDataCache.has(key)) return stepDataCache.get(key);
+    const canon = stepCanonicalByLower.get(key) || stepName;
+    const sp = canon ? `steps/${canon}/` : '';
+    let hdr = stepHdrByLower.get(key);
+    if (!hdr) {
+      const ht = canon ? await readRel(`${sp}stephdr`) : null;
+      hdr = ht ? parseStepHdr(ht) : { xDatum: 0, yDatum: 0, stepRepeats: [] };
+      stepHdrByLower.set(key, hdr);
     }
-  }
+    const pTxt = await readRel(`${sp}profile`);
+    const sProf = [];
+    if (pTxt) {
+      const pl = pTxt.split(/\r?\n/), ps = detectOdbUnitsIsMm(pl) ? 1.0 : INCH_TO_MM;
+      for (let i = 0; i < pl.length; i++) {
+        if (pl[i].trim().startsWith('S ')) {
+          const [cs, ni] = parseSurfaceContours(pl, i, ps);
+          for (const c of cs) sProf.push(c);
+          i = ni;
+        }
+      }
+    }
+    const { netNames: rawNets, featToNetByLayer, featViaByLayer, packages } = parseEdaData((await readRel(`${sp}eda/data`)) || '');
+    const sNets = rawNets.length ? rawNets : ['$NONE$'];
+    const sComps = [], sBom = Object.create(null), seenC = new Set();
+    for (const [sl, side] of [['comp_+_top', 'top'], ['comp_+_bot', 'bot']]) {
+      const ct = await readRel(`${sp}layers/${sl}/components`);
+      if (ct) { seenC.add(sl); sComps.push(...parseOdbComponents(ct, side, packages, sNets, sBom)); }
+    }
+    for (let mi = 0; mi < matrixLayers.length; mi++) {
+      const ml = matrixLayers[mi], ln = ml.NAME || '';
+      if ((ml.TYPE || '').toUpperCase() !== 'COMPONENT' || !ln || seenC.has(ln.toLowerCase())) continue;
+      const ct = await readRel(`${sp}layers/${ln}/components`);
+      if (ct) { seenC.add(ln.toLowerCase()); sComps.push(...parseOdbComponents(ct, inferComponentSide(ln, mi, firstCopperPos, lastCopperPos), packages, sNets, sBom)); }
+    }
+    const cands = [];
+    for (let mi = 0; mi < matrixLayers.length; mi++) {
+      const ml = matrixLayers[mi], lt = (ml.TYPE || '').toUpperCase(), ln = ml.NAME || '';
+      if (!ln || skippedTypes.has(lt)) continue;
+      const fp = findPath(`${sp}layers/${ln}/features`);
+      if (fp) cands.push({ mi, lt, ln, low: ln.toLowerCase(), fp });
+    }
+    const pGeoms = await mapWithConcurrency(cands, ZIP_DECOMPRESS_CONCURRENCY, async (c) => {
+      const ft = await readMember(c.fp);
+      return ft ? parseLayerFeatures(ft, c.ln, c.lt, featToNetByLayer.get(c.low) || null, featViaByLayer.get(c.low) || null, customSymbols, customSymbolsLower) : null;
+    });
+    const geoms = new Map();
+    for (let i = 0; i < cands.length; i++) if (pGeoms[i]) geoms.set(cands[i].mi, pGeoms[i]);
+    const data = { hdr, profile: sProf, rawNetNames: rawNets, netNames: sNets, components: sComps, odbBom: sBom, geoms };
+    stepDataCache.set(key, data);
+    return data;
+  };
+
+  const rootData = await loadStepData(boardStep);
+  const netNames = rootData.rawNetNames.length ? rootData.rawNetNames.slice() : ['$NONE$'];
+  const netMap = new Map();
+  for (let i = 0; i < netNames.length; i++) if (!netMap.has(netNames[i])) netMap.set(netNames[i], i);
+  const internNet = (nm) => {
+    const k = nm || '$NONE$', ex = netMap.get(k);
+    if (ex !== undefined) return ex;
+    const idx = netNames.length;
+    netNames.push(k); netMap.set(k, idx);
+    return idx;
+  };
+
+  const profileContours = [], components = [], odbBom = Object.create(null);
+  const layerBuckets = matrixLayers.map(() => ({ pads: [], lines: [], arcs: [], polys: [] }));
+  let instCount = 0;
+  const pushAll = (dst, src) => { for (let k = 0; k < src.length; k++) dst.push(src[k]); };
+  const flattenStep = async (stepName, tf, depth, stack) => {
+    if (depth > MAX_STEP_REPEAT_DEPTH) throw createResourceLimitError(`ODB++ STEP-REPEAT recursion depth exceeds maximum (${MAX_STEP_REPEAT_DEPTH}).`);
+    const key = String(stepName || '').toLowerCase();
+    if (stack.has(key)) throw new Error(`Cyclic ODB++ STEP-REPEAT reference detected for step "${stepName}".`);
+    if (++instCount > MAX_STEP_REPEAT_INSTANCES) throw createResourceLimitError(`ODB++ STEP-REPEAT instance count exceeds maximum (${MAX_STEP_REPEAT_INSTANCES}).`);
+    stack.add(key);
+    try {
+      const sd = await loadStepData(stepName);
+      const nMap = new Array(sd.netNames.length);
+      let idNet = true;
+      for (let i = 0; i < sd.netNames.length; i++) { const g = internNet(sd.netNames[i]); nMap[i] = g; if (g !== i) idNet = false; }
+      const mNet = (ni) => (ni >= 0 && ni < nMap.length ? nMap[ni] : 0);
+      const xp = (x, y) => applyStepTransformPt(tf, x, y);
+      const id = tf.isIdentity;
+
+      if (id) pushAll(profileContours, sd.profile);
+      else for (const c of sd.profile) profileContours.push({ i: c.i, pts: c.pts.map(([x, y]) => xp(x, y)) });
+
+      for (const ref of Object.keys(sd.odbBom)) if (!isUnsafeKey(ref) && !Object.prototype.hasOwnProperty.call(odbBom, ref)) odbBom[ref] = sd.odbBom[ref];
+
+      if (id) pushAll(components, sd.components);
+      else for (const co of sd.components) {
+        const [nx, ny] = xp(co.x, co.y), np = co.poly.map(([x, y]) => xp(x, y));
+        let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity;
+        for (const [x, y] of np) { if (x < bx0) bx0 = x; if (x > bx1) bx1 = x; if (y < by0) by0 = y; if (y > by1) by1 = y; }
+        components.push({
+          refdes: co.refdes, side: tf.flip ? (co.side === 'top' ? 'bot' : 'top') : co.side,
+          x: nx, y: ny, rot: roundNum(normalizeDeg(tf.mirrorX ? (tf.rotDeg - co.rot) : (tf.rotDeg + co.rot)), 2),
+          pkg: co.pkg, part: co.part, bbox: [roundNum(bx0), roundNum(by0), roundNum(bx1), roundNum(by1)],
+          poly: np, pins: co.pins.map((pn) => { const [px, py] = xp(pn.x, pn.y); return { pin: pn.pin, x: px, y: py, net: pn.net }; }),
+          nets: co.nets.slice(),
+        });
+      }
+
+      for (const [mi, g] of sd.geoms.entries()) {
+        const bk = layerBuckets[mi];
+        if (id && idNet) { pushAll(bk.pads, g.pads); pushAll(bk.lines, g.lines); pushAll(bk.arcs, g.arcs); pushAll(bk.polys, g.polys); continue; }
+        for (const p of g.pads) {
+          const [nx, ny] = id ? [p[0], p[1]] : xp(p[0], p[1]);
+          bk.pads.push([nx, ny, p[2], p[3], p[4], id ? p[5] : roundNum(normalizeDeg(tf.mirrorX ? (tf.rotDeg - p[5]) : (tf.rotDeg + p[5])), 1), mNet(p[6]), p[7]]);
+        }
+        for (const s of g.lines) {
+          const [xs, ys] = id ? [s[0], s[1]] : xp(s[0], s[1]), [xe, ye] = id ? [s[2], s[3]] : xp(s[2], s[3]);
+          bk.lines.push([xs, ys, xe, ye, s[4], mNet(s[5])]);
+        }
+        for (const a of g.arcs) {
+          const [xs, ys] = id ? [a[0], a[1]] : xp(a[0], a[1]), [xe, ye] = id ? [a[2], a[3]] : xp(a[2], a[3]), [xc, yc] = id ? [a[4], a[5]] : xp(a[4], a[5]);
+          bk.arcs.push([xs, ys, xe, ye, xc, yc, tf.mirrorX ? (a[6] ? 0 : 1) : a[6], a[7], mNet(a[8])]);
+        }
+        for (const po of g.polys) bk.polys.push({ n: mNet(po.n), c: id ? po.c : po.c.map((ct) => ({ i: ct.i, pts: ct.pts.map(([x, y]) => xp(x, y)) })) });
+      }
+
+      for (const sr of sd.hdr.stepRepeats) {
+        if (sr.nx <= 0 || sr.ny <= 0) continue;
+        if (sr.nx * sr.ny > MAX_STEP_REPEAT_INSTANCES) throw createResourceLimitError(`ODB++ STEP-REPEAT grid exceeds maximum instances (${MAX_STEP_REPEAT_INSTANCES}).`);
+        const ch = (await loadStepData(sr.name)).hdr;
+        for (let iy = 0; iy < sr.ny; iy++) for (let ix = 0; ix < sr.nx; ix++) {
+          await flattenStep(sr.name, composeStepTransforms(tf, makeStepRepeatTransform(sr.x + ix * sr.dx, sr.y + iy * sr.dy, sr.angle, sr.mirror, sr.flip, ch.xDatum, ch.yDatum)), depth + 1, stack);
+        }
+      }
+    } finally {
+      stack.delete(key);
+    }
+  };
+
+  await flattenStep(boardStep, makeIdentityTransform(), 0, new Set());
+
+  const parseableCopperNames = [];
   for (let mIdx = 0; mIdx < matrixLayers.length; mIdx++) {
     const ml = matrixLayers[mIdx];
     const ltype = (ml.TYPE || '').toUpperCase();
     const lname = ml.NAME || '';
-    if (ltype !== 'COMPONENT' || !lname || seenCompLayers.has(lname.toLowerCase())) continue;
-    const compTxt = await readRel(`${stepPrefix}layers/${lname}/components`);
-    if (compTxt) {
-      seenCompLayers.add(lname.toLowerCase());
-      const sideLbl = inferComponentSide(lname, mIdx, firstCopperPos, lastCopperPos);
-      components.push(...parseOdbComponents(compTxt, sideLbl, packages, netNames, odbBom));
-    }
-  }
-
-  const skippedTypes = new Set(['COMPONENT', 'DIELECTRIC']);
-  const parseableCopperNames = [];
-  for (const ml of matrixLayers) {
-    const ltype = (ml.TYPE || '').toUpperCase();
-    const lname = ml.NAME || '';
-    if (copperTypes.has(ltype) && findPath(`${stepPrefix}layers/${lname}/features`)) {
+    const geom = layerBuckets[mIdx];
+    const hasGeom = geom.pads.length > 0 || geom.lines.length > 0 || geom.arcs.length > 0 || geom.polys.length > 0;
+    if (copperTypes.has(ltype) && hasGeom) {
       parseableCopperNames.push(lname);
     }
   }
   const topCopperName = parseableCopperNames[0] || '';
   const botCopperName = parseableCopperNames.length >= 2 ? parseableCopperNames[parseableCopperNames.length - 1] : '';
 
-  const layerCandidates = [];
-  for (let mIdx = 0; mIdx < matrixLayers.length; mIdx++) {
-    const ml = matrixLayers[mIdx];
-    const ltype = (ml.TYPE || '').toUpperCase();
-    const lname = ml.NAME || '';
-    if (!lname || skippedTypes.has(ltype)) continue;
-    const featPath = findPath(`${stepPrefix}layers/${lname}/features`);
-    if (!featPath) continue;
-    layerCandidates.push({ mIdx, ml, ltype, lname, lnameLow: lname.toLowerCase(), featPath });
-  }
-  const parsedLayerGeoms = await mapWithConcurrency(
-    layerCandidates,
-    ZIP_DECOMPRESS_CONCURRENCY,
-    async (cand) => {
-      const featTxt = await readMember(cand.featPath);
-      if (!featTxt) return null;
-      return parseLayerFeatures(
-        featTxt,
-        cand.lname,
-        cand.ltype,
-        featToNetByLayer.get(cand.lnameLow) || null,
-        featViaByLayer.get(cand.lnameLow) || null,
-        customSymbols
-      );
-    }
-  );
-
   const layersOut = [];
   let copperIdx = 0;
   let drillIdx = 0;
   let docColorIdx = 0;
 
-  for (let i = 0; i < layerCandidates.length; i++) {
-    const geom = parsedLayerGeoms[i];
-    if (!geom) continue;
+  for (let mIdx = 0; mIdx < matrixLayers.length; mIdx++) {
+    const ml = matrixLayers[mIdx];
+    const ltype = (ml.TYPE || '').toUpperCase();
+    const lname = ml.NAME || '';
+    if (!lname || skippedTypes.has(ltype)) continue;
+    const geom = layerBuckets[mIdx];
     const hasGeom = geom.pads.length > 0 || geom.lines.length > 0 || geom.arcs.length > 0 || geom.polys.length > 0;
     if (!hasGeom) continue;
-    const { mIdx, ml, ltype, lname, lnameLow } = layerCandidates[i];
+    const lnameLow = lname.toLowerCase();
 
     let color, group, label, side;
     if (copperTypes.has(ltype)) {
@@ -1544,10 +1945,20 @@ async function parseOdbFile(file) {
         allX.push(p[0]);
         allY.push(p[1]);
       }
-      if (!allX.length) {
-        for (const s of lyr.lines) {
-          allX.push(s[0], s[2]);
-          allY.push(s[1], s[3]);
+      for (const s of lyr.lines) {
+        allX.push(s[0], s[2]);
+        allY.push(s[1], s[3]);
+      }
+      for (const a of lyr.arcs) {
+        allX.push(a[0], a[2]);
+        allY.push(a[1], a[3]);
+      }
+      for (const po of lyr.polys) {
+        for (const c of po.c) {
+          for (const [px, py] of c.pts) {
+            allX.push(px);
+            allY.push(py);
+          }
         }
       }
     }
