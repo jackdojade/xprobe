@@ -23,10 +23,10 @@ class Pcb3dTextureOptimizationTests(unittest.TestCase):
         end_idx = self.html.index(end_marker, start_idx)
         return self.html[start_idx:end_idx]
 
-    def test_build_pcb_3d_scene_caps_to_2048_and_chunks_visible_layers(self) -> None:
+    def test_build_pcb_3d_scene_keeps_4096_cap_and_chunks_visible_layers(self) -> None:
         body = self._slice_function("function buildPcb3dScene()", "function upload3dModel(model)")
-        self.assertIn("Math.min(2048, v3d.safeTexCap) : 2048", body)
-        self.assertNotIn(": 4096", body)
+        self.assertIn("Math.min(4096, v3d.safeTexCap) : 4096", body)
+        self.assertNotIn("Math.min(2048", body)
         self.assertIn("const compositeCanvas = document.createElement('canvas');", body)
         self.assertIn("const buildGen = ++v3d.pcbBuildGen;", body)
         self.assertIn("buildGen !== v3d.pcbBuildGen", body)
@@ -74,14 +74,15 @@ class Pcb3dTextureOptimizationTests(unittest.TestCase):
         self.assertIn("gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, canvas);", upload_body)
         self.assertIn("if (useMipmaps &&", upload_body)
 
-    def test_copper_overlay_caps_to_1024_pools_and_skips_mipmaps(self) -> None:
+    def test_copper_overlay_keeps_4096_resolution_pools_and_uses_mipmaps(self) -> None:
         ov_body = self._slice_function("function build3dCopperOverlay()", "function render3dNetsList()")
         self.assertIn("dispose3dCopperBatches(true);", ov_body)
-        self.assertIn("Math.min(1024, v3d.safeTexCap) : 1024", ov_body)
-        self.assertNotIn(": 4096", ov_body)
+        self.assertIn("Math.min(4096, v3d.safeTexCap) : 4096", ov_body)
+        self.assertNotIn("Math.min(1024", ov_body)
+        self.assertIn("texW = sc.texW;", ov_body)
         self.assertIn("v3d.copperOverlayPool.get(zKey)", ov_body)
         self.assertIn("const getTargetBuckets = () =>", ov_body)
-        self.assertIn("v3dUploadCanvasTex(gl, entry.tex, entry.canvas, false, canSubImage)", ov_body)
+        self.assertIn("v3dUploadCanvasTex(gl, entry.tex, entry.canvas, true, canSubImage)", ov_body)
 
 
 if __name__ == "__main__":

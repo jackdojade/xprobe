@@ -383,7 +383,6 @@ class VisecadParallelImportBrowserTests(unittest.TestCase):
 
         with sync_playwright() as pw:
             browser = pw.chromium.launch(
-                executable_path="/usr/bin/google-chrome",
                 headless=True,
                 args=["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"],
             )
