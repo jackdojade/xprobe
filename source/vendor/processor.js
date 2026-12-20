@@ -354,7 +354,7 @@ function discoverDesignFiles(fileList) {
     if (schCcz && !pcbCcz) singleMode = 'visecad-sch';
     else if (pcbCcz && !schCcz) singleMode = 'visecad-pcb';
   } else {
-    if (sch && !odb) singleMode = netlist ? 'original-sch' : 'original-sch-visual';
+    if (sch && !odb && netlist) singleMode = 'original-sch';
     else if (odb && !sch) singleMode = 'original-pcb';
     else if (model3d && !sch && !odb) singleMode = 'model-3d';
   }
@@ -6491,75 +6491,59 @@ function buildSchLookupMaps(validComponents, validNets, compPinsMap) {
   return { compUpper, netExact, netUpper, netNorm, validNetSet, singlePinComps };
 }
 
-function extractStandalonePdfCandidates(pagesTexts, pageDims) {
-  const rawRefCounts = new Map();
-  const baseUnitSets = new Map();
-  const refCandidates = new Set();
-  const netCandidates = new Set();
-  const refRe = /^(?:[RCLUQJDFKYH]|TP|IC|SW|FB|RN|JP|CON|LED|OSC|XTAL)\d+[A-Z]?$/;
-  const unitRe = /^([A-Z]+\d+)[A-Z]$/;
-  const skipValueRe = /^(?:\d+(?:\.\d+)?(?:[pnumkMGT]?[ΩRHFVAW%]|mW|uF|nF|pF|kHz|MHz|GHz)?|0[xX][0-9A-Fa-f]+)$/;
-
-  for (let p = 1; p < pagesTexts.length; p++) {
-    const tc = pagesTexts[p];
-    const dims = pageDims[p];
-    if (!tc || !dims) continue;
-    const { pw, ph } = dims;
-    const margin = Math.min(32, Math.min(pw, ph) * 0.02);
-
-    for (const item of tc.items || []) {
-      const str = (item.str || '').trim();
-      if (!str || !item.transform) continue;
-      const tx = item.transform;
-      const cx = tx[4];
-      const cy = tx[5];
-      if (cx < margin || cx > pw - margin || cy < margin || cy > ph - margin) continue;
-      // Skip standard schematic title-block region (bottom-right)
-      if (cx > pw * 0.72 && cy < ph * 0.14) continue;
-
-      const rawTokens = str.split(/[\s,()[\]{}:="'<>]+/).filter(Boolean);
-      if (rawTokens.length >= 4) continue;
-
-      for (const rt of rawTokens) {
-        const raw = rt.replace(/^[.,;:]+|[.,;:]+$/g, '');
-        if (!raw || raw.length > 48) continue;
-        if (refRe.test(raw)) {
-          rawRefCounts.set(raw, (rawRefCounts.get(raw) || 0) + 1);
-          const um = raw.match(unitRe);
-          if (um) {
-            if (!baseUnitSets.has(um[1])) baseUnitSets.set(um[1], new Set());
-            baseUnitSets.get(um[1]).add(raw);
-          }
-          continue;
-        }
-        if (skipValueRe.test(raw)) continue;
-        if (
-          isPowerNetToken(raw) ||
-          (/^[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+$/.test(raw) && !/^MountingHole/i.test(raw))
-        ) {
-          netCandidates.add(raw);
-        }
-      }
-    }
+function buildPdfPageMatrix(pw, ph, vpTransform) {
+  if (Array.isArray(vpTransform) && vpTransform.length === 6) {
+    // vpTransform maps PDF user space -> top-left viewport space [0..pw] x [0..ph].
+    // Flip Y into bottom-up viewport space [0..pw] x [0..ph] so schematic heuristics
+    // and normX/normY align with the rendered PDF canvas for any /Rotate or CropBox.
+    return mulPdfMat([1, 0, 0, -1, 0, ph], vpTransform);
   }
-
-  for (const ref of rawRefCounts.keys()) {
-    const um = ref.match(unitRe);
-    if (um && (baseUnitSets.get(um[1])?.size || 0) >= 2) {
-      refCandidates.add(um[1]);
-    } else {
-      refCandidates.add(ref);
-    }
-  }
-  return { refCandidates, netCandidates };
+  return [1, 0, 0, 1, 0, 0];
 }
 
-function extractSchematicVectorGeometry(opList, OPS, pw, ph) {
+function computePdfTextGeometry(item, str, pageMat) {
+  const m = mulPdfMat(pageMat, item.transform);
+  const uxLen = Math.hypot(m[0], m[1]);
+  const uyLen = Math.hypot(m[2], m[3]);
+  const pageScale = Math.hypot(pageMat[0], pageMat[1]) || 1;
+  const fontH = uyLen || (Math.abs(item.height) * pageScale) || 8;
+  const itemW = (Math.abs(item.width) * pageScale) || (fontH * str.length * 0.55);
+  const ux0 = uxLen > 1e-6 ? m[0] / uxLen : 1;
+  const ux1 = uxLen > 1e-6 ? m[1] / uxLen : 0;
+  const uy0 = uyLen > 1e-6 ? m[2] / uyLen : -ux1;
+  const uy1 = uyLen > 1e-6 ? m[3] / uyLen : ux0;
+  const isVertical = Math.abs(ux1) > Math.abs(ux0);
+  const ox = m[4];
+  const oy = m[5];
+
+  const boxForSpan = (f0, f1) => {
+    const x0 = ox + ux0 * itemW * f0;
+    const y0 = oy + ux1 * itemW * f0;
+    const x1 = ox + ux0 * itemW * f1;
+    const y1 = oy + ux1 * itemW * f1;
+    const x2 = x0 + uy0 * fontH;
+    const y2 = y0 + uy1 * fontH;
+    const x3 = x1 + uy0 * fontH;
+    const y3 = y1 + uy1 * fontH;
+    return {
+      l: Math.min(x0, x1, x2, x3),
+      r: Math.max(x0, x1, x2, x3),
+      b: Math.min(y0, y1, y2, y3),
+      t: Math.max(y0, y1, y2, y3),
+    };
+  };
+
+  const full = boxForSpan(0, 1);
+  return { ...full, fontH, isVertical, boxForSpan };
+}
+
+function extractSchematicVectorGeometry(opList, OPS, pw, ph, vpTransform = null) {
   if (!Number.isFinite(pw) || !Number.isFinite(ph) || pw <= 0 || ph <= 0) {
     return { rawSegs: [], rawDiagSegs: [], rects: [], smallRects: [], junctions: [] };
   }
-  const ctmStack = [[1, 0, 0, 1, 0, 0]];
-  let ctm = [1, 0, 0, 1, 0, 0];
+  const pageMat = buildPdfPageMatrix(pw, ph, vpTransform);
+  const ctmStack = [pageMat.slice()];
+  let ctm = pageMat.slice();
 
   const rawSegs = [];
   const rawDiagSegs = [];
@@ -6633,7 +6617,7 @@ function extractSchematicVectorGeometry(opList, OPS, pw, ph) {
     if (fn === OPS.save) {
       ctmStack.push(ctm.slice());
     } else if (fn === OPS.restore) {
-      ctm = ctmStack.pop() || [1, 0, 0, 1, 0, 0];
+      ctm = ctmStack.pop() || pageMat.slice();
     } else if (fn === OPS.transform) {
       ctm = mulPdfMat(ctm, opList.argsArray[i]);
     } else if (fn === OPS.constructPath) {
@@ -6685,9 +6669,11 @@ function extractSchematicVectorGeometry(opList, OPS, pw, ph) {
         } else if (op === OPS.rectangle) {
           const rx = coords[ci++], ry = coords[ci++], rw = coords[ci++], rh = coords[ci++];
           const [p1x, p1y] = applyPdfMat(ctm, rx, ry);
-          const [p2x, p2y] = applyPdfMat(ctm, rx + rw, ry + rh);
-          const x0 = Math.min(p1x, p2x), x1 = Math.max(p1x, p2x);
-          const y0 = Math.min(p1y, p2y), y1 = Math.max(p1y, p2y);
+          const [p2x, p2y] = applyPdfMat(ctm, rx + rw, ry);
+          const [p3x, p3y] = applyPdfMat(ctm, rx + rw, ry + rh);
+          const [p4x, p4y] = applyPdfMat(ctm, rx, ry + rh);
+          const x0 = Math.min(p1x, p2x, p3x, p4x), x1 = Math.max(p1x, p2x, p3x, p4x);
+          const y0 = Math.min(p1y, p2y, p3y, p4y), y1 = Math.max(p1y, p2y, p3y, p4y);
           const w = x1 - x0, h = y1 - y0;
           const minDim = Math.min(w, h), maxDim = Math.max(w, h);
           const inPage = Number.isFinite(x0) && Number.isFinite(y0) && Number.isFinite(x1) && Number.isFinite(y1) &&
@@ -6807,8 +6793,9 @@ function extractSchematicVectorGeometry(opList, OPS, pw, ph) {
   return { rawSegs, rawDiagSegs, rects: uniqRects, smallRects: uniqSmallRects, junctions: uniqJunc };
 }
 
-function analyzeSchematicPage(opList, OPS, textContent, pw, ph, compPins, compUpper, netExact, netUpper, netNorm, validNets, singlePinComps = null) {
-  const { rawSegs, rawDiagSegs, rects, smallRects, junctions } = extractSchematicVectorGeometry(opList, OPS, pw, ph);
+function analyzeSchematicPage(opList, OPS, textContent, pw, ph, compPins, compUpper, netExact, netUpper, netNorm, validNets, singlePinComps = null, vpTransform = null) {
+  const { rawSegs, rawDiagSegs, rects, smallRects, junctions } = extractSchematicVectorGeometry(opList, OPS, pw, ph, vpTransform);
+  const pageMat = buildPdfPageMatrix(pw, ph, vpTransform);
 
   const allTextItems = [];
   const compTexts = [];
@@ -6818,19 +6805,8 @@ function analyzeSchematicPage(opList, OPS, textContent, pw, ph, compPins, compUp
   for (const item of textContent.items) {
     const str = (item.str || '').trim();
     if (!str || !item.transform) continue;
-    const tx = item.transform;
-    const fontH = Math.hypot(tx[2], tx[3]) || Math.abs(item.height) || 8;
-    const itemW = Math.abs(item.width) || fontH * str.length * 0.55;
-    const isVertical = Math.abs(tx[1]) > Math.abs(tx[0]);
-    let l, b, r, t;
-    if (!isVertical) {
-      l = tx[4]; b = tx[5]; r = l + itemW; t = b + fontH;
-    } else {
-      const dirY = tx[1] >= 0 ? 1 : -1;
-      l = tx[4] - fontH; r = tx[4] + fontH * 0.25;
-      b = dirY > 0 ? tx[5] : tx[5] - itemW;
-      t = dirY > 0 ? tx[5] + itemW : tx[5];
-    }
+    const geom = computePdfTextGeometry(item, str, pageMat);
+    const { l, b, r, t, fontH, isVertical, boxForSpan } = geom;
     const cx = (l + r) * 0.5;
     const cy = (b + t) * 0.5;
     if (cx < margin || cx > pw - margin || cy < margin || cy > ph - margin) continue;
@@ -6848,11 +6824,8 @@ function analyzeSchematicPage(opList, OPS, textContent, pw, ph, compPins, compUp
       if (rawTokens.length > 1 && pos >= 0) {
         const f0 = pos / totalChars;
         const f1 = (pos + rt.length) / totalChars;
-        if (!isVertical) {
-          tl = l + (r - l) * f0; tr = l + (r - l) * f1;
-        } else {
-          tb = b + (t - b) * f0; tt = b + (t - b) * f1;
-        }
+        const sub = boxForSpan(f0, f1);
+        tl = sub.l; tb = sub.b; tr = sub.r; tt = sub.t;
       }
       const tcx = (tl + tr) * 0.5;
       const tcy = (tb + tt) * 0.5;
@@ -7361,11 +7334,70 @@ function analyzeSchematicPage(opList, OPS, textContent, pw, ph, compPins, compUp
     }
   }
 
+  // 4b. Detect resistor zigzag bodies before building wire graph so zigzag segments are excluded from wireSegs
+  const diagGrid = createGrid(16, rawDiagSegs.length);
+  for (let i = 0; i < rawDiagSegs.length; i++) {
+    const ds = rawDiagSegs[i];
+    if (ds.len > 16) continue;
+    diagGrid.insertBox(i, Math.min(ds.x1, ds.x2), Math.min(ds.y1, ds.y2), Math.max(ds.x1, ds.x2), Math.max(ds.y1, ds.y2));
+  }
+  const diagBodies = [];
+  const diagBodyIndices = new Set();
+  const usedDiag = new Set(gndDiagIndices);
+  for (let i = 0; i < rawDiagSegs.length; i++) {
+    if (usedDiag.has(i) || rawDiagSegs[i].len > 16) continue;
+    const d0 = rawDiagSegs[i];
+    const dmx = (d0.x1 + d0.x2) * 0.5, dmy = (d0.y1 + d0.y2) * 0.5;
+    if (isPointInSymbolBox(dmx, dmy)) continue;
+    const q = [i]; usedDiag.add(i);
+    const cluster = [];
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, cnt = 0;
+    while (q.length) {
+      const curIdx = q.pop();
+      cluster.push(curIdx);
+      const cur = rawDiagSegs[curIdx];
+      cnt++;
+      x0 = Math.min(x0, cur.x1, cur.x2); x1 = Math.max(x1, cur.x1, cur.x2);
+      y0 = Math.min(y0, cur.y1, cur.y2); y1 = Math.max(y1, cur.y1, cur.y2);
+      diagGrid.forEachInBox(
+        Math.min(cur.x1, cur.x2) - 3,
+        Math.min(cur.y1, cur.y2) - 3,
+        Math.max(cur.x1, cur.x2) + 3,
+        Math.max(cur.y1, cur.y2) + 3,
+        (j) => {
+          if (usedDiag.has(j) || rawDiagSegs[j].len > 16) return;
+          const o = rawDiagSegs[j];
+          if (
+            Math.hypot(cur.x1 - o.x1, cur.y1 - o.y1) < 3 || Math.hypot(cur.x1 - o.x2, cur.y1 - o.y2) < 3 ||
+            Math.hypot(cur.x2 - o.x1, cur.y2 - o.y1) < 3 || Math.hypot(cur.x2 - o.x2, cur.y2 - o.y2) < 3
+          ) { usedDiag.add(j); q.push(j); }
+        }
+      );
+    }
+    if (cnt >= 5 && (x1 - x0) < 60 && (y1 - y0) < 60) {
+      for (let ci = 0; ci < cluster.length; ci++) diagBodyIndices.add(cluster[ci]);
+      const orient = (y1 - y0) > (x1 - x0) ? 'V' : 'H';
+      const cx = (x0 + x1) * 0.5, cy = (y0 + y1) * 0.5;
+      diagBodies.push({
+        cx, cy, orient,
+        p1: orient === 'V' ? [cx, y1] : [x0, cy],
+        p2: orient === 'V' ? [cx, y0] : [x1, cy],
+      });
+    }
+  }
+
   // 5. Build Wire Connected-Components Graph (Union-Find + spatial grids)
   const wireSegs = [];
   for (let si = 0; si < rawSegs.length; si++) {
     if (gndSegIndices.has(si) || capPlateIndices.has(si) || internalSegIndices.has(si) || stubSegMap.has(si)) continue;
     wireSegs.push(rawSegs[si]);
+  }
+  for (let di = 0; di < rawDiagSegs.length; di++) {
+    if (gndDiagIndices.has(di) || diagBodyIndices.has(di)) continue;
+    const ds = rawDiagSegs[di];
+    const dmx = (ds.x1 + ds.x2) * 0.5, dmy = (ds.y1 + ds.y2) * 0.5;
+    if (isPointInSymbolBox(dmx, dmy)) continue;
+    wireSegs.push({ x1: ds.x1, y1: ds.y1, x2: ds.x2, y2: ds.y2, isH: false, isV: false, len: ds.len });
   }
   const N = wireSegs.length;
   const parent = new Int32Array(N);
@@ -7407,7 +7439,7 @@ function analyzeSchematicPage(opList, OPS, textContent, pw, ph, compPins, compUp
           if (Math.abs(a.y1 - b.y1) <= EPS && a.x1 <= b.x2 + EPS && b.x1 <= a.x2 + EPS) union(i, j);
         } else if (a.isV && b.isV) {
           if (Math.abs(a.x1 - b.x1) <= EPS && a.y1 <= b.y2 + EPS && b.y1 <= a.y2 + EPS) union(i, j);
-        } else {
+        } else if ((a.isH && b.isV) || (a.isV && b.isH)) {
           const h = a.isH ? a : b;
           const v = a.isV ? a : b;
           const ix = v.x1, iy = h.y1;
@@ -7415,6 +7447,29 @@ function analyzeSchematicPage(opList, OPS, textContent, pw, ph, compPins, compUp
             const atHEnd = Math.abs(ix - h.x1) <= EPS || Math.abs(ix - h.x2) <= EPS;
             const atVEnd = Math.abs(iy - v.y1) <= EPS || Math.abs(iy - v.y2) <= EPS;
             if (atHEnd || atVEnd || hasJunctionNear(ix, iy)) union(i, j);
+          }
+        } else {
+          // General connectivity for diagonal wire segments and 45-degree bus taps:
+          // connect if any endpoint touches the other segment within EPS, or if segments cross at a junction dot.
+          if (
+            schPointToSegDist(a.x1, a.y1, b.x1, b.y1, b.x2, b.y2) <= EPS ||
+            schPointToSegDist(a.x2, a.y2, b.x1, b.y1, b.x2, b.y2) <= EPS ||
+            schPointToSegDist(b.x1, b.y1, a.x1, a.y1, a.x2, a.y2) <= EPS ||
+            schPointToSegDist(b.x2, b.y2, a.x1, a.y1, a.x2, a.y2) <= EPS
+          ) {
+            union(i, j);
+          } else {
+            const dx1 = a.x2 - a.x1, dy1 = a.y2 - a.y1;
+            const dx2 = b.x2 - b.x1, dy2 = b.y2 - b.y1;
+            const denom = dx1 * dy2 - dy1 * dx2;
+            if (Math.abs(denom) > 1e-6) {
+              const t = ((b.x1 - a.x1) * dy2 - (b.y1 - a.y1) * dx2) / denom;
+              const u = ((b.x1 - a.x1) * dy1 - (b.y1 - a.y1) * dx1) / denom;
+              if (t >= 0 && t <= 1 && u >= 0 && u <= 1) {
+                const ix = a.x1 + t * dx1, iy = a.y1 + t * dy1;
+                if (hasJunctionNear(ix, iy)) union(i, j);
+              }
+            }
           }
         }
       }
@@ -7482,53 +7537,7 @@ function analyzeSchematicPage(opList, OPS, textContent, pw, ph, compPins, compUp
     if (bestCC) addVote(bestCC, nt.net, bestD < 15 ? 12 : 6);
   }
 
-  // 6. Detect resistor zigzag bodies + 1-pin testpoints + 2-pin passives
-  const diagGrid = createGrid(16, rawDiagSegs.length);
-  for (let i = 0; i < rawDiagSegs.length; i++) {
-    const ds = rawDiagSegs[i];
-    if (ds.len > 16) continue;
-    diagGrid.insertBox(i, Math.min(ds.x1, ds.x2), Math.min(ds.y1, ds.y2), Math.max(ds.x1, ds.x2), Math.max(ds.y1, ds.y2));
-  }
-  const diagBodies = [];
-  const usedDiag = new Set(gndDiagIndices);
-  for (let i = 0; i < rawDiagSegs.length; i++) {
-    if (usedDiag.has(i) || rawDiagSegs[i].len > 16) continue;
-    const d0 = rawDiagSegs[i];
-    const dmx = (d0.x1 + d0.x2) * 0.5, dmy = (d0.y1 + d0.y2) * 0.5;
-    if (isPointInSymbolBox(dmx, dmy)) continue;
-    const q = [i]; usedDiag.add(i);
-    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, cnt = 0;
-    while (q.length) {
-      const cur = rawDiagSegs[q.pop()];
-      cnt++;
-      x0 = Math.min(x0, cur.x1, cur.x2); x1 = Math.max(x1, cur.x1, cur.x2);
-      y0 = Math.min(y0, cur.y1, cur.y2); y1 = Math.max(y1, cur.y1, cur.y2);
-      diagGrid.forEachInBox(
-        Math.min(cur.x1, cur.x2) - 3,
-        Math.min(cur.y1, cur.y2) - 3,
-        Math.max(cur.x1, cur.x2) + 3,
-        Math.max(cur.y1, cur.y2) + 3,
-        (j) => {
-          if (usedDiag.has(j) || rawDiagSegs[j].len > 16) return;
-          const o = rawDiagSegs[j];
-          if (
-            Math.hypot(cur.x1 - o.x1, cur.y1 - o.y1) < 3 || Math.hypot(cur.x1 - o.x2, cur.y1 - o.y2) < 3 ||
-            Math.hypot(cur.x2 - o.x1, cur.y2 - o.y1) < 3 || Math.hypot(cur.x2 - o.x2, cur.y2 - o.y2) < 3
-          ) { usedDiag.add(j); q.push(j); }
-        }
-      );
-    }
-    if (cnt >= 5 && (x1 - x0) < 60 && (y1 - y0) < 60) {
-      const orient = (y1 - y0) > (x1 - x0) ? 'V' : 'H';
-      const cx = (x0 + x1) * 0.5, cy = (y0 + y1) * 0.5;
-      diagBodies.push({
-        cx, cy, orient,
-        p1: orient === 'V' ? [cx, y1] : [x0, cy],
-        p2: orient === 'V' ? [cx, y0] : [x1, cy],
-      });
-    }
-  }
-
+  // 6. Detect IEC passive rectangles + 1-pin testpoints + 2-pin passives (diagBodies already extracted in 4b)
   const iecBodies = [];
   for (const sr of smallRects || []) {
     const rcx = (sr.x0 + sr.x1) * 0.5;
@@ -7863,9 +7872,10 @@ function createProcessorWorkerClient() {
   };
 }
 
-function extractTextHotspots(textContent, pw, ph, compUpper, netExact, netUpper, netNorm, ignoredCompBoxes, singlePinComps = null) {
+function extractTextHotspots(textContent, pw, ph, compUpper, netExact, netUpper, netNorm, ignoredCompBoxes, singlePinComps = null, vpTransform = null) {
   const hotspots = [];
   const seenBoxes = new Set();
+  const pageMat = buildPdfPageMatrix(pw, ph, vpTransform);
   const isIgnoredCompText = (canonical, tl, tb, tr, tt) => {
     if (!ignoredCompBoxes || !ignoredCompBoxes.length) return false;
     const tcx = (tl + tr) * 0.5;
@@ -7879,24 +7889,8 @@ function extractTextHotspots(textContent, pw, ph, compUpper, netExact, netUpper,
     const str = (item.str || '').trim();
     if (!str || !item.transform) continue;
 
-    const tx = item.transform;
-    const fontH = Math.hypot(tx[2], tx[3]) || Math.abs(item.height) || 8;
-    const itemW = Math.abs(item.width) || fontH * str.length * 0.55;
-    const isVertical = Math.abs(tx[1]) > Math.abs(tx[0]);
-
-    let l, b, r, t;
-    if (!isVertical) {
-      l = tx[4];
-      b = tx[5];
-      r = l + itemW;
-      t = b + fontH;
-    } else {
-      const dirY = tx[1] >= 0 ? 1 : -1;
-      l = tx[4] - fontH;
-      r = tx[4] + fontH * 0.25;
-      b = dirY > 0 ? tx[5] : tx[5] - itemW;
-      t = dirY > 0 ? tx[5] + itemW : tx[5];
-    }
+    const geom = computePdfTextGeometry(item, str, pageMat);
+    const { l, b, r, t, boxForSpan } = geom;
 
     const rawTokens = str.split(/[\s,()[\]{}:="'<>]+/).filter(Boolean);
     const totalChars = Math.max(1, str.length);
@@ -7912,13 +7906,8 @@ function extractTextHotspots(textContent, pw, ph, compUpper, netExact, netUpper,
       if (rawTokens.length > 1 && pos >= 0) {
         const f0 = pos / totalChars;
         const f1 = (pos + rawTok.length) / totalChars;
-        if (!isVertical) {
-          tl = l + (r - l) * f0;
-          tr = l + (r - l) * f1;
-        } else {
-          tb = b + (t - b) * f0;
-          tt = b + (t - b) * f1;
-        }
+        const sub = boxForSpan(f0, f1);
+        tl = sub.l; tb = sub.b; tr = sub.r; tt = sub.t;
       }
 
       const padX = Math.max((tr - tl) * 0.08, 2.5);
@@ -7989,23 +7978,18 @@ async function processSchematicPdf(file, validComponents, validNets, compPinsMap
     }
     const page = await doc.getPage(p);
     const vp1 = page.getViewport({ scale: 1.0 });
-    pageDims[p] = { pw: vp1.width, ph: vp1.height };
+    pageDims[p] = {
+      pw: vp1.width,
+      ph: vp1.height,
+      vpTransform: Array.isArray(vp1.transform) && vp1.transform.length === 6 ? vp1.transform.slice() : null,
+    };
     pendingTexts[p] = await page.getTextContent();
     try { page.cleanup(); } catch (_) {}
   }
 
-  // Standalone visual PDF mode (no ODB++/EDIF/BOM): heuristically extract refdes & net candidates
-  let effComps = validComponents;
-  let effNets = validNets;
-  if ((!effComps || effComps.size === 0) && (!effNets || effNets.size === 0)) {
-    const cand = extractStandalonePdfCandidates(pendingTexts, pageDims);
-    effComps = cand.refCandidates;
-    effNets = cand.netCandidates;
-  }
-
   const { compUpper, netExact, netUpper, netNorm, validNetSet, singlePinComps } = buildSchLookupMaps(
-    effComps,
-    effNets,
+    validComponents,
+    validNets,
     compPinsMap
   );
 
@@ -8013,7 +7997,7 @@ async function processSchematicPdf(file, validComponents, validNets, compPinsMap
   let defaultPageNum = 1;
   let foundCompPage = false;
   for (let p = 1; p <= numPages; p++) {
-    const { pw, ph } = pageDims[p];
+    const { pw, ph, vpTransform } = pageDims[p];
     const hotspots = extractTextHotspots(
       pendingTexts[p],
       pw,
@@ -8023,7 +8007,8 @@ async function processSchematicPdf(file, validComponents, validNets, compPinsMap
       netUpper,
       netNorm,
       null,
-      singlePinComps
+      singlePinComps,
+      vpTransform
     );
     for (const hs of hotspots) {
       registerPageRef(hs.k === 'c' ? compPages : netPages, hs.id, p);
@@ -8293,7 +8278,7 @@ async function processSchematicPdf(file, validComponents, validNets, compPinsMap
         analyzeWorkerReady = analyzeWorker.call('initSchContext', {
           OPS: pdfjs.OPS,
           compPinsEntries: Array.from(compPinsMap.entries()),
-          validComps: Array.from(effComps || []),
+          validComps: Array.from(validComponents || []),
           validNets: Array.from(validNetSet),
         }).catch(() => {
           try { analyzeWorker?.terminate(); } catch (_) {}
@@ -8348,6 +8333,7 @@ async function processSchematicPdf(file, validComponents, validNets, compPinsMap
       const dims = pageDims[pageNum];
       const pw = dims.pw;
       const ph = dims.ph;
+      const vpTransform = dims.vpTransform || null;
       const textContent = pendingTexts[pageNum] || (await page.getTextContent());
       const opList = await page.getOperatorList();
       try { page.cleanup(); } catch (_) {}
@@ -8360,21 +8346,21 @@ async function processSchematicPdf(file, validComponents, validNets, compPinsMap
         if (wClient && analyzeWorkerReady) {
           await analyzeWorkerReady;
           if (analyzeWorker && !destroyed) {
-            analyzed = await analyzeWorker.call('analyzePage', { opList, textContent, pw, ph });
+            analyzed = await analyzeWorker.call('analyzePage', { opList, textContent, pw, ph, vpTransform });
           } else {
             analyzed = analyzeSchematicPage(
-              opList, pdfjs.OPS, textContent, pw, ph, compPinsMap, compUpper, netExact, netUpper, netNorm, validNetSet, singlePinComps
+              opList, pdfjs.OPS, textContent, pw, ph, compPinsMap, compUpper, netExact, netUpper, netNorm, validNetSet, singlePinComps, vpTransform
             );
           }
         } else {
           analyzed = analyzeSchematicPage(
-            opList, pdfjs.OPS, textContent, pw, ph, compPinsMap, compUpper, netExact, netUpper, netNorm, validNetSet, singlePinComps
+            opList, pdfjs.OPS, textContent, pw, ph, compPinsMap, compUpper, netExact, netUpper, netNorm, validNetSet, singlePinComps, vpTransform
           );
         }
       } catch (_) {
         try {
           analyzed = analyzeSchematicPage(
-            opList, pdfjs.OPS, textContent, pw, ph, compPinsMap, compUpper, netExact, netUpper, netNorm, validNetSet, singlePinComps
+            opList, pdfjs.OPS, textContent, pw, ph, compPinsMap, compUpper, netExact, netUpper, netNorm, validNetSet, singlePinComps, vpTransform
           );
         } catch (__) {
           analyzed = { wires: [], pins: [], ignoredCompBoxes: [] };
@@ -10335,9 +10321,17 @@ async function processDesignFilesOffline(files, onProgress) {
   // Generic / Original workflow (supports Full 4-file, SCH-only, PCB-only, 3D-only, or any combination with 3D)
   const hasSchPdf = Boolean(files && files.sch);
   const hasOdb = Boolean(files && files.odb);
+  const hasNetlist = Boolean(files && files.netlist);
   const hasModel3d = Boolean(files && files.model3d);
   if (!hasSchPdf && !hasOdb && !hasModel3d) {
     throw new Error('Select at least a Schematic (.ccz / .pdf), Fabrication output file, or 3D model file to process.');
+  }
+  if (hasSchPdf && !hasOdb && !hasNetlist) {
+    throw new Error(
+      'Standalone schematic PDF cannot be processed without a verified connectivity source. ' +
+      'Add a supported Netlist (EDIF, KiCad, OrCAD PCB II, Allegro, CADSTAR, PADS, IPC-D-356) ' +
+      'or Fabrication file (ODB++, IPC-2581, GenCAD).'
+    );
   }
 
   let pcb = null;
@@ -13327,7 +13321,8 @@ if (typeof WorkerGlobalScope !== 'undefined' && global instanceof WorkerGlobalSc
           schCtx.netUpper,
           schCtx.netNorm,
           schCtx.validNets,
-          schCtx.singlePinComps
+          schCtx.singlePinComps,
+          msg.vpTransform || null
         );
       } else {
         throw new Error(`Unknown worker command: ${msg.cmd}`);
