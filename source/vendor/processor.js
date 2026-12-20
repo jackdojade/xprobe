@@ -3210,9 +3210,14 @@ function evaluateGerberMacro(macroLines, params, scale) {
       expand(lx, ly); expand(lx + w, ly + h);
     }
   }
-  if (!Number.isFinite(minX)) return { st: 0, w: 0.3, h: 0.3 };
-  const w = roundNum(Math.max((maxX - minX) * scale, 0.05));
-  const h = roundNum(Math.max((maxY - minY) * scale, 0.05));
+  if (!Number.isFinite(minX) || !Number.isFinite(maxX) || !Number.isFinite(minY) || !Number.isFinite(maxY)) {
+    return { st: 0, w: 0.3, h: 0.3 };
+  }
+  const MAX_GERBER_APER_MM = 500;
+  const rawW = Math.max((maxX - minX) * scale, 0.05);
+  const rawH = Math.max((maxY - minY) * scale, 0.05);
+  const w = roundNum(Number.isFinite(rawW) ? Math.min(rawW, MAX_GERBER_APER_MM) : 0.3);
+  const h = roundNum(Number.isFinite(rawH) ? Math.min(rawH, MAX_GERBER_APER_MM) : 0.3);
   const st = hasCircle && hasPoly ? 2 : hasCircle && !hasPoly ? 0 : 1;
   return { st, w, h };
 }
@@ -3444,26 +3449,31 @@ function parseSingleGerber(text, netReg, x2CompMap) {
         const dCode = parseInt(m[1], 10);
         const typeName = m[2];
         const rawParams = m[3] ? m[3].split(/[xX]/).map((v) => parseFloat(v)) : [];
+        const MAX_GERBER_APER_MM = 500;
+        const clampAperDim = (v, minVal = 0) => {
+          if (!Number.isFinite(v)) return minVal;
+          return roundNum(Math.min(Math.max(Math.abs(v), minVal), MAX_GERBER_APER_MM));
+        };
         let aper;
         if (typeName === 'C') {
-          const d = roundNum(Math.abs(rawParams[0] || 0) * scale);
+          const d = clampAperDim((rawParams[0] || 0) * scale);
           aper = { st: 0, w: d, h: d, isVia: nextAperIsVia };
         } else if (typeName === 'R') {
-          const w = roundNum(Math.abs(rawParams[0] || 0) * scale);
-          const h = roundNum(Math.abs(rawParams[1] || rawParams[0] || 0) * scale);
+          const w = clampAperDim((rawParams[0] || 0) * scale);
+          const h = clampAperDim((rawParams[1] || rawParams[0] || 0) * scale);
           aper = { st: 1, w, h, isVia: nextAperIsVia };
         } else if (typeName === 'O') {
-          const w = roundNum(Math.abs(rawParams[0] || 0) * scale);
-          const h = roundNum(Math.abs(rawParams[1] || rawParams[0] || 0) * scale);
+          const w = clampAperDim((rawParams[0] || 0) * scale);
+          const h = clampAperDim((rawParams[1] || rawParams[0] || 0) * scale);
           aper = { st: 2, w, h, isVia: nextAperIsVia };
         } else if (typeName === 'P') {
-          const d = roundNum(Math.abs(rawParams[0] || 0) * scale);
+          const d = clampAperDim((rawParams[0] || 0) * scale);
           aper = { st: 0, w: d, h: d, isVia: nextAperIsVia };
         } else if (macros.has(typeName)) {
           const ev = evaluateGerberMacro(macros.get(typeName), rawParams, scale);
-          aper = { st: ev.st, w: ev.w, h: ev.h, isVia: nextAperIsVia };
+          aper = { st: ev.st, w: clampAperDim(ev.w, 0.05), h: clampAperDim(ev.h, 0.05), isVia: nextAperIsVia };
         } else {
-          const d = roundNum(Math.max((rawParams[0] || 0.2) * scale, 0.05));
+          const d = clampAperDim((rawParams[0] || 0.2) * scale, 0.05);
           aper = { st: 0, w: d, h: d, isVia: nextAperIsVia };
         }
         apertures.set(dCode, aper);
@@ -3853,21 +3863,73 @@ function pointToSegDistSq(px, py, x1, y1, x2, y2) {
 function propagateCopperLayerNets(copperLayers) {
   if (!copperLayers || !copperLayers.length) return;
   const CELL = 2.0; // 2 mm spatial hash cell
+  const MAX_COORD_MM = 10000; // ±10 m physical board bound
+  const MAX_APER_MM = 500; // 500 mm max pad/trace width
+  const MAX_BFS_RADIUS_MM = 64; // bounded BFS neighborhood radius (up to 128 mm diameter)
+  const MAX_CELLS_PER_ITEM = 4096;
+  const MAX_GRID_CELLS = 200000;
+  const MAX_GRID_ENTRIES = 1000000;
+  const MAX_BFS_QUERY_CELLS = 4096;
+  const MAX_CELL_INDEX = Math.ceil(MAX_COORD_MM / CELL);
   const cellKey = (cx, cy) => `${cx},${cy}`;
 
+  let warned = false;
+  const warnOnce = (reason) => {
+    if (!warned && typeof console !== 'undefined' && console.warn) {
+      warned = true;
+      console.warn('[xprobe] Gerber spatial grid limit reached:', reason);
+    }
+  };
+  const isValidCoord = (v) => Number.isFinite(v) && Math.abs(v) <= MAX_COORD_MM;
+  const clampCoord = (v) => Math.min(Math.max(v, -MAX_COORD_MM), MAX_COORD_MM);
+  const clampDim = (v) => (Number.isFinite(v) ? Math.min(Math.max(Math.abs(v), 0), MAX_APER_MM) : 0);
+
+  const gridEntries = new WeakMap();
   const addToGrid = (grid, minX, minY, maxX, maxY, idx) => {
-    const x0 = Math.floor(minX / CELL);
-    const x1 = Math.floor(maxX / CELL);
-    const y0 = Math.floor(minY / CELL);
-    const y1 = Math.floor(maxY / CELL);
+    if (!Number.isFinite(minX) || !Number.isFinite(minY) || !Number.isFinite(maxX) || !Number.isFinite(maxY)) {
+      warnOnce('non-finite primitive bounds');
+      return;
+    }
+    if (maxX < -MAX_COORD_MM || minX > MAX_COORD_MM || maxY < -MAX_COORD_MM || minY > MAX_COORD_MM) {
+      warnOnce('out-of-range primitive bounds');
+      return;
+    }
+    const cMinX = clampCoord(Math.min(minX, maxX));
+    const cMaxX = clampCoord(Math.max(minX, maxX));
+    const cMinY = clampCoord(Math.min(minY, maxY));
+    const cMaxY = clampCoord(Math.max(minY, maxY));
+    const x0 = Math.floor(cMinX / CELL);
+    const x1 = Math.floor(cMaxX / CELL);
+    const y0 = Math.floor(cMinY / CELL);
+    const y1 = Math.floor(cMaxY / CELL);
+    const cellCount = (x1 - x0 + 1) * (y1 - y0 + 1);
+    if (!Number.isFinite(cellCount) || cellCount <= 0 || cellCount > MAX_CELLS_PER_ITEM) {
+      warnOnce(`item spans ${cellCount} cells (limit ${MAX_CELLS_PER_ITEM})`);
+      return;
+    }
+    let entries = gridEntries.get(grid) || 0;
+    if (entries + cellCount > MAX_GRID_ENTRIES || grid.size >= MAX_GRID_CELLS) {
+      warnOnce('total grid cell budget exceeded');
+      return;
+    }
     for (let cx = x0; cx <= x1; cx++) {
       for (let cy = y0; cy <= y1; cy++) {
         const k = cellKey(cx, cy);
         let arr = grid.get(k);
-        if (!arr) { arr = []; grid.set(k, arr); }
+        if (!arr) {
+          if (grid.size >= MAX_GRID_CELLS) {
+            gridEntries.set(grid, entries);
+            warnOnce('total grid cell budget exceeded');
+            return;
+          }
+          arr = [];
+          grid.set(k, arr);
+        }
         arr.push(idx);
+        entries++;
       }
     }
+    gridEntries.set(grid, entries);
   };
 
   // Build cross-layer via/pad net map so inner layers get nets from through-hole vias/pads
@@ -3876,6 +3938,10 @@ function propagateCopperLayerNets(copperLayers) {
   for (const lyr of copperLayers) {
     for (const p of lyr.pads) {
       if (p[6] > 0) {
+        if (!isValidCoord(p[0]) || !isValidCoord(p[1])) {
+          warnOnce('out-of-range via pad coordinate');
+          continue;
+        }
         const idx = viaPoints.length;
         viaPoints.push([p[0], p[1], p[6]]);
         addToGrid(viaGrid, p[0] - 0.1, p[1] - 0.1, p[0] + 0.1, p[1] + 0.1, idx);
@@ -3885,6 +3951,7 @@ function propagateCopperLayerNets(copperLayers) {
   for (const lyr of copperLayers) {
     for (const p of lyr.pads) {
       if (p[6] > 0) continue;
+      if (!isValidCoord(p[0]) || !isValidCoord(p[1])) continue;
       const cx = Math.floor(p[0] / CELL);
       const cy = Math.floor(p[1] / CELL);
       const cands = viaGrid.get(cellKey(cx, cy));
@@ -3906,17 +3973,29 @@ function propagateCopperLayerNets(copperLayers) {
 
     for (let i = 0; i < lyr.lines.length; i++) {
       const s = lyr.lines[i];
-      const hw = s[4] * 0.5 + 0.05;
+      if (!isValidCoord(s[0]) || !isValidCoord(s[1]) || !isValidCoord(s[2]) || !isValidCoord(s[3])) {
+        warnOnce('out-of-range copper line coordinate');
+        continue;
+      }
+      const hw = clampDim(s[4]) * 0.5 + 0.05;
       addToGrid(lineGrid, Math.min(s[0], s[2]) - hw, Math.min(s[1], s[3]) - hw, Math.max(s[0], s[2]) + hw, Math.max(s[1], s[3]) + hw, i);
     }
     for (let i = 0; i < lyr.arcs.length; i++) {
       const a = lyr.arcs[i];
-      const hw = a[7] * 0.5 + 0.05;
+      if (!isValidCoord(a[0]) || !isValidCoord(a[1]) || !isValidCoord(a[2]) || !isValidCoord(a[3])) {
+        warnOnce('out-of-range copper arc coordinate');
+        continue;
+      }
+      const hw = clampDim(a[7]) * 0.5 + 0.05;
       addToGrid(arcGrid, Math.min(a[0], a[2]) - hw, Math.min(a[1], a[3]) - hw, Math.max(a[0], a[2]) + hw, Math.max(a[1], a[3]) + hw, i);
     }
     for (let i = 0; i < lyr.pads.length; i++) {
       const p = lyr.pads[i];
-      const r = Math.max(p[3], p[4]) * 0.5 + 0.05;
+      if (!isValidCoord(p[0]) || !isValidCoord(p[1])) {
+        warnOnce('out-of-range copper pad coordinate');
+        continue;
+      }
+      const r = Math.max(clampDim(p[3]), clampDim(p[4])) * 0.5 + 0.05;
       addToGrid(padGrid, p[0] - r, p[1] - r, p[0] + r, p[1] + r, i);
     }
 
@@ -3924,20 +4003,23 @@ function propagateCopperLayerNets(copperLayers) {
     const queue = [];
     for (let i = 0; i < lyr.pads.length; i++) {
       const p = lyr.pads[i];
-      if (p[6] > 0) queue.push([p[0], p[1], Math.max(p[3], p[4]) * 0.5 + 0.04, p[6]]);
+      if (p[6] > 0 && isValidCoord(p[0]) && isValidCoord(p[1])) {
+        const r = Math.min(Math.max(clampDim(p[3]), clampDim(p[4])) * 0.5 + 0.04, MAX_BFS_RADIUS_MM);
+        queue.push([p[0], p[1], r, p[6]]);
+      }
     }
     for (let i = 0; i < lyr.lines.length; i++) {
       const s = lyr.lines[i];
-      if (s[5] > 0) {
-        const r = s[4] * 0.5 + 0.04;
+      if (s[5] > 0 && isValidCoord(s[0]) && isValidCoord(s[1]) && isValidCoord(s[2]) && isValidCoord(s[3])) {
+        const r = Math.min(clampDim(s[4]) * 0.5 + 0.04, MAX_BFS_RADIUS_MM);
         queue.push([s[0], s[1], r, s[5]]);
         queue.push([s[2], s[3], r, s[5]]);
       }
     }
     for (let i = 0; i < lyr.arcs.length; i++) {
       const a = lyr.arcs[i];
-      if (a[8] > 0) {
-        const r = a[7] * 0.5 + 0.04;
+      if (a[8] > 0 && isValidCoord(a[0]) && isValidCoord(a[1]) && isValidCoord(a[2]) && isValidCoord(a[3])) {
+        const r = Math.min(clampDim(a[7]) * 0.5 + 0.04, MAX_BFS_RADIUS_MM);
         queue.push([a[0], a[1], r, a[8]]);
         queue.push([a[2], a[3], r, a[8]]);
       }
@@ -3945,11 +4027,18 @@ function propagateCopperLayerNets(copperLayers) {
 
     let qHead = 0;
     while (qHead < queue.length) {
-      const [qx, qy, qr, netIdx] = queue[qHead++];
-      const x0 = Math.floor((qx - qr) / CELL);
-      const x1 = Math.floor((qx + qr) / CELL);
-      const y0 = Math.floor((qy - qr) / CELL);
-      const y1 = Math.floor((qy + qr) / CELL);
+      const [qx, qy, rawQr, netIdx] = queue[qHead++];
+      if (!isValidCoord(qx) || !isValidCoord(qy) || !Number.isFinite(rawQr)) continue;
+      const qr = Math.min(Math.max(rawQr, 0), MAX_BFS_RADIUS_MM);
+      const x0 = Math.max(-MAX_CELL_INDEX, Math.floor((qx - qr) / CELL));
+      const x1 = Math.min(MAX_CELL_INDEX, Math.floor((qx + qr) / CELL));
+      const y0 = Math.max(-MAX_CELL_INDEX, Math.floor((qy - qr) / CELL));
+      const y1 = Math.min(MAX_CELL_INDEX, Math.floor((qy + qr) / CELL));
+      const qCells = (x1 - x0 + 1) * (y1 - y0 + 1);
+      if (qCells <= 0 || qCells > MAX_BFS_QUERY_CELLS) {
+        warnOnce(`BFS query spans ${qCells} cells (limit ${MAX_BFS_QUERY_CELLS})`);
+        continue;
+      }
 
       for (let cx = x0; cx <= x1; cx++) {
         for (let cy = y0; cy <= y1; cy++) {
@@ -3960,10 +4049,10 @@ function propagateCopperLayerNets(copperLayers) {
               const li = lCands[j];
               const s = lyr.lines[li];
               if (s[5] > 0) continue;
-              const tol = qr + s[4] * 0.5 + 0.03;
+              const tol = qr + clampDim(s[4]) * 0.5 + 0.03;
               if (pointToSegDistSq(qx, qy, s[0], s[1], s[2], s[3]) <= tol * tol) {
                 s[5] = netIdx;
-                const sr = s[4] * 0.5 + 0.04;
+                const sr = Math.min(clampDim(s[4]) * 0.5 + 0.04, MAX_BFS_RADIUS_MM);
                 queue.push([s[0], s[1], sr, netIdx]);
                 queue.push([s[2], s[3], sr, netIdx]);
               }
@@ -3975,12 +4064,12 @@ function propagateCopperLayerNets(copperLayers) {
               const ai = aCands[j];
               const a = lyr.arcs[ai];
               if (a[8] > 0) continue;
-              const tol = qr + a[7] * 0.5 + 0.04;
+              const tol = qr + clampDim(a[7]) * 0.5 + 0.04;
               const d1 = (qx - a[0]) * (qx - a[0]) + (qy - a[1]) * (qy - a[1]);
               const d2 = (qx - a[2]) * (qx - a[2]) + (qy - a[3]) * (qy - a[3]);
               if (d1 <= tol * tol || d2 <= tol * tol) {
                 a[8] = netIdx;
-                const ar = a[7] * 0.5 + 0.04;
+                const ar = Math.min(clampDim(a[7]) * 0.5 + 0.04, MAX_BFS_RADIUS_MM);
                 queue.push([a[0], a[1], ar, netIdx]);
                 queue.push([a[2], a[3], ar, netIdx]);
               }
@@ -3992,11 +4081,11 @@ function propagateCopperLayerNets(copperLayers) {
               const pi = pCands[j];
               const p = lyr.pads[pi];
               if (p[6] > 0) continue;
-              const tol = qr + Math.max(p[3], p[4]) * 0.5 + 0.03;
+              const tol = qr + Math.max(clampDim(p[3]), clampDim(p[4])) * 0.5 + 0.03;
               const dSq = (qx - p[0]) * (qx - p[0]) + (qy - p[1]) * (qy - p[1]);
               if (dSq <= tol * tol) {
                 p[6] = netIdx;
-                queue.push([p[0], p[1], Math.max(p[3], p[4]) * 0.5 + 0.04, netIdx]);
+                queue.push([p[0], p[1], Math.min(Math.max(clampDim(p[3]), clampDim(p[4])) * 0.5 + 0.04, MAX_BFS_RADIUS_MM), netIdx]);
               }
             }
           }
@@ -4170,11 +4259,15 @@ function enrichGerberPcb(pcb, odbBom, pnpItems = [], ipc356Pads = [], edifPartsO
 
     // Build spatial hash for Gerber copper & drill pads for O(1) matching
     const PCELL = 1.0;
+    const MAX_PAD_COORD_MM = 10000;
     const padGrids = new Map();
     for (const lyr of [...copperLayers, ...drillLayers]) {
       const g = new Map();
       for (let i = 0; i < lyr.pads.length; i++) {
         const p = lyr.pads[i];
+        if (!Number.isFinite(p[0]) || !Number.isFinite(p[1]) || Math.abs(p[0]) > MAX_PAD_COORD_MM || Math.abs(p[1]) > MAX_PAD_COORD_MM) {
+          continue;
+        }
         const k = `${Math.floor(p[0] / PCELL)},${Math.floor(p[1] / PCELL)}`;
         let arr = g.get(k);
         if (!arr) { arr = []; g.set(k, arr); }
@@ -4184,7 +4277,7 @@ function enrichGerberPcb(pcb, odbBom, pnpItems = [], ipc356Pads = [], edifPartsO
     }
 
     const assignPadNetOnLayers = (targetLayers, px, py, netIdx) => {
-      if (!netIdx) return;
+      if (!netIdx || !Number.isFinite(px) || !Number.isFinite(py) || Math.abs(px) > MAX_PAD_COORD_MM || Math.abs(py) > MAX_PAD_COORD_MM) return;
       const cx = Math.floor(px / PCELL);
       const cy = Math.floor(py / PCELL);
       for (const lyr of targetLayers) {
@@ -6139,6 +6232,9 @@ function extractStandalonePdfCandidates(pagesTexts, pageDims) {
 }
 
 function extractSchematicVectorGeometry(opList, OPS, pw, ph) {
+  if (!Number.isFinite(pw) || !Number.isFinite(ph) || pw <= 0 || ph <= 0) {
+    return { rawSegs: [], rawDiagSegs: [], rects: [], smallRects: [], junctions: [] };
+  }
   const ctmStack = [[1, 0, 0, 1, 0, 0]];
   let ctm = [1, 0, 0, 1, 0, 0];
 
@@ -6149,9 +6245,40 @@ function extractSchematicVectorGeometry(opList, OPS, pw, ph) {
   const junctions = [];
   const seenSeg = new Set();
 
-  const addSeg = (x1, y1, x2, y2) => {
+  // Liang-Barsky exact clipping of a segment to page bounds [0, pw] x [0, ph]
+  const clipSegToPage = (x1, y1, x2, y2) => {
+    if (!Number.isFinite(x1) || !Number.isFinite(y1) || !Number.isFinite(x2) || !Number.isFinite(y2)) {
+      return null;
+    }
+    let t0 = 0;
+    let t1 = 1;
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const p = [-dx, dx, -dy, dy];
+    const q = [x1, pw - x1, y1, ph - y1];
+    for (let i = 0; i < 4; i++) {
+      if (p[i] === 0) {
+        if (q[i] < 0) return null;
+      } else {
+        const t = q[i] / p[i];
+        if (p[i] < 0) {
+          if (t > t1) return null;
+          if (t > t0) t0 = t;
+        } else {
+          if (t < t0) return null;
+          if (t < t1) t1 = t;
+        }
+      }
+    }
+    return [x1 + t0 * dx, y1 + t0 * dy, x1 + t1 * dx, y1 + t1 * dy];
+  };
+
+  const addSeg = (rawX1, rawY1, rawX2, rawY2) => {
+    const clipped = clipSegToPage(rawX1, rawY1, rawX2, rawY2);
+    if (!clipped) return;
+    const [x1, y1, x2, y2] = clipped;
     const len = Math.hypot(x2 - x1, y2 - y1);
-    if (len < 0.8) return;
+    if (!Number.isFinite(len) || len < 0.8) return;
     const margin = Math.min(32, Math.min(pw, ph) * 0.02);
     if (
       (x1 < margin && x2 < margin) || (x1 > pw - margin && x2 > pw - margin) ||
@@ -6240,8 +6367,10 @@ function extractSchematicVectorGeometry(opList, OPS, pw, ph) {
           const y0 = Math.min(p1y, p2y), y1 = Math.max(p1y, p2y);
           const w = x1 - x0, h = y1 - y0;
           const minDim = Math.min(w, h), maxDim = Math.max(w, h);
+          const inPage = Number.isFinite(x0) && Number.isFinite(y0) && Number.isFinite(x1) && Number.isFinite(y1) &&
+            x1 >= 0 && x0 <= pw && y1 >= 0 && y0 <= ph;
           const inTitleBlock = x0 > pw * 0.70 && y1 < ph * 0.18;
-          if (!inTitleBlock && w < pw * 0.8 && h < ph * 0.8) {
+          if (inPage && !inTitleBlock && w < pw * 0.8 && h < ph * 0.8) {
             if ((w >= 12 && h >= 12) || (maxDim >= 24 && minDim >= 6.5)) {
               rects.push({ x0, y0, x1, y1, w, h });
             } else if (minDim >= 4.0 && minDim <= 12.0 && maxDim >= 10.0 && maxDim <= 28.0 && maxDim / minDim >= 1.5) {
@@ -6257,7 +6386,11 @@ function extractSchematicVectorGeometry(opList, OPS, pw, ph) {
       if (nCurves > 0 && minX < Infinity) {
         const bw = maxX - minX, bh = maxY - minY;
         const bcx = (minX + maxX) * 0.5, bcy = (minY + maxY) * 0.5;
-        if (isFilled && bw >= 1.5 && bw <= 9.0 && bh >= 1.5 && bh <= 9.0 && bw / bh > 0.6 && bw / bh < 1.67) {
+        if (
+          isFilled && Number.isFinite(bcx) && Number.isFinite(bcy) &&
+          bcx >= 0 && bcx <= pw && bcy >= 0 && bcy <= ph &&
+          bw >= 1.5 && bw <= 9.0 && bh >= 1.5 && bh <= 9.0 && bw / bh > 0.6 && bw / bh < 1.67
+        ) {
           junctions.push({ x: bcx, y: bcy, r: Math.max(bw, bh) * 0.5 });
         }
       }
@@ -6419,29 +6552,95 @@ function analyzeSchematicPage(opList, OPS, textContent, pw, ph, compPins, compUp
     return { wires: [], pins: [], ignoredCompBoxes: [] };
   }
 
-  // Lightweight 2D uniform spatial grid helper (zero string allocations, generation-stamped dedup)
+  // Lightweight 2D uniform spatial grid helper (zero string allocations, generation-stamped dedup, bounded cells)
   const createGrid = (cellSize, maxItems) => {
+    const MAX_CELL_COORD = 32767;
+    const MAX_CELLS_PER_ITEM = 4096;
+    const MAX_GRID_CELLS = 200000;
+    const MAX_GRID_ENTRIES = 1000000;
+    const MAX_QUERY_CELLS = 16384;
     const cells = new Map();
     const stamp = new Int32Array(Math.max(1, maxItems));
     let gen = 0;
-    const inv = 1 / cellSize;
+    let totalEntries = 0;
+    let warned = false;
+    let minCx = Infinity, maxCx = -Infinity, minCy = Infinity, maxCy = -Infinity;
+    const inv = Number.isFinite(cellSize) && cellSize > 0 ? 1 / cellSize : 0;
+    const warnOnce = (reason) => {
+      if (!warned && typeof console !== 'undefined' && console.warn) {
+        warned = true;
+        console.warn('[xprobe] Schematic spatial grid limit reached:', reason);
+      }
+    };
     const insertBox = (idx, x0, y0, x1, y1) => {
-      const cx0 = Math.floor(x0 * inv), cx1 = Math.floor(x1 * inv);
-      const cy0 = Math.floor(y0 * inv), cy1 = Math.floor(y1 * inv);
+      if (!inv || !Number.isFinite(x0) || !Number.isFinite(y0) || !Number.isFinite(x1) || !Number.isFinite(y1)) {
+        warnOnce('non-finite box coordinates');
+        return;
+      }
+      const loX = Math.min(x0, x1), hiX = Math.max(x0, x1);
+      const loY = Math.min(y0, y1), hiY = Math.max(y0, y1);
+      let cx0 = Math.floor(loX * inv), cx1 = Math.floor(hiX * inv);
+      let cy0 = Math.floor(loY * inv), cy1 = Math.floor(hiY * inv);
+      if (cx1 < -MAX_CELL_COORD || cx0 > MAX_CELL_COORD || cy1 < -MAX_CELL_COORD || cy0 > MAX_CELL_COORD) {
+        warnOnce('out-of-range grid cell coordinates');
+        return;
+      }
+      if (cx0 < -MAX_CELL_COORD) cx0 = -MAX_CELL_COORD;
+      if (cx1 > MAX_CELL_COORD) cx1 = MAX_CELL_COORD;
+      if (cy0 < -MAX_CELL_COORD) cy0 = -MAX_CELL_COORD;
+      if (cy1 > MAX_CELL_COORD) cy1 = MAX_CELL_COORD;
+      const cellCount = (cx1 - cx0 + 1) * (cy1 - cy0 + 1);
+      if (!Number.isFinite(cellCount) || cellCount <= 0 || cellCount > MAX_CELLS_PER_ITEM) {
+        warnOnce(`item spans ${cellCount} cells (limit ${MAX_CELLS_PER_ITEM})`);
+        return;
+      }
+      if (totalEntries + cellCount > MAX_GRID_ENTRIES || cells.size >= MAX_GRID_CELLS) {
+        warnOnce('total grid cell budget exceeded');
+        return;
+      }
+      if (cx0 < minCx) minCx = cx0;
+      if (cx1 > maxCx) maxCx = cx1;
+      if (cy0 < minCy) minCy = cy0;
+      if (cy1 > maxCy) maxCy = cy1;
       for (let cx = cx0; cx <= cx1; cx++) {
         const rowOff = (cx + 32768) * 65536;
         for (let cy = cy0; cy <= cy1; cy++) {
           const k = rowOff + (cy + 32768);
           let arr = cells.get(k);
-          if (!arr) { arr = []; cells.set(k, arr); }
+          if (!arr) {
+            if (cells.size >= MAX_GRID_CELLS) {
+              warnOnce('total grid cell budget exceeded');
+              return;
+            }
+            arr = [];
+            cells.set(k, arr);
+          }
           arr.push(idx);
+          totalEntries++;
         }
       }
     };
     const forEachInBox = (x0, y0, x1, y1, cb) => {
+      if (!inv || cells.size === 0) return;
+      if (!Number.isFinite(x0) || !Number.isFinite(y0) || !Number.isFinite(x1) || !Number.isFinite(y1)) {
+        warnOnce('non-finite query coordinates');
+        return;
+      }
+      let cx0 = Math.floor(Math.min(x0, x1) * inv);
+      let cx1 = Math.floor(Math.max(x0, x1) * inv);
+      let cy0 = Math.floor(Math.min(y0, y1) * inv);
+      let cy1 = Math.floor(Math.max(y0, y1) * inv);
+      if (cx0 < minCx) cx0 = minCx;
+      if (cx1 > maxCx) cx1 = maxCx;
+      if (cy0 < minCy) cy0 = minCy;
+      if (cy1 > maxCy) cy1 = maxCy;
+      if (cx0 > cx1 || cy0 > cy1) return;
+      const cellCount = (cx1 - cx0 + 1) * (cy1 - cy0 + 1);
+      if (!Number.isFinite(cellCount) || cellCount > MAX_QUERY_CELLS) {
+        warnOnce(`query spans ${cellCount} cells (limit ${MAX_QUERY_CELLS})`);
+        return;
+      }
       gen++;
-      const cx0 = Math.floor(x0 * inv), cx1 = Math.floor(x1 * inv);
-      const cy0 = Math.floor(y0 * inv), cy1 = Math.floor(y1 * inv);
       for (let cx = cx0; cx <= cx1; cx++) {
         const rowOff = (cx + 32768) * 65536;
         for (let cy = cy0; cy <= cy1; cy++) {
