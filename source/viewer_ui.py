@@ -11983,8 +11983,8 @@ window.initAccessibleTablist = initAccessibleTablist;
     const thick = Math.max(0.2, zTop - zBot);
     const mapXY = (x, y) => [x + align.offX, y * align.yFlip + align.offY];
 
-    // Cap default 3D PCB texture resolution to 2048px (respecting safeTexCap and gl.MAX_TEXTURE_SIZE)
-    const capLimit = v3d.safeTexCap > 0 ? Math.min(2048, v3d.safeTexCap) : 2048;
+    // Full 4096px texture resolution by default (respecting safeTexCap and gl.MAX_TEXTURE_SIZE)
+    const capLimit = v3d.safeTexCap > 0 ? Math.min(4096, v3d.safeTexCap) : 4096;
     const maxTex = Math.min(capLimit, gl.getParameter(gl.MAX_TEXTURE_SIZE) || capLimit);
     let texW, texH;
     if (bw >= bh) {
@@ -12650,11 +12650,14 @@ window.initAccessibleTablist = initAccessibleTablist;
     const [xmin, ymin, xmax, ymax] = bbox;
     const bw = Math.max(1e-3, xmax - xmin);
     const bh = Math.max(1e-3, ymax - ymin);
-    const glMaxTex = gl ? (gl.getParameter(gl.MAX_TEXTURE_SIZE) || 1024) : 1024;
-    const safeOvCap = v3d.safeTexCap > 0 ? Math.min(1024, v3d.safeTexCap) : 1024;
+    const glMaxTex = gl ? (gl.getParameter(gl.MAX_TEXTURE_SIZE) || 4096) : 4096;
+    const safeOvCap = v3d.safeTexCap > 0 ? Math.min(4096, v3d.safeTexCap) : 4096;
     const maxOvDim = Math.min(safeOvCap, glMaxTex);
     let texW, texH;
-    if (bw >= bh) {
+    if (sc && v3d.safeTexCap === 0 && sc.texW <= glMaxTex && sc.texH <= glMaxTex) {
+      texW = sc.texW;
+      texH = sc.texH;
+    } else if (bw >= bh) {
       texW = maxOvDim;
       texH = Math.max(64, Math.min(maxOvDim, Math.round(maxOvDim * (bh / bw))));
     } else {
@@ -12991,7 +12994,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       addPt(wx, wy, isBot ? zBot : zTop);
     }
 
-    // Upload textured highlight quads to GPU (pooled textures, texSubImage2D on matching dims, no mipmaps)
+    // Upload textured highlight quads to GPU (pooled textures, texSubImage2D on matching dims)
     if (gl && v3d.texProg && !v3d.contextLost) {
       for (const b of overlayBuckets.values()) {
         if (!b.dirty) continue;
@@ -13005,7 +13008,7 @@ window.initAccessibleTablist = initAccessibleTablist;
           entry.gl = gl;
         }
         const canSubImage = Boolean(entry.tex && entry.texW === texW && entry.texH === texH);
-        entry.tex = v3dUploadCanvasTex(gl, entry.tex, entry.canvas, false, canSubImage);
+        entry.tex = v3dUploadCanvasTex(gl, entry.tex, entry.canvas, true, canSubImage);
         entry.texW = texW;
         entry.texH = texH;
         const vboKey = `${xmin},${ymin},${xmax},${ymax}|${align.offX},${align.offY},${align.yFlip}|${b.z}|${b.nz}`;
