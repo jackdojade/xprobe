@@ -173,17 +173,14 @@ _PWA_MANIFEST_JSON = """{
 """
 
 _PWA_SERVICE_WORKER_BODY = """const APP_VERSION = '__APP_VERSION__';
-const CACHE_NAME = 'xprobe-v__APP_VERSION__-__CACHE_VERSION__';
+const SHELL_CACHE_NAME = 'xprobe-v__APP_VERSION__-__SHELL_CACHE_VERSION__';
+const VENDOR_CACHE_NAME = 'xprobe-vendor-__VENDOR_CACHE_VERSION__';
 const APP_SHELL_ASSETS = [
   './',
   './index.html',
   './app.js',
   './manifest.webmanifest',
   './processor.js',
-  './vendor/pdf.min.mjs',
-  './vendor/pdf.worker.min.mjs',
-  './vendor/ar_engine.js',
-  './vendor/opencv.js',
   './icons/icon.svg',
   './icons/apple-touch-icon.png',
   './icons/icon-192.png',
@@ -197,11 +194,6 @@ const APP_SHELL_ASSETS = [
   './fonts/roboto-mono-700.woff2',
   './fonts/space-grotesk-500.woff2',
   './fonts/space-grotesk-700.woff2',
-  './howto/mode-cross-probe.webp',
-  './howto/mode-schematic.webp',
-  './howto/mode-pcb.webp',
-  './howto/mode-3d.webp',
-  './howto/mode-ar.webp',
   './LICENSE',
   './THIRD_PARTY_LICENSES.txt',
 ];
@@ -229,14 +221,14 @@ async function fetchPrecacheResponse(asset) {
 
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
-    // Inspect existing caches before opening CACHE_NAME so we can detect
+    // Inspect existing caches before opening SHELL_CACHE_NAME so we can detect
     // legacy v1.0.x installs (which lacked SKIP_WAITING messaging) or broken v1.1.0-e2a1c94e10 caches.
     const keysBefore = await caches.keys();
     const hasVersionedCache = keysBefore.some((k) => k.startsWith('xprobe-v') || k.startsWith('sch-pcb-viewer-v'));
     const hasLegacyCache = keysBefore.some((k) => /^sch-pcb-viewer-[0-9a-f]+$/i.test(k));
     const hasBrokenRedirectCache = keysBefore.includes('sch-pcb-viewer-v1.1.0-e2a1c94e10');
 
-    const cache = await caches.open(CACHE_NAME);
+    const cache = await caches.open(SHELL_CACHE_NAME);
     await Promise.all(
       APP_SHELL_ASSETS.map(async (asset) => {
         const resp = await fetchPrecacheResponse(asset);
@@ -257,8 +249,9 @@ self.addEventListener('message', (event) => {
 
 self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
+    const keepCaches = new Set([SHELL_CACHE_NAME, VENDOR_CACHE_NAME]);
     const keys = await caches.keys();
-    await Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)));
+    await Promise.all(keys.filter((k) => !keepCaches.has(k)).map((k) => caches.delete(k)));
     await self.clients.claim();
   })());
 });
@@ -270,6 +263,7 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/cdn-cgi/')) return;
   if (url.pathname.endsWith('/version.json')) return;
+  if (url.pathname.endsWith('/sw.js')) return;
 
   // Atomic cache-first for precached app shell: consistent offline version until user installs update
   const isShellDoc =
@@ -280,7 +274,7 @@ self.addEventListener('fetch', (event) => {
     url.pathname.endsWith('/processor.js');
   if (isShellDoc) {
     event.respondWith(
-      caches.open(CACHE_NAME).then(async (cache) => {
+      caches.open(SHELL_CACHE_NAME).then(async (cache) => {
         const cached =
           (await cache.match(req, { ignoreSearch: true })) ||
           (req.mode === 'navigate'
@@ -292,7 +286,7 @@ self.addEventListener('fetch', (event) => {
         try {
           const resp = await fetch(req);
           if (resp && resp.ok && resp.type === 'basic' && !resp.redirected) {
-            cache.put(req, resp.clone());
+            await cache.put(req, resp.clone()).catch(() => {});
           }
           return resp;
         } catch (_) {
@@ -304,11 +298,15 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Cache-first for allowlisted static vendor assets, icons, self-hosted fonts, and license texts
+  // Cache-first for allowlisted static vendor assets, how-to guides, icons, self-hosted fonts, and license texts
   const isStaticAsset = /\\.(?:js|mjs|css|svg|png|jpe?g|webp|ico|webmanifest|woff2|txt)$/i.test(url.pathname) || /(?:^|\\/)LICENSE$/i.test(url.pathname);
   if (!isStaticAsset) return;
+  const scopePath = new URL('./', self.location.href).pathname;
+  const relPath = url.pathname.startsWith(scopePath) ? url.pathname.slice(scopePath.length) : url.pathname.replace(/^\\/+/, '');
+  const isVendorAsset = relPath.startsWith('vendor/') || relPath.startsWith('howto/');
+  const targetCacheName = isVendorAsset ? VENDOR_CACHE_NAME : SHELL_CACHE_NAME;
   event.respondWith(
-    caches.open(CACHE_NAME).then(async (cache) => {
+    caches.open(targetCacheName).then(async (cache) => {
       const cached = await cache.match(req, { ignoreSearch: true });
       if (cached) {
         return cached.redirected ? toNonRedirectedResponse(cached) : cached;
@@ -316,7 +314,7 @@ self.addEventListener('fetch', (event) => {
       try {
         const resp = await fetch(req);
         if (resp && resp.ok && resp.type === 'basic' && !resp.redirected) {
-          cache.put(req, resp.clone());
+          await cache.put(req, resp.clone()).catch(() => {});
         }
         return resp;
       } catch (_) {
@@ -2085,27 +2083,44 @@ def write_standalone_pwa(
         stale_filemode.unlink()
 
     # 3. Manifest + version metadata + content-hashed Service Worker + README
-    cache_hash = hashlib.sha256(
+    shell_hash = hashlib.sha256(
         index_html.encode("utf-8")
         + app_js_template.encode("utf-8")
         + (pwa_dir / "processor.js").read_bytes()
-        + (vendor_out / "ar_engine.js").read_bytes()
         + (pwa_dir / "LICENSE").read_bytes()
         + (pwa_dir / "THIRD_PARTY_LICENSES.txt").read_bytes()
         + _PWA_MANIFEST_JSON.encode("utf-8")
         + _PWA_SERVICE_WORKER_BODY.encode("utf-8")
     ).hexdigest()[:10]
-    app_js = render_standalone_pwa_js(version=version, build=cache_hash)
+    vendor_hasher = hashlib.sha256()
+    for vendor_asset in (
+        vendor_out / "pdf.min.mjs",
+        vendor_out / "pdf.worker.min.mjs",
+        vendor_out / "ar_engine.js",
+        vendor_out / "opencv.js",
+        howto_out / "mode-cross-probe.webp",
+        howto_out / "mode-schematic.webp",
+        howto_out / "mode-pcb.webp",
+        howto_out / "mode-3d.webp",
+        howto_out / "mode-ar.webp",
+    ):
+        vendor_hasher.update(vendor_asset.relative_to(pwa_dir).as_posix().encode("utf-8"))
+        vendor_hasher.update(b"\0")
+        vendor_hasher.update(vendor_asset.read_bytes())
+        vendor_hasher.update(b"\0")
+    vendor_hash = vendor_hasher.hexdigest()[:10]
+    app_js = render_standalone_pwa_js(version=version, build=shell_hash)
     (pwa_dir / "app.js").write_text(app_js, encoding="utf-8")
     (pwa_dir / "manifest.webmanifest").write_text(_PWA_MANIFEST_JSON, encoding="utf-8")
     (pwa_dir / "version.json").write_text(
-        json.dumps({"version": version, "build": cache_hash}, indent=2) + "\n",
+        json.dumps({"version": version, "build": shell_hash}, indent=2) + "\n",
         encoding="utf-8",
     )
     sw_body = _minify_js(
         _PWA_SERVICE_WORKER_BODY
         .replace("__APP_VERSION__", version)
-        .replace("__CACHE_VERSION__", cache_hash)
+        .replace("__SHELL_CACHE_VERSION__", shell_hash)
+        .replace("__VENDOR_CACHE_VERSION__", vendor_hash)
     )
     (pwa_dir / "sw.js").write_text(
         _js_header_comment(version) + sw_body + "\n",

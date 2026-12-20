@@ -562,5 +562,105 @@ class OfflineLicenseBundlingTests(unittest.TestCase):
                         self.assertNotIn("Apache License, Version 2.0", section)
 
 
+class PwaSplitCacheTests(unittest.TestCase):
+    @staticmethod
+    def _extract_cache_names(sw_js: str) -> tuple[str, str]:
+        shell_match = re.search(r"SHELL_CACHE_NAME\s*=\s*'([^']+)'", sw_js)
+        vendor_match = re.search(r"VENDOR_CACHE_NAME\s*=\s*'([^']+)'", sw_js)
+        assert shell_match is not None, "SHELL_CACHE_NAME not found in sw.js"
+        assert vendor_match is not None, "VENDOR_CACHE_NAME not found in sw.js"
+        return shell_match.group(1), vendor_match.group(1)
+
+    @staticmethod
+    def _extract_app_shell_assets(sw_js: str) -> list[str]:
+        match = re.search(r"APP_SHELL_ASSETS\s*=\s*\[([^\]]+)\]", sw_js)
+        assert match is not None, "APP_SHELL_ASSETS not found in sw.js"
+        return re.findall(r"'([^']+)'", match.group(1))
+
+    def test_app_shell_excludes_vendor_and_howto_and_routes_webp_to_vendor_cache(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_dir = Path(tmpdir) / "viewer"
+            viewer_builder.write_standalone_pwa(
+                out_dir=out_dir,
+                release_dir=Path(tmpdir) / "release",
+                build_installers=False,
+            )
+            sw_js = (out_dir / "sw.js").read_text(encoding="utf-8")
+            shell_cache, vendor_cache = self._extract_cache_names(sw_js)
+
+            # Both caches use xprobe- prefix for fallback reset compatibility and have no placeholders left
+            self.assertTrue(shell_cache.startswith("xprobe-v"), shell_cache)
+            self.assertTrue(vendor_cache.startswith("xprobe-vendor-"), vendor_cache)
+            self.assertNotIn("__SHELL_CACHE_VERSION__", sw_js)
+            self.assertNotIn("__VENDOR_CACHE_VERSION__", sw_js)
+            self.assertNotIn("__APP_VERSION__", sw_js)
+
+            assets = self._extract_app_shell_assets(sw_js)
+            for excluded in (
+                "./vendor/opencv.js",
+                "./vendor/pdf.min.mjs",
+                "./vendor/pdf.worker.min.mjs",
+                "./vendor/ar_engine.js",
+                "./howto/mode-cross-probe.webp",
+                "./howto/mode-schematic.webp",
+                "./howto/mode-pcb.webp",
+                "./howto/mode-3d.webp",
+                "./howto/mode-ar.webp",
+            ):
+                self.assertNotIn(excluded, assets, f"{excluded} must not be eagerly precached in APP_SHELL_ASSETS")
+
+            for required in (
+                "./",
+                "./index.html",
+                "./app.js",
+                "./manifest.webmanifest",
+                "./processor.js",
+                "./LICENSE",
+                "./THIRD_PARTY_LICENSES.txt",
+            ):
+                self.assertIn(required, assets)
+
+            # Verify raw precache payload is well below 1.5 MiB (down from ~13.22 MiB)
+            raw_bytes = sum(
+                (out_dir / ("index.html" if a == "./" else a.lstrip("./"))).stat().st_size
+                for a in assets
+                if a != "./"
+            )
+            self.assertLess(raw_bytes, 1_500_000, f"Unexpectedly large APP_SHELL_ASSETS payload: {raw_bytes} bytes")
+
+            # Verify isStaticAsset includes webp and activate preserves both caches
+            self.assertRegex(viewer_builder._PWA_SERVICE_WORKER_BODY, r"isStaticAsset\s*=.*webp")
+            self.assertIn("new Set([SHELL_CACHE_NAME, VENDOR_CACHE_NAME])", viewer_builder._PWA_SERVICE_WORKER_BODY)
+            self.assertIn("relPath.startsWith('vendor/') || relPath.startsWith('howto/')", viewer_builder._PWA_SERVICE_WORKER_BODY)
+            self.assertIn("url.pathname.endsWith('/sw.js')", viewer_builder._PWA_SERVICE_WORKER_BODY)
+
+    def test_vendor_hash_remains_stable_across_shell_only_edits(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            out1 = base / "v1"
+            out2 = base / "v2"
+
+            viewer_builder.write_standalone_pwa(
+                out_dir=out1,
+                release_dir=base / "r1",
+                version="1.11.0",
+                build_installers=False,
+            )
+            shell1, vendor1 = self._extract_cache_names((out1 / "sw.js").read_text(encoding="utf-8"))
+
+            # Simulate a shell-only edit (e.g. changing HTML title / app version)
+            viewer_builder.write_standalone_pwa(
+                out_dir=out2,
+                title="xprobe shell-edit test",
+                release_dir=base / "r2",
+                version="1.11.1",
+                build_installers=False,
+            )
+            shell2, vendor2 = self._extract_cache_names((out2 / "sw.js").read_text(encoding="utf-8"))
+
+            self.assertNotEqual(shell1, shell2, "Shell-only edit must rotate SHELL_CACHE_NAME")
+            self.assertEqual(vendor1, vendor2, "Shell-only edit must keep VENDOR_CACHE_NAME identical")
+
+
 if __name__ == "__main__":
     unittest.main()
