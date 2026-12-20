@@ -7186,6 +7186,13 @@ function analyzeSchematicPage(opList, OPS, textContent, pw, ph, compPins, compUp
     const ti = allTextItems[i];
     textGrid.insertBox(i, ti.cx, ti.cy, ti.cx, ti.cy);
   }
+  const compTextGrid = compTexts.length > 0 ? createGrid(32, compTexts.length) : null;
+  if (compTextGrid) {
+    for (let i = 0; i < compTexts.length; i++) {
+      const ct = compTexts[i];
+      compTextGrid.insertBox(i, ct.cx, ct.cy, ct.cx, ct.cy);
+    }
+  }
 
   // 1. Detect GND symbols (3 stacked decreasing bars OR KiCad GND triangles) via spatial grid
   const gndAnchors = [];
@@ -7347,18 +7354,25 @@ function analyzeSchematicPage(opList, OPS, textContent, pw, ph, compPins, compUp
     const stubs = findStubsForRect(rect);
     if (stubs.length < (rect.isOpen ? 4 : 2)) continue;
     const nearTokens = collectNearTokens(stubs);
-    let bestComp = null, bestScore = -Infinity, bestHits = 0;
-    for (const ct of compTexts) {
-      const pins = compPins.get(ct.refdes) || [];
-      if (pins.length < 3 || pins.length + 2 < stubs.length) continue;
-      const dx = Math.max(rect.x0 - ct.cx, 0, ct.cx - rect.x1);
-      const dy = Math.max(rect.y0 - ct.cy, 0, ct.cy - rect.y1);
-      const d = Math.hypot(dx, dy);
-      if (d > 85) continue;
-      const pinHits = countPinHits(nearTokens, pins);
-      if (rect.isOpen && pinHits < 2) continue;
-      const score = pinHits * 50 + (ct.fontH >= 11 ? 30 : 0) - d;
-      if (score > bestScore) { bestScore = score; bestComp = ct; bestHits = pinHits; }
+    let bestComp = null, bestScore = -Infinity, bestCompIdx = Infinity;
+    if (compTextGrid) {
+      compTextGrid.forEachInBox(rect.x0 - 85, rect.y0 - 85, rect.x1 + 85, rect.y1 + 85, (ctIdx) => {
+        const ct = compTexts[ctIdx];
+        const pins = compPins.get(ct.refdes) || [];
+        if (pins.length < 3 || pins.length + 2 < stubs.length) return;
+        const dx = Math.max(rect.x0 - ct.cx, 0, ct.cx - rect.x1);
+        const dy = Math.max(rect.y0 - ct.cy, 0, ct.cy - rect.y1);
+        const d = Math.hypot(dx, dy);
+        if (d > 85) return;
+        const pinHits = countPinHits(nearTokens, pins);
+        if (rect.isOpen && pinHits < 2) return;
+        const score = pinHits * 50 + (ct.fontH >= 11 ? 30 : 0) - d;
+        if (score > bestScore || (score === bestScore && ctIdx < bestCompIdx)) {
+          bestScore = score;
+          bestComp = ct;
+          bestCompIdx = ctIdx;
+        }
+      });
     }
     if (bestComp) symbolBoxes.push({ rect, refdes: bestComp.refdes, compText: bestComp, stubs });
     else if (stubs.length >= 4) unmatchedRects.push({ rect, stubs, nearTokens });
@@ -7382,22 +7396,44 @@ function analyzeSchematicPage(opList, OPS, textContent, pw, ph, compPins, compUp
     }
   }
 
+  const symbolBoxGrid = symbolBoxes.length > 0 ? createGrid(64, symbolBoxes.length) : null;
+  if (symbolBoxGrid) {
+    for (let i = 0; i < symbolBoxes.length; i++) {
+      const r = symbolBoxes[i].rect;
+      symbolBoxGrid.insertBox(i, r.x0, r.y0, r.x1, r.y1);
+    }
+  }
+  const isPointInSymbolBox = (px, py) => {
+    if (!symbolBoxGrid) return false;
+    let inside = false;
+    symbolBoxGrid.forEachInBox(px, py, px, py, (sbIdx) => {
+      const r = symbolBoxes[sbIdx].rect;
+      if (px > r.x0 && px < r.x1 && py > r.y0 && py < r.y1) {
+        inside = true;
+        return false;
+      }
+    });
+    return inside;
+  };
+
   // Filter out false compTexts that are actually pin numbers sitting on a symbol box's stub (e.g. "J1" on U7)
   const stubPinTextSet = new Set();
   const ignoredCompBoxes = [];
   for (const sb of symbolBoxes) {
     const sbPinNames = new Set((compPins.get(sb.refdes) || []).map((kp) => String(kp.pin || '').toUpperCase()).filter(Boolean));
+    if (!compTextGrid || sbPinNames.size === 0) continue;
     for (const st of sb.stubs) {
       const mx = (st.boxPt[0] + st.tipPt[0]) * 0.5;
       const my = (st.boxPt[1] + st.tipPt[1]) * 0.5;
-      for (const ct of compTexts) {
-        if (ct === sb.compText) continue;
-        if (!sbPinNames.has(ct.str.toUpperCase())) continue;
+      compTextGrid.forEachInBox(mx - 16, my - 16, mx + 16, my + 16, (ctIdx) => {
+        const ct = compTexts[ctIdx];
+        if (ct === sb.compText) return;
+        if (!sbPinNames.has(ct.str.toUpperCase())) return;
         if (Math.hypot(ct.cx - mx, ct.cy - my) < 16 && ct.fontH < 12) {
           stubPinTextSet.add(ct);
           ignoredCompBoxes.push({ refdes: ct.refdes, cx: ct.cx, cy: ct.cy });
         }
-      }
+      });
     }
   }
   const cleanCompTexts = compTexts.filter((ct) => !stubPinTextSet.has(ct));
@@ -7408,20 +7444,22 @@ function analyzeSchematicPage(opList, OPS, textContent, pw, ph, compPins, compUp
   for (const sb of symbolBoxes) {
     for (const st of sb.stubs) { st.sb = sb; stubSegMap.set(st.segIdx, st); }
   }
-  for (let si = 0; si < rawSegs.length; si++) {
-    if (gndSegIndices.has(si) || stubSegMap.has(si)) continue;
-    const s = rawSegs[si];
-    const mx = (s.x1 + s.x2) * 0.5, my = (s.y1 + s.y2) * 0.5;
-    for (const sb of symbolBoxes) {
-      const r = sb.rect;
-      if (mx > r.x0 + 1.5 && mx < r.x1 - 1.5 && my > r.y0 + 1.5 && my < r.y1 - 1.5) {
-        internalSegIndices.add(si); break;
-      }
-      const onLeft = s.isV && Math.abs(s.x1 - r.x0) < 1.5 && s.y1 >= r.y0 - 1.5 && s.y2 <= r.y1 + 1.5;
-      const onRight = s.isV && Math.abs(s.x1 - r.x1) < 1.5 && s.y1 >= r.y0 - 1.5 && s.y2 <= r.y1 + 1.5;
-      const onBot = s.isH && Math.abs(s.y1 - r.y0) < 1.5 && s.x1 >= r.x0 - 1.5 && s.x2 <= r.x1 + 1.5;
-      const onTop = s.isH && Math.abs(s.y1 - r.y1) < 1.5 && s.x1 >= r.x0 - 1.5 && s.x2 <= r.x1 + 1.5;
-      if (onLeft || onRight || onBot || onTop) { internalSegIndices.add(si); break; }
+  if (symbolBoxGrid) {
+    for (let si = 0; si < rawSegs.length; si++) {
+      if (gndSegIndices.has(si) || stubSegMap.has(si)) continue;
+      const s = rawSegs[si];
+      const mx = (s.x1 + s.x2) * 0.5, my = (s.y1 + s.y2) * 0.5;
+      symbolBoxGrid.forEachInBox(mx - 2, my - 2, mx + 2, my + 2, (sbIdx) => {
+        const r = symbolBoxes[sbIdx].rect;
+        if (mx > r.x0 + 1.5 && mx < r.x1 - 1.5 && my > r.y0 + 1.5 && my < r.y1 - 1.5) {
+          internalSegIndices.add(si); return false;
+        }
+        const onLeft = s.isV && Math.abs(s.x1 - r.x0) < 1.5 && s.y1 >= r.y0 - 1.5 && s.y2 <= r.y1 + 1.5;
+        const onRight = s.isV && Math.abs(s.x1 - r.x1) < 1.5 && s.y1 >= r.y0 - 1.5 && s.y2 <= r.y1 + 1.5;
+        const onBot = s.isH && Math.abs(s.y1 - r.y0) < 1.5 && s.x1 >= r.x0 - 1.5 && s.x2 <= r.x1 + 1.5;
+        const onTop = s.isH && Math.abs(s.y1 - r.y1) < 1.5 && s.x1 >= r.x0 - 1.5 && s.x2 <= r.x1 + 1.5;
+        if (onLeft || onRight || onBot || onTop) { internalSegIndices.add(si); return false; }
+      });
     }
   }
 
@@ -7708,7 +7746,7 @@ function analyzeSchematicPage(opList, OPS, textContent, pw, ph, compPins, compUp
     if (usedDiag.has(i) || rawDiagSegs[i].len > 16) continue;
     const d0 = rawDiagSegs[i];
     const dmx = (d0.x1 + d0.x2) * 0.5, dmy = (d0.y1 + d0.y2) * 0.5;
-    if (symbolBoxes.some((sb) => dmx > sb.rect.x0 && dmx < sb.rect.x1 && dmy > sb.rect.y0 && dmy < sb.rect.y1)) continue;
+    if (isPointInSymbolBox(dmx, dmy)) continue;
     const q = [i]; usedDiag.add(i);
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, cnt = 0;
     while (q.length) {
@@ -7746,7 +7784,7 @@ function analyzeSchematicPage(opList, OPS, textContent, pw, ph, compPins, compUp
   for (const sr of smallRects || []) {
     const rcx = (sr.x0 + sr.x1) * 0.5;
     const rcy = (sr.y0 + sr.y1) * 0.5;
-    if (symbolBoxes.some((sb) => rcx > sb.rect.x0 && rcx < sb.rect.x1 && rcy > sb.rect.y0 && rcy < sb.rect.y1)) continue;
+    if (isPointInSymbolBox(rcx, rcy)) continue;
     const orient = sr.w >= sr.h ? 'H' : 'V';
     iecBodies.push({
       cx: rcx,
@@ -7758,6 +7796,13 @@ function analyzeSchematicPage(opList, OPS, textContent, pw, ph, compPins, compUp
   }
 
   const passiveBodies = [...capBodies, ...diagBodies, ...iecBodies];
+  const passiveBodyGrid = passiveBodies.length > 0 ? createGrid(64, passiveBodies.length) : null;
+  if (passiveBodyGrid) {
+    for (let i = 0; i < passiveBodies.length; i++) {
+      const pb = passiveBodies[i];
+      passiveBodyGrid.insertBox(i, pb.cx, pb.cy, pb.cx, pb.cy);
+    }
+  }
   const passiveLinks = [];
   const tpComps = [];
 
@@ -7766,10 +7811,17 @@ function analyzeSchematicPage(opList, OPS, textContent, pw, ph, compPins, compUp
     if (pins.length === 1) {
       tpComps.push({ ct, pin: pins[0] });
     } else if (pins.length === 2) {
-      let bestBody = null, bestBD = 65;
-      for (const pb of passiveBodies) {
-        const d = Math.hypot(pb.cx - ct.cx, pb.cy - ct.cy);
-        if (d < bestBD) { bestBD = d; bestBody = pb; }
+      let bestBody = null, bestBD = 65, bestBodyIdx = Infinity;
+      if (passiveBodyGrid) {
+        passiveBodyGrid.forEachInBox(ct.cx - 65, ct.cy - 65, ct.cx + 65, ct.cy + 65, (pbIdx) => {
+          const pb = passiveBodies[pbIdx];
+          const d = Math.hypot(pb.cx - ct.cx, pb.cy - ct.cy);
+          if (d < bestBD || (d === bestBD && pbIdx < bestBodyIdx)) {
+            bestBD = d;
+            bestBody = pb;
+            bestBodyIdx = pbIdx;
+          }
+        });
       }
       let cc1 = null, cc2 = null, pt1 = null, pt2 = null;
       if (bestBody) {
@@ -7831,6 +7883,28 @@ function analyzeSchematicPage(opList, OPS, textContent, pw, ph, compPins, compUp
   }
 
   // 7. Iterative Netlist Constraint Propagation (Hidden Nets!)
+  const stubsByRef = new Map();
+  for (const sb of symbolBoxes) {
+    let stList = stubsByRef.get(sb.refdes);
+    if (!stList) { stList = []; stubsByRef.set(sb.refdes, stList); }
+    for (const st of sb.stubs) stList.push(st);
+  }
+  const netsByRefCache = new Map();
+  const getNetsOfRef = (ref) => {
+    let netSet = netsByRefCache.get(ref);
+    if (!netSet) {
+      netSet = new Set();
+      const pins = compPins.get(ref);
+      if (pins) {
+        for (let i = 0; i < pins.length; i++) {
+          const n = pins[i].net;
+          if (n) netSet.add(n);
+        }
+      }
+      netsByRefCache.set(ref, netSet);
+    }
+    return netSet;
+  };
   for (let iter = 0; iter < 8; iter++) {
     let changed = false;
     // Rule A: 2-pin passive with one known side resolves the opposite side
@@ -7852,18 +7926,24 @@ function analyzeSchematicPage(opList, OPS, textContent, pw, ph, compPins, compUp
       if (cc.net || cc.touchesComps.size < 2) continue;
       let inter = null;
       for (const ref of cc.touchesComps) {
-        const netsOfRef = new Set((compPins.get(ref) || []).map((p) => p.net).filter(Boolean));
-        if (inter === null) inter = netsOfRef;
-        else inter = new Set([...inter].filter((x) => netsOfRef.has(x)));
+        const netsOfRef = getNetsOfRef(ref);
+        if (inter === null) {
+          inter = netsOfRef;
+        } else {
+          const nextInter = new Set();
+          for (const x of inter) {
+            if (netsOfRef.has(x)) nextInter.add(x);
+          }
+          inter = nextInter;
+          if (inter.size === 0) break;
+        }
       }
-      if (inter && inter.size === 1) { cc.net = [...inter][0]; changed = true; }
+      if (inter && inter.size === 1) {
+        for (const onlyNet of inter) { cc.net = onlyNet; }
+        changed = true;
+      }
     }
     // Rule C: Pigeonhole deduction for multi-pin symbols with 1 remaining unassigned net & 1 unresolved CC
-    const stubsByRef = new Map();
-    for (const sb of symbolBoxes) {
-      if (!stubsByRef.has(sb.refdes)) stubsByRef.set(sb.refdes, []);
-      for (const st of sb.stubs) stubsByRef.get(sb.refdes).push(st);
-    }
     for (const [ref, stList] of stubsByRef.entries()) {
       const unresolvedCCSet = new Set();
       const assignedNets = new Set();
@@ -7873,11 +7953,19 @@ function analyzeSchematicPage(opList, OPS, textContent, pw, ph, compPins, compUp
         else if (st.cc) unresolvedCCSet.add(st.cc);
       }
       if (unresolvedCCSet.size === 1) {
-        const allNetsOfRef = new Set((compPins.get(ref) || []).map((p) => p.net).filter(Boolean));
-        const remNets = [...allNetsOfRef].filter((n) => !assignedNets.has(n));
-        if (remNets.length === 1) {
+        const allNetsOfRef = getNetsOfRef(ref);
+        let remNet = null;
+        let remCount = 0;
+        for (const n of allNetsOfRef) {
+          if (!assignedNets.has(n)) {
+            remNet = n;
+            remCount++;
+            if (remCount > 1) break;
+          }
+        }
+        if (remCount === 1) {
           const [onlyCC] = unresolvedCCSet;
-          onlyCC.net = remNets[0];
+          onlyCC.net = remNet;
           changed = true;
         }
       }
