@@ -841,9 +841,32 @@ body.cp-fullwidth #panel-cross-probe {
   border: 1px solid var(--gem-border);
   border-radius: 10px;
   flex-shrink: 0;
+  min-width: 0;
+  max-width: calc(100% - 16px);
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  scroll-padding-inline: 6px;
+  scrollbar-width: none;
+}
+.cp-kc-tabs::-webkit-scrollbar {
+  display: none;
+}
+.cp-kc-tabs.is-scroll-right {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent 100%);
+}
+.cp-kc-tabs.is-scroll-left {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 22px);
+  mask-image: linear-gradient(to right, transparent 0, #000 22px);
+}
+.cp-kc-tabs.is-scroll-left.is-scroll-right {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 22px, #000 calc(100% - 22px), transparent 100%);
+  mask-image: linear-gradient(to right, transparent 0, #000 22px, #000 calc(100% - 22px), transparent 100%);
 }
 .cp-kc-tab {
-  flex: 1;
+  flex: 1 0 auto;
   height: 100%;
   display: inline-flex;
   align-items: center;
@@ -866,7 +889,7 @@ body.cp-fullwidth #panel-cross-probe {
 }
 .cp-kc-tab:focus-visible {
   outline: 2px solid var(--gem-ring, var(--primary));
-  outline-offset: 2px;
+  outline-offset: -2px;
 }
 .cp-kc-scroll {
   flex: 1 1 auto;
@@ -2337,6 +2360,7 @@ CROSSPROBE_PANEL_HTML = r"""
                 <div class="cp-kc-tabs" id="cp-pcb-app-tabs" role="tablist" aria-label="PCB appearance tabs">
                   <button type="button" class="cp-kc-tab active" id="cp-pcb-tab-btn-layers" role="tab" aria-selected="true" aria-controls="cp-app-layers" tabindex="0" data-app-tab="layers">Layers</button>
                   <button type="button" class="cp-kc-tab" id="cp-pcb-tab-btn-objects" role="tab" aria-selected="false" aria-controls="cp-app-objects" tabindex="-1" data-app-tab="objects">Objects</button>
+                  <button type="button" class="cp-kc-tab" id="cp-pcb-tab-btn-parts" role="tab" aria-selected="false" aria-controls="cp-app-parts" tabindex="-1" data-app-tab="parts">Parts</button>
                   <button type="button" class="cp-kc-tab" id="cp-pcb-tab-btn-nets" role="tab" aria-selected="false" aria-controls="cp-app-nets" tabindex="-1" data-app-tab="nets">Nets</button>
                   <button type="button" class="cp-kc-tab" id="cp-pcb-tab-btn-props" role="tab" aria-selected="false" aria-controls="cp-app-props" tabindex="-1" data-app-tab="props" title="Component and net properties">Props</button>
                 </div>
@@ -2392,6 +2416,15 @@ CROSSPROBE_PANEL_HTML = r"""
                 <!-- Appearance -> Objects -->
                 <div class="cp-kc-tabpane" id="cp-app-objects" role="tabpanel" aria-labelledby="cp-pcb-tab-btn-objects">
                   <div class="cp-kc-scroll" id="cp-kc-objects-list"></div>
+                </div>
+
+                <!-- Appearance -> Parts -->
+                <div class="cp-kc-tabpane" id="cp-app-parts" role="tabpanel" aria-labelledby="cp-pcb-tab-btn-parts">
+                  <div style="padding:4px 8px;">
+                    <label for="cp-pcb-comp-filter" class="sr-only">Filter PCB components</label>
+                    <input type="search" id="cp-pcb-comp-filter" class="cp-kc-sel-dark" style="margin-bottom:0;" placeholder="Filter components..." />
+                  </div>
+                  <div class="cp-kc-scroll" id="cp-pcb-comp-list" role="list" aria-label="PCB components" style="flex:1 1 auto;"></div>
                 </div>
 
                 <!-- Appearance -> Nets -->
@@ -2560,6 +2593,18 @@ CROSSPROBE_PANEL_HTML = r"""
                     <button type="button" class="cp-3d-reset-colors" id="cp-3d-show-all-layers" title="Show all PCB layers">Show All</button>
                     <button type="button" class="cp-3d-reset-colors" id="cp-3d-hide-all-layers" title="Hide all PCB layers">Hide All</button>
                     <button type="button" class="cp-3d-reset-colors" id="cp-3d-reset-colors" title="Set default 3D layer colors" hidden>Default Colors</button>
+                  </div>
+                </details>
+
+                <details class="cp-kc-sec" open>
+                  <summary>Selection filter</summary>
+                  <div class="cp-kc-filter-grid" id="cp-3d-filter">
+                    <label><input type="checkbox" data-pf="all" checked /> All items</label>
+                    <label><input type="checkbox" data-pf="footprints" checked /> Footprints</label>
+                    <label><input type="checkbox" data-pf="tracks" checked /> Tracks</label>
+                    <label><input type="checkbox" data-pf="pads" checked /> Pads</label>
+                    <label><input type="checkbox" data-pf="vias" checked /> Vias</label>
+                    <label><input type="checkbox" data-pf="zones" checked /> Zones</label>
                   </div>
                 </details>
               </div>
@@ -3276,6 +3321,32 @@ function initAccessibleTablist(tablistEl, options) {
       };
   const onActivate = typeof opts.onActivate === 'function' ? opts.onActivate : null;
 
+  function updateScrollHints() {
+    const maxScroll = Math.max(0, tablistEl.scrollWidth - tablistEl.clientWidth);
+    const hasOverflow = maxScroll > 1;
+    tablistEl.classList.toggle('is-scroll-left', hasOverflow && tablistEl.scrollLeft > 1);
+    tablistEl.classList.toggle('is-scroll-right', hasOverflow && tablistEl.scrollLeft < maxScroll - 1);
+  }
+  tablistEl.addEventListener('scroll', updateScrollHints, { passive: true });
+  tablistEl.addEventListener('wheel', (e) => {
+    const maxScroll = tablistEl.scrollWidth - tablistEl.clientWidth;
+    if (maxScroll <= 1) return;
+    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+      tablistEl.scrollLeft += e.deltaY;
+      e.preventDefault();
+    }
+  }, { passive: false });
+  if (typeof ResizeObserver === 'function') {
+    const ro = new ResizeObserver(updateScrollHints);
+    ro.observe(tablistEl);
+  }
+  window.addEventListener('resize', updateScrollHints);
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(updateScrollHints);
+  } else {
+    updateScrollHints();
+  }
+
   function activateTabEl(targetTab, moveFocus) {
     const tabs = getTabs();
     if (!tabs.length || !targetTab || !tabs.includes(targetTab)) return false;
@@ -3288,6 +3359,10 @@ function initAccessibleTablist(tablistEl, options) {
       const panelEl = getPanel(tab);
       if (panelEl) panelEl.classList.toggle('active', isActive);
     });
+    if (typeof targetTab.scrollIntoView === 'function') {
+      targetTab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+    updateScrollHints();
     if (moveFocus && typeof targetTab.focus === 'function') {
       targetTab.focus();
     }
@@ -3506,6 +3581,8 @@ window.initAccessibleTablist = initAccessibleTablist;
   const arProps = document.getElementById('cp-ar-props');
   const kcLayersList = document.getElementById('cp-kc-layers-list');
   const kcObjectsList = document.getElementById('cp-kc-objects-list');
+  const kcCompFilter = document.getElementById('cp-pcb-comp-filter');
+  const kcCompList = document.getElementById('cp-pcb-comp-list');
   const kcNetsList = document.getElementById('cp-kc-nets-list');
   const kcNetClasses = document.getElementById('cp-kc-netclasses');
   const netFilterInput = document.getElementById('cp-net-filter');
@@ -4751,6 +4828,9 @@ window.initAccessibleTablist = initAccessibleTablist;
 
   const pcbAppTablist = initAccessibleTablist(document.getElementById('cp-pcb-app-tabs'), {
     getKey: (b) => b.dataset.appTab,
+    onActivate: (target) => {
+      if (target === 'parts') renderPcbComponentList();
+    },
   });
 
   function setPcbAppTab(target) {
@@ -4809,6 +4889,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       }
       buildKcLayersPanel();
       buildKcObjectsPanel();
+      renderPcbComponentList();
       buildKcNetsPanel();
     } else {
       layerSwatch.style.background = 'transparent';
@@ -4817,6 +4898,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       activeLayerLbl.classList.remove('cp-layer-sm');
       kcLayersList.innerHTML = '<div class="cp-empty-state" role="listitem" style="padding:10px;font-size:11.5px;">No PCB file loaded.</div>';
       buildKcObjectsPanel();
+      renderPcbComponentList();
       kcNetsList.innerHTML = '';
       kcNetClasses.innerHTML = '';
     }
@@ -5708,6 +5790,20 @@ window.initAccessibleTablist = initAccessibleTablist;
     }
 
     if (pane === 'pcb') {
+      const partsPane = document.getElementById('cp-app-parts');
+      if (partsPane && partsPane.classList.contains('active') && kcCompList) {
+        const rows = Array.from(kcCompList.querySelectorAll('[data-pcb-ref]'));
+        if (!rows.length) return false;
+        const curIdx = rows.findIndex(r => r.classList.contains('active'));
+        const nextIdx = curIdx < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, curIdx + delta));
+        const ref = rows[nextIdx]?.getAttribute('data-pcb-ref');
+        if (!ref) return false;
+        selectEntity('comp', ref, { jumpSchPage: true });
+        focusSelectionOnPcb();
+        const updated = Array.from(kcCompList.querySelectorAll('[data-pcb-ref]')).find(r => r.getAttribute('data-pcb-ref') === ref);
+        if (updated) updated.scrollIntoView({ block: 'nearest' });
+        return true;
+      }
       const netsPane = document.getElementById('cp-app-nets');
       if (netsPane && netsPane.classList.contains('active')) {
         if (ae && kcNetClasses && kcNetClasses.contains(ae)) {
@@ -9695,7 +9791,7 @@ window.initAccessibleTablist = initAccessibleTablist;
     if (ae && (['INPUT', 'SELECT', 'TEXTAREA'].includes(ae.tagName || '') || ae.isContentEditable)) return;
     const inSidebarList = Boolean(
       ae &&
-      ae.closest('#cp-sch-hierarchy, #cp-kc-layers-list, #cp-kc-nets-list, #cp-3d-layers-list, #cp-3d-comp-list, #cp-3d-nets-list, #cp-ar-comp-list, #cp-ar-nets-list')
+      ae.closest('#cp-sch-hierarchy, #cp-kc-layers-list, #cp-kc-nets-list, #cp-pcb-comp-list, #cp-3d-layers-list, #cp-3d-comp-list, #cp-3d-nets-list, #cp-ar-comp-list, #cp-ar-nets-list')
     );
     if (inSidebarList && !e.shiftKey && [' ', 'Enter', 'Home', 'End', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
       return;
@@ -10041,14 +10137,28 @@ window.initAccessibleTablist = initAccessibleTablist;
       state.pcbFilter[k] = changedChk.checked;
     }
     const allChecked = Object.entries(state.pcbFilter).filter(([x]) => x !== 'all').every(([, v]) => v);
-    ['#cp-pcb-filter', '#cp-ar-filter'].forEach(sel => {
+    ['#cp-pcb-filter', '#cp-3d-filter', '#cp-ar-filter'].forEach(sel => {
       document.querySelectorAll(`${sel} input[data-pf]`).forEach(c => {
         const fk = c.dataset.pf;
         c.checked = fk === 'all' ? allChecked : !!state.pcbFilter[fk];
       });
     });
+    if (!state.pcbFilter.footprints && v3d.hoverRef) {
+      v3d.hoverRef = '';
+      request3dRender();
+    }
+    if (v3d.hoverPcbHit) {
+      const hk = String(v3d.hoverPcbHit.hitKind || '').toLowerCase();
+      const allowed = hk === 'via' ? state.pcbFilter.vias
+        : (hk === 'pad' || hk === 'pin') ? state.pcbFilter.pads
+          : hk === 'track' ? state.pcbFilter.tracks
+            : hk === 'zone' ? state.pcbFilter.zones
+              : hk === 'footprint' ? state.pcbFilter.footprints
+                : true;
+      if (!allowed) v3d.hoverPcbHit = null;
+    }
   }
-  document.querySelectorAll('#cp-pcb-filter input[data-pf], #cp-ar-filter input[data-pf]').forEach(chk => {
+  document.querySelectorAll('#cp-pcb-filter input[data-pf], #cp-3d-filter input[data-pf], #cp-ar-filter input[data-pf]').forEach(chk => {
     chk.addEventListener('change', () => syncSelectionFilters(chk));
   });
 
@@ -12092,6 +12202,7 @@ window.initAccessibleTablist = initAccessibleTablist;
     }
     render3dPcbLayersPanel();
     render3dProperties();
+    renderPcbComponentList();
     render3dComponentList();
     render3dNetsList();
     set3dAppTab(hasPcb ? 'layers' : 'props');
@@ -12797,6 +12908,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       v3d.copperOverlayDirty = state.selection.length > 0;
     }
     render3dProperties();
+    renderPcbComponentList();
     render3dComponentList();
     render3dNetsList();
     if (shouldFocus && primaryRef) {
@@ -13003,6 +13115,13 @@ window.initAccessibleTablist = initAccessibleTablist;
     restoreSidebarListFocus(listEl, focusSnap);
   }
 
+  function renderPcbComponentList() {
+    renderComponentListInto(kcCompList, kcCompFilter, v3d.selectedRefs, 'data-pcb-ref', (ref, e) => {
+      selectEntity('comp', ref, { jumpSchPage: true, multi: !!e.shiftKey });
+      if (!e.shiftKey) focusSelectionOnPcb();
+    });
+  }
+
   function render3dComponentList() {
     renderComponentListInto(view3dCompList, view3dCompFilter, v3d.selectedRefs, 'data-3d-ref', (ref, e) => {
       selectEntity('comp', ref, { jumpSchPage: true, multi: !!e.shiftKey, from3d: true });
@@ -13016,6 +13135,9 @@ window.initAccessibleTablist = initAccessibleTablist;
     });
   }
 
+  if (kcCompFilter) {
+    kcCompFilter.addEventListener('input', () => renderPcbComponentList());
+  }
   if (view3dCompFilter) {
     view3dCompFilter.addEventListener('input', () => render3dComponentList());
   }
@@ -13674,6 +13796,7 @@ window.initAccessibleTablist = initAccessibleTablist;
   }
 
   function pick3dComponentAt(clientX, clientY) {
+    if (!state.pcbFilter.footprints) return null;
     if (!v3d.model || !v3d.showModel3d || !v3d.model.components?.length || !v3d.lastInvViewProj || !view3dVp) return null;
     const rect = view3dVp.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
@@ -13811,56 +13934,62 @@ window.initAccessibleTablist = initAccessibleTablist;
     };
 
     // 1. Vias / Drills
-    for (const lyr of layers) {
-      if (lyr.group !== 'drill' || !is3dLayerVis(lyr.name)) continue;
-      const hp = checkPadInLayer(lyr, true, true);
-      if (hp) return { type: 'net', id: nets[hp[6]], hitKind: 'Via', layerName: lyr.name, px, py };
+    if (state.pcbFilter.vias) {
+      for (const lyr of layers) {
+        if (lyr.group !== 'drill' || !is3dLayerVis(lyr.name)) continue;
+        const hp = checkPadInLayer(lyr, true, true);
+        if (hp) return { type: 'net', id: nets[hp[6]], hitKind: 'Via', layerName: lyr.name, px, py };
+      }
     }
 
     // 2. Pads / Pins on visible copper (preferring camera-facing side)
-    for (const lyr of cuOrder) {
-      const hp = checkPadInLayer(lyr, false, false);
-      if (hp) {
-        const nidx = hp[6];
-        const compHit = findComponentAt(px, py);
-        if (compHit) {
-          let nearPin = null, bestPd = Math.max(Math.max(hp[3], hp[4]) * 0.8, 0.4);
-          for (const cp of compHit.pins || []) {
-            const pd = Math.hypot(cp.x - hp[0], cp.y - hp[1]);
-            if (pd < bestPd) { bestPd = pd; nearPin = cp; }
+    if (state.pcbFilter.pads) {
+      for (const lyr of cuOrder) {
+        const hp = checkPadInLayer(lyr, false, false);
+        if (hp) {
+          const nidx = hp[6];
+          const compHit = state.pcbFilter.footprints ? findComponentAt(px, py) : null;
+          if (compHit) {
+            let nearPin = null, bestPd = Math.max(Math.max(hp[3], hp[4]) * 0.8, 0.4);
+            for (const cp of compHit.pins || []) {
+              const pd = Math.hypot(cp.x - hp[0], cp.y - hp[1]);
+              if (pd < bestPd) { bestPd = pd; nearPin = cp; }
+            }
+            if (nearPin) {
+              return { type: 'pin', id: `${compHit.refdes}.${nearPin.pin}`, ref: compHit.refdes, pin: nearPin.pin, net: nets[nidx], hitKind: 'Pin', layerName: lyr.name, px, py };
+            }
           }
-          if (nearPin) {
-            return { type: 'pin', id: `${compHit.refdes}.${nearPin.pin}`, ref: compHit.refdes, pin: nearPin.pin, net: nets[nidx], hitKind: 'Pin', layerName: lyr.name, px, py };
-          }
+          return { type: 'net', id: nets[nidx], hitKind: 'Pad', layerName: lyr.name, px, py };
         }
-        return { type: 'net', id: nets[nidx], hitKind: 'Pad', layerName: lyr.name, px, py };
       }
     }
 
     // 3. Tracks on visible copper
-    for (const lyr of cuOrder) {
-      if (!lyr.lines || !lyr.lines.length) continue;
-      const lineSearch = tol * 0.5 + (lyr._maxLineHalfW || 0.25);
-      const [cx0, cy0, cx1, cy1] = getCellRange(px - lineSearch, py - lineSearch, px + lineSearch, py + lineSearch);
-      const stampArr = lyr._lineStamp;
-      const sid = stampArr ? ++lyr._lineStampId : 0;
-      const checkSeg = (seg) => {
-        const nidx = seg[5];
-        if (!nidx || !nets[nidx] || nets[nidx] === '$NONE$') return false;
-        return pointToSegDist(px, py, seg[0], seg[1], seg[2], seg[3]) <= (seg[4] || 0.15) * 0.5 + tol * 0.5;
-      };
-      if (lyr._lineGrid && stampArr) {
-        for (let cy = cy0; cy <= cy1; cy++) {
-          const rowOff = cy * PCB_GRID_N;
-          for (let cx = cx0; cx <= cx1; cx++) {
-            const cell = lyr._lineGrid[rowOff + cx];
-            if (!cell) continue;
-            for (let k = 0; k < cell.length; k++) {
-              const idx = cell[k];
-              if (stampArr[idx] === sid) continue;
-              stampArr[idx] = sid;
-              if (checkSeg(lyr.lines[idx])) {
-                return { type: 'net', id: nets[lyr.lines[idx][5]], hitKind: 'Track', layerName: lyr.name, px, py };
+    if (state.pcbFilter.tracks) {
+      for (const lyr of cuOrder) {
+        if (!lyr.lines || !lyr.lines.length) continue;
+        const lineSearch = tol * 0.5 + (lyr._maxLineHalfW || 0.25);
+        const [cx0, cy0, cx1, cy1] = getCellRange(px - lineSearch, py - lineSearch, px + lineSearch, py + lineSearch);
+        const stampArr = lyr._lineStamp;
+        const sid = stampArr ? ++lyr._lineStampId : 0;
+        const checkSeg = (seg) => {
+          const nidx = seg[5];
+          if (!nidx || !nets[nidx] || nets[nidx] === '$NONE$') return false;
+          return pointToSegDist(px, py, seg[0], seg[1], seg[2], seg[3]) <= (seg[4] || 0.15) * 0.5 + tol * 0.5;
+        };
+        if (lyr._lineGrid && stampArr) {
+          for (let cy = cy0; cy <= cy1; cy++) {
+            const rowOff = cy * PCB_GRID_N;
+            for (let cx = cx0; cx <= cx1; cx++) {
+              const cell = lyr._lineGrid[rowOff + cx];
+              if (!cell) continue;
+              for (let k = 0; k < cell.length; k++) {
+                const idx = cell[k];
+                if (stampArr[idx] === sid) continue;
+                stampArr[idx] = sid;
+                if (checkSeg(lyr.lines[idx])) {
+                  return { type: 'net', id: nets[lyr.lines[idx][5]], hitKind: 'Track', layerName: lyr.name, px, py };
+                }
               }
             }
           }
@@ -13869,17 +13998,19 @@ window.initAccessibleTablist = initAccessibleTablist;
     }
 
     // 4. Component footprints on bare PCB (preferring camera-facing side)
-    const compHit = findComponentAt(px, py);
-    if (compHit) {
-      const compBot = String(compHit.side || '').toLowerCase().startsWith('b');
-      if (compBot === !viewingTop || v3d.xrayActive) {
-        return { type: 'comp', id: compHit.refdes, hitKind: 'Footprint', layerName: compBot ? 'Bottom' : 'Top', px, py };
+    if (state.pcbFilter.footprints) {
+      const compHit = findComponentAt(px, py);
+      if (compHit) {
+        const compBot = String(compHit.side || '').toLowerCase().startsWith('b');
+        if (compBot === !viewingTop || v3d.xrayActive) {
+          return { type: 'comp', id: compHit.refdes, hitKind: 'Footprint', layerName: compBot ? 'Bottom' : 'Top', px, py };
+        }
       }
     }
 
     // 5. Zones on camera-facing copper layer
     const faceCu = cuOrder[0];
-    if (faceCu && faceCu.polys && faceCu.polys.length && faceCu._polyGrid && faceCu._polyStamp) {
+    if (state.pcbFilter.zones && faceCu && faceCu.polys && faceCu.polys.length && faceCu._polyGrid && faceCu._polyStamp) {
       const [cx, cy] = getCellRange(px, py, px, py);
       const stampArr = faceCu._polyStamp;
       const sid = ++faceCu._polyStampId;
@@ -17930,6 +18061,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       lastPcbFooterHtml = '';
       kcLayersList.innerHTML = '';
       kcObjectsList.innerHTML = '';
+      if (kcCompList) kcCompList.innerHTML = '';
       kcNetsList.innerHTML = '';
       kcNetClasses.innerHTML = '';
       if (arCompList) arCompList.innerHTML = '';
@@ -23627,12 +23759,28 @@ GEMINI_SHELL_JS = r"""
   }
 
   async function extractDroppedFiles(dataTransfer) {
+    // Snapshot files and FileSystemEntry handles synchronously before any await:
+    // browsers clear DataTransfer.items / .files once the drop handler yields.
+    const fallbackFiles = Array.from(dataTransfer?.files || []);
     const items = dataTransfer?.items ? Array.from(dataTransfer.items) : [];
     const hasEntries = items.some((it) => typeof it.webkitGetAsEntry === 'function');
     if (!hasEntries) {
-      return Array.from(dataTransfer?.files || []);
+      return fallbackFiles;
     }
-    const collected = [];
+    const syncEntries = [];
+    const syncDirectFiles = [];
+    for (const item of items) {
+      if (item.kind !== 'file') continue;
+      let entry = null;
+      try { entry = item.webkitGetAsEntry(); } catch (_) { entry = null; }
+      if (entry) {
+        syncEntries.push(entry);
+      } else {
+        const f = item.getAsFile?.();
+        if (f) syncDirectFiles.push(f);
+      }
+    }
+    const collected = [...syncDirectFiles];
     const readFileEntry = (entry) => new Promise((resolve) => {
       entry.file((f) => resolve(f), () => resolve(null));
     });
@@ -23647,28 +23795,22 @@ GEMINI_SHELL_JS = r"""
       };
       pump();
     });
-    for (const item of items) {
-      if (item.kind !== 'file') continue;
-      const entry = item.webkitGetAsEntry();
-      if (!entry) {
-        const f = item.getAsFile?.();
-        if (f) collected.push(f);
-        continue;
-      }
+    const walkEntry = async (entry, depth = 0) => {
+      if (!entry || depth > 8) return;
       if (entry.isFile) {
         const f = await readFileEntry(entry);
         if (f) collected.push(f);
       } else if (entry.isDirectory) {
         const children = await readDirEntries(entry);
         for (const child of children) {
-          if (child.isFile) {
-            const f = await readFileEntry(child);
-            if (f) collected.push(f);
-          }
+          await walkEntry(child, depth + 1);
         }
       }
+    };
+    for (const entry of syncEntries) {
+      await walkEntry(entry, 0);
     }
-    return collected.length ? collected : Array.from(dataTransfer?.files || []);
+    return collected.length >= fallbackFiles.length ? collected : fallbackFiles;
   }
 
   if (dropzone && directFilesInput) {
