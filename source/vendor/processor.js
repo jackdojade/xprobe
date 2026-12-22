@@ -194,6 +194,22 @@ function isGerberFileName(name) {
   return /\.(gbr|ger|gtl|gbl|gts|gbs|gto|gbo|gtp|gbp|gta|gba|gko|gml|gm\d+|gp\d+|gl\d+|g\d+|drl|xln|exc)$/i.test(String(name || ''));
 }
 
+function isPnpFileName(name) {
+  const s = String(name || '').toLowerCase();
+  if (/\.(pos|cpl|xy)$/i.test(s)) return true;
+  if (!/\.csv$/i.test(s)) return false;
+  if (/(?:^|[^a-z0-9])(bom|bill.?of.?materials|netlist)(?:[^a-z0-9]|$)/i.test(s)) return false;
+  return /(?:^|[^a-z0-9])(pnp|pos|cpl|pick|place|placement|centroid|xy)(?:[^a-z0-9]|$)/i.test(s);
+}
+
+function isIgnoredDesignFile(file) {
+  if (!file || !file.name) return true;
+  if (file.name.startsWith('~$') || file.name.startsWith('.')) return true;
+  const rel = String(file.webkitRelativePath || file.name).replace(/\\/g, '/');
+  const parts = rel.split('/').filter(Boolean);
+  return parts.some((p) => p === '__MACOSX' || p.startsWith('.') || p.startsWith('~$'));
+}
+
 function isGencadFileName(name) {
   return /\.(cad|gcd)$/i.test(String(name || ''));
 }
@@ -274,13 +290,8 @@ function discoverDesignFiles(fileList) {
   const firstRel = (allFiles[0].webkitRelativePath || allFiles[0].name).replace(/\\/g, '/');
   const rootFolder = firstRel.includes('/') ? firstRel.split('/')[0] : firstRel;
 
-  // Inspect direct files in the selected folder only (omit nested subfolders & Office lockfiles)
-  const files = allFiles.filter((f) => {
-    if (!f || !f.name || f.name.startsWith('~$') || f.name.startsWith('.')) return false;
-    const rel = (f.webkitRelativePath || f.name).replace(/\\/g, '/');
-    const parts = rel.split('/').filter(Boolean);
-    return parts.length <= 2;
-  });
+  // Traverse all nested export folders while omitting hidden files/dirs, __MACOSX, and Office lockfiles
+  const files = allFiles.filter((f) => !isIgnoredDesignFile(f));
   const omittedCount = allFiles.length - files.length;
 
   const isPowerTree = (name) => {
@@ -318,34 +329,34 @@ function discoverDesignFiles(fileList) {
   const model3d = model3dCandidates[0] || null;
   const model3dLib = files.find((f) => is3dLibFileName(f.name)) || null;
 
-  // PCB / Fabrication output file: native open EDA PCB (.kicad_pcb, .brd, .epcb, .dsn), ODB++, IPC-2581, GenCAD, or Gerber
+  // PCB / Fabrication output file: native open EDA PCB (.kicad_pcb, .brd, .epcb, .dsn), unambiguous ODB++ archives,
+  // GenCAD, or loose Gerber/Excellon + PnP set.
+  // .zip and .xml/.cvg candidates are classified by content sniffing via sniffNativeCadFormat() / detectFabricationFormat().
   const isLikelyNetlistXmlName = (name) =>
     /\.xml$/i.test(String(name || '')) &&
     /(?:netlist|kicad|schematic|sch)/i.test(String(name || '')) &&
     !/(?:ipc|2581|pcb|board|brd)/i.test(String(name || ''));
   let odb =
     files.find((f) => isNativePcbFileName(f.name)) ||
-    files.find(
-      (f) =>
-        /\.(tgz|tar\.gz|tar|odb)$/i.test(f.name) ||
-        (/\.zip$/i.test(f.name) && /(?:odb|gerber|gbr|ipc.?2581|gencad)/i.test(f.name))
-    ) ||
-    files.find((f) => isIpc2581FileName(f.name) && /ipc|2581|pcb|board|brd/i.test(f.name)) ||
+    files.find((f) => /\.(tgz|tar\.gz|tar|odb)$/i.test(f.name)) ||
     files.find((f) => isGencadFileName(f.name)) ||
-    files.find((f) => isIpc2581FileName(f.name) && !isLikelyNetlistXmlName(f.name)) ||
     null;
 
   if (!odb) {
     const gerberLoose = files.filter((f) => isGerberFileName(f.name));
-    if (gerberLoose.length === 1) {
-      odb = gerberLoose[0];
-    } else if (gerberLoose.length > 1) {
-      odb = {
-        name: `${rootFolder || 'gerber'}_gerber_set (${gerberLoose.length} files)`,
-        isGerberSet: true,
-        files: gerberLoose,
-        size: gerberLoose.reduce((acc, gf) => acc + (gf.size || 0), 0),
-      };
+    if (gerberLoose.length > 0) {
+      const pnpLoose = files.filter((f) => !isGerberFileName(f.name) && isPnpFileName(f.name));
+      const combinedLoose = pnpLoose.length ? [...gerberLoose, ...pnpLoose] : gerberLoose;
+      if (combinedLoose.length === 1) {
+        odb = combinedLoose[0];
+      } else {
+        odb = {
+          name: `${rootFolder || 'gerber'}_gerber_set (${combinedLoose.length} files)`,
+          isGerberSet: true,
+          files: combinedLoose,
+          size: combinedLoose.reduce((acc, gf) => acc + (gf.size || 0), 0),
+        };
+      }
     }
   }
 
@@ -1173,6 +1184,59 @@ function parseOdbComponents(text, side, packages, netNames, odbBomOut = null) {
   return comps;
 }
 
+function normalizeLayerPolarity(raw) {
+  return String(raw || 'P').trim().toUpperCase().startsWith('N') ? 'N' : 'P';
+}
+
+function createPolarityStepTracker() {
+  const steps = [];
+  let hasNegative = false;
+  const ensureStep = (pol) => {
+    const p = pol === 'N' ? 'N' : 'P';
+    if (p === 'N') hasNegative = true;
+    const last = steps.length ? steps[steps.length - 1] : null;
+    if (last && last.polarity === p) return last;
+    const next = { polarity: p, pads: [], lines: [], arcs: [], polys: [] };
+    steps.push(next);
+    return next;
+  };
+  return {
+    addPad(pol, pad, posPads) {
+      const p = pol === 'N' ? 'N' : 'P';
+      if (p !== 'N' && posPads) posPads.push(pad);
+      ensureStep(p).pads.push(pad);
+    },
+    addLine(pol, line, posLines) {
+      const p = pol === 'N' ? 'N' : 'P';
+      if (p !== 'N' && posLines) posLines.push(line);
+      ensureStep(p).lines.push(line);
+    },
+    addArc(pol, arc, posArcs) {
+      const p = pol === 'N' ? 'N' : 'P';
+      if (p !== 'N' && posArcs) posArcs.push(arc);
+      ensureStep(p).arcs.push(arc);
+    },
+    addPoly(pol, poly, posPolys) {
+      const p = pol === 'N' ? 'N' : 'P';
+      if (p !== 'N' && posPolys) posPolys.push(poly);
+      ensureStep(p).polys.push(poly);
+    },
+    getBucketFor(pol, posBucket) {
+      const p = pol === 'N' ? 'N' : 'P';
+      const self = this;
+      return {
+        pads: { push(v) { self.addPad(p, v, posBucket ? posBucket.pads : null); } },
+        lines: { push(v) { self.addLine(p, v, posBucket ? posBucket.lines : null); } },
+        arcs: { push(v) { self.addArc(p, v, posBucket ? posBucket.arcs : null); } },
+        polys: { push(v) { self.addPoly(p, v, posBucket ? posBucket.polys : null); } },
+      };
+    },
+    finish() {
+      return hasNegative ? steps : null;
+    },
+  };
+}
+
 function parseLayerFeatures(text, layerName, layerType, featToNetArr, featViaSet, customSymbols) {
   const lines = text.split(/\r?\n/);
   const isMm = detectOdbUnitsIsMm(lines);
@@ -1186,6 +1250,7 @@ function parseLayerFeatures(text, layerName, layerType, featToNetArr, featViaSet
   const segs = [];
   const arcs = [];
   const polys = [];
+  const tracker = createPolarityStepTracker();
   const isDrillLayer = layerType.toUpperCase() === 'DRILL';
 
   let featIdx = 0;
@@ -1235,7 +1300,7 @@ function parseLayerFeatures(text, layerName, layerType, featToNetArr, featViaSet
       const head = headStr.trim().split(/\s+/);
       if (head.length >= 7) {
         const pol = head[4];
-        if (pol === 'P') {
+        if (pol === 'P' || pol === 'N') {
           const x = parseFloat(head[1]) * scale;
           const y = parseFloat(head[2]) * scale;
           const symIdx = parseInt(head[3], 10);
@@ -1249,7 +1314,8 @@ function parseLayerFeatures(text, layerName, layerType, featToNetArr, featViaSet
               if (attrTokens[a].trim() === padUsageToken) { isVia = true; break; }
             }
           }
-          pads.push([roundNum(x), roundNum(y), st, sym.w, sym.h, roundNum(rotDeg, 1), netIdx, isVia ? 1 : 0]);
+          const pad = [roundNum(x), roundNum(y), st, sym.w, sym.h, roundNum(rotDeg, 1), pol === 'P' ? netIdx : 0, pol === 'P' && isVia ? 1 : 0];
+          tracker.addPad(pol, pad, pads);
         }
       }
       featIdx++;
@@ -1257,21 +1323,24 @@ function parseLayerFeatures(text, layerName, layerType, featToNetArr, featViaSet
       const netIdx = (featToNetArr && featToNetArr[featIdx] !== undefined) ? featToNetArr[featIdx] : 0;
       const semi = ln.indexOf(';');
       const head = (semi >= 0 ? ln.slice(0, semi) : ln).trim().split(/\s+/);
-      if (head.length >= 7 && head[6] === 'P') {
+      if (head.length >= 7 && (head[6] === 'P' || head[6] === 'N')) {
+        const pol = head[6];
         const xs = parseFloat(head[1]) * scale;
         const ys = parseFloat(head[2]) * scale;
         const xe = parseFloat(head[3]) * scale;
         const ye = parseFloat(head[4]) * scale;
         const symIdx = parseInt(head[5], 10);
         const sym = symTable.get(symIdx) || { t: 'c', w: 0.1, h: 0.1 };
-        segs.push([roundNum(xs), roundNum(ys), roundNum(xe), roundNum(ye), sym.w, netIdx]);
+        const seg = [roundNum(xs), roundNum(ys), roundNum(xe), roundNum(ye), sym.w, pol === 'P' ? netIdx : 0];
+        tracker.addLine(pol, seg, segs);
       }
       featIdx++;
     } else if (c0 === 65 && ln.charCodeAt(1) === 32) { // 'A '
       const netIdx = (featToNetArr && featToNetArr[featIdx] !== undefined) ? featToNetArr[featIdx] : 0;
       const semi = ln.indexOf(';');
       const head = (semi >= 0 ? ln.slice(0, semi) : ln).trim().split(/\s+/);
-      if (head.length >= 10 && head[8] === 'P') {
+      if (head.length >= 10 && (head[8] === 'P' || head[8] === 'N')) {
+        const pol = head[8];
         const xs = parseFloat(head[1]) * scale;
         const ys = parseFloat(head[2]) * scale;
         const xe = parseFloat(head[3]) * scale;
@@ -1281,7 +1350,8 @@ function parseLayerFeatures(text, layerName, layerType, featToNetArr, featViaSet
         const symIdx = parseInt(head[7], 10);
         const cw = head.length > 10 && head[10] === 'Y' ? 1 : 0;
         const sym = symTable.get(symIdx) || { t: 'c', w: 0.1, h: 0.1 };
-        arcs.push([roundNum(xs), roundNum(ys), roundNum(xe), roundNum(ye), roundNum(xc), roundNum(yc), cw, sym.w, netIdx]);
+        const arc = [roundNum(xs), roundNum(ys), roundNum(xe), roundNum(ye), roundNum(xc), roundNum(yc), cw, sym.w, pol === 'P' ? netIdx : 0];
+        tracker.addArc(pol, arc, arcs);
       }
       featIdx++;
     } else if (c0 === 83 && ln.charCodeAt(1) === 32) { // 'S '
@@ -1291,8 +1361,8 @@ function parseLayerFeatures(text, layerName, layerType, featToNetArr, featViaSet
       const pol = head.length > 1 ? head[1] : 'P';
       const [contours, nextI] = parseSurfaceContours(lines, i, scale);
       i = nextI;
-      if (pol === 'P' && contours.length) {
-        polys.push({ n: netIdx, c: contours });
+      if ((pol === 'P' || pol === 'N') && contours.length) {
+        tracker.addPoly(pol, { n: pol === 'P' ? netIdx : 0, c: contours }, polys);
       }
       featIdx++;
     } else if (c0 === 84 && ln.charCodeAt(1) === 32) { // 'T '
@@ -1300,7 +1370,8 @@ function parseLayerFeatures(text, layerName, layerType, featToNetArr, featViaSet
     }
     i++;
   }
-  return { pads, lines: segs, arcs, polys };
+  const polaritySteps = tracker.finish();
+  return polaritySteps ? { pads, lines: segs, arcs, polys, polarity_steps: polaritySteps } : { pads, lines: segs, arcs, polys };
 }
 
 function inferMiscSide(layerName, matrixPos, firstCopperPos, lastCopperPos, context = '') {
@@ -1545,9 +1616,11 @@ async function parseOdbFile(file) {
   for (let i = 0; i < layerCandidates.length; i++) {
     const geom = parsedLayerGeoms[i];
     if (!geom) continue;
-    const hasGeom = geom.pads.length > 0 || geom.lines.length > 0 || geom.arcs.length > 0 || geom.polys.length > 0;
-    if (!hasGeom) continue;
     const { mIdx, ml, ltype, lname, lnameLow } = layerCandidates[i];
+    const layerPolarity = normalizeLayerPolarity(ml.POLARITY);
+    const hasSteps = Array.isArray(geom.polarity_steps) && geom.polarity_steps.length > 0;
+    const hasGeom = geom.pads.length > 0 || geom.lines.length > 0 || geom.arcs.length > 0 || geom.polys.length > 0 || hasSteps || layerPolarity === 'N';
+    if (!hasGeom) continue;
 
     let color, group, label, side;
     if (copperTypes.has(ltype)) {
@@ -1579,20 +1652,23 @@ async function parseOdbFile(file) {
       side = inferMiscSide(lname, mIdx, firstCopperPos, lastCopperPos, ml.CONTEXT || '');
     }
 
-    layersOut.push({
+    const layerObj = {
       name: lname,
       label,
       type: ltype,
       group,
       side,
       color,
+      polarity: layerPolarity,
       start_layer: ml.START_NAME || '',
       end_layer: ml.END_NAME || '',
       pads: geom.pads,
       lines: geom.lines,
       arcs: geom.arcs,
       polys: geom.polys,
-    });
+    };
+    if (hasSteps) layerObj.polarity_steps = geom.polarity_steps;
+    layersOut.push(layerObj);
   }
 
   const allX = [];
@@ -1842,7 +1918,32 @@ async function isGencadFile(file) {
 }
 
 async function parseGencadFile(file) {
-  const text = typeof file.text === 'function' ? await file.text() : new TextDecoder('utf-8').decode(await file.arrayBuffer());
+  let text = '';
+  const lowName = String(file.name || '').toLowerCase();
+  if (lowName.endsWith('.zip')) {
+    const buf = await file.arrayBuffer();
+    const z = await parseZip(buf);
+    for (const k of z.names) {
+      if (k.includes('__MACOSX') || k.endsWith('/')) continue;
+      const base = k.split('/').pop() || '';
+      if (base.startsWith('.')) continue;
+      if (isGencadFileName(k)) {
+        const bytes = await z.readBytes(k);
+        if (bytes) {
+          const head = new TextDecoder('latin1').decode(bytes.subarray(0, 2048));
+          if (/\$HEADER\b/i.test(head) && /\bGENCAD\b/i.test(head)) {
+            text = new TextDecoder('utf-8').decode(bytes);
+            break;
+          }
+        }
+      }
+    }
+    if (!text) {
+      throw new Error(`No valid GenCAD (.cad/.gcd) file found inside "${file.name}".`);
+    }
+  } else {
+    text = typeof file.text === 'function' ? await file.text() : new TextDecoder('utf-8').decode(await file.arrayBuffer());
+  }
   const lines = text.split(/\r?\n/);
 
   let scale = INCH_TO_MM;
@@ -2716,7 +2817,8 @@ async function parseIpc2581File(file) {
     if (!lname) continue;
     const func = (lEl.attrs.layerFunction || 'DOCUMENT').toUpperCase();
     const rawSide = (lEl.attrs.side || 'NONE').toUpperCase();
-    layerMeta.set(lname, { name: lname, func, side: rawSide });
+    const polarity = normalizeLayerPolarity(lEl.attrs.polarity);
+    layerMeta.set(lname, { name: lname, func, side: rawSide, polarity });
     layerOrder.push(lname);
   }
 
@@ -3123,14 +3225,17 @@ async function parseIpc2581File(file) {
 
     let bucket = layerBuckets.get(lRef);
     if (!bucket) {
-      bucket = { name: lRef, pads: [], lines: [], arcs: [], polys: [] };
+      bucket = { name: lRef, pads: [], lines: [], arcs: [], polys: [], tracker: createPolarityStepTracker() };
       layerBuckets.set(lRef, bucket);
     }
 
     for (const setEl of xmlChildren(lf, 'Set')) {
-      const setNetName = setEl.attrs.net || '';
-      const netIdx = netReg.getOrAdd(setNetName);
-      const isVia = String(setEl.attrs.padUsage || '').toUpperCase() === 'VIA';
+      const setPol = normalizeLayerPolarity(setEl.attrs.polarity);
+      const isPositiveSet = setPol !== 'N';
+      const setNetName = isPositiveSet ? (setEl.attrs.net || '') : '';
+      const netIdx = isPositiveSet ? netReg.getOrAdd(setNetName) : 0;
+      const isVia = isPositiveSet && String(setEl.attrs.padUsage || '').toUpperCase() === 'VIA';
+      const targetBucket = bucket.tracker.getBucketFor(setPol, bucket);
 
       for (const ch of setEl.children) {
         if (ch.tag === 'Pad') {
@@ -3143,27 +3248,29 @@ async function parseIpc2581File(file) {
 
           for (const pc of ch.children) {
             if (pc.tag === 'Location' || pc.tag === 'Xform' || pc.tag === 'PinRef') continue;
-            emitGeometryNode(pc, cadScale, bucket, px, py, prot, pmir, netIdx, isVia, 0);
+            emitGeometryNode(pc, cadScale, targetBucket, px, py, prot, pmir, netIdx, isVia, 0);
           }
 
-          const pinRef = xmlChild(ch, 'PinRef');
-          if (pinRef && pinRef.attrs.componentRef && pinRef.attrs.pin) {
-            const comp = compMap.get(pinRef.attrs.componentRef);
-            if (comp) {
-              const pinName = pinRef.attrs.pin;
-              const pNet = setNetName || logicalPinNet.get(`${comp.refdes}\0${pinName}`) || '';
-              const existing = comp._pinMap.get(pinName);
-              if (!existing || (isCopper && !existing._copper) || (!existing.net && pNet)) {
-                comp._pinMap.set(pinName, {
-                  pin: pinName,
-                  x: roundNum(px),
-                  y: roundNum(py),
-                  net: pNet !== '$NONE$' ? pNet : '',
-                  _copper: isCopper,
-                });
-              }
-              if (pNet && pNet !== '$NONE$' && !comp.nets.includes(pNet)) {
-                comp.nets.push(pNet);
+          if (isPositiveSet) {
+            const pinRef = xmlChild(ch, 'PinRef');
+            if (pinRef && pinRef.attrs.componentRef && pinRef.attrs.pin) {
+              const comp = compMap.get(pinRef.attrs.componentRef);
+              if (comp) {
+                const pinName = pinRef.attrs.pin;
+                const pNet = setNetName || logicalPinNet.get(`${comp.refdes}\0${pinName}`) || '';
+                const existing = comp._pinMap.get(pinName);
+                if (!existing || (isCopper && !existing._copper) || (!existing.net && pNet)) {
+                  comp._pinMap.set(pinName, {
+                    pin: pinName,
+                    x: roundNum(px),
+                    y: roundNum(py),
+                    net: pNet !== '$NONE$' ? pNet : '',
+                    _copper: isCopper,
+                  });
+                }
+                if (pNet && pNet !== '$NONE$' && !comp.nets.includes(pNet)) {
+                  comp.nets.push(pNet);
+                }
               }
             }
           }
@@ -3172,9 +3279,9 @@ async function parseIpc2581File(file) {
             const hx = (parseFloat(ch.attrs.x || '0') || 0) * cadScale;
             const hy = (parseFloat(ch.attrs.y || '0') || 0) * cadScale;
             const hd = (parseFloat(ch.attrs.diameter || '0') || 0) * cadScale;
-            const hVia = String(ch.attrs.platingStatus || '').toUpperCase() === 'VIA' ? 1 : 0;
+            const hVia = isPositiveSet && String(ch.attrs.platingStatus || '').toUpperCase() === 'VIA' ? 1 : 0;
             if (hd > 0) {
-              bucket.pads.push([roundNum(hx), roundNum(hy), 0, roundNum(hd), roundNum(hd), 0, netIdx, hVia]);
+              targetBucket.pads.push([roundNum(hx), roundNum(hy), 0, roundNum(hd), roundNum(hd), 0, netIdx, hVia]);
               recordEmittedPrimitive(null, 0);
             }
           }
@@ -3187,7 +3294,7 @@ async function parseIpc2581File(file) {
           const fmir = String(xf?.attrs?.mirror || 'false').toLowerCase() === 'true';
           for (const fc of ch.children) {
             if (fc.tag === 'Location' || fc.tag === 'Xform') continue;
-            emitGeometryNode(fc, cadScale, bucket, fx, fy, frot, fmir, netIdx, isVia, 0);
+            emitGeometryNode(fc, cadScale, targetBucket, fx, fy, frot, fmir, netIdx, isVia, 0);
           }
         }
       }
@@ -3218,10 +3325,21 @@ async function parseIpc2581File(file) {
 
   // Assemble ordered layers
   const orderedNames = [...layerOrder, ...Array.from(layerBuckets.keys()).filter((k) => !layerMeta.has(k))];
-  const copperNames = orderedNames.filter((k) => {
+  const finishedStepsByName = new Map();
+  for (const [k, b] of layerBuckets.entries()) {
+    const steps = b.tracker ? b.tracker.finish() : null;
+    if (steps && steps.length) finishedStepsByName.set(k, steps);
+  }
+  const hasLayerContent = (k) => {
     const lm = layerMeta.get(k);
     const b = layerBuckets.get(k);
-    return lm && copperFuncs.has(lm.func) && b && (b.pads.length || b.lines.length || b.arcs.length || b.polys.length);
+    const steps = finishedStepsByName.get(k);
+    if (b && (b.pads.length || b.lines.length || b.arcs.length || b.polys.length || (steps && steps.length))) return true;
+    return Boolean(lm && lm.polarity === 'N' && copperFuncs.has(lm.func));
+  };
+  const copperNames = orderedNames.filter((k) => {
+    const lm = layerMeta.get(k);
+    return lm && copperFuncs.has(lm.func) && hasLayerContent(k);
   });
   const topCopperName = copperNames[0] || '';
   const botCopperName = copperNames.length >= 2 ? copperNames[copperNames.length - 1] : '';
@@ -3232,9 +3350,10 @@ async function parseIpc2581File(file) {
   let docColorIdx = 0;
 
   for (const lname of orderedNames) {
-    const b = layerBuckets.get(lname);
-    if (!b || (!b.pads.length && !b.lines.length && !b.arcs.length && !b.polys.length)) continue;
-    const lm = layerMeta.get(lname) || { name: lname, func: 'DOCUMENT', side: 'NONE' };
+    if (!hasLayerContent(lname)) continue;
+    const b = layerBuckets.get(lname) || { name: lname, pads: [], lines: [], arcs: [], polys: [] };
+    const steps = finishedStepsByName.get(lname) || null;
+    const lm = layerMeta.get(lname) || { name: lname, func: 'DOCUMENT', side: 'NONE', polarity: 'P' };
     const func = lm.func;
     if (skipFuncs.has(func)) continue;
 
@@ -3269,20 +3388,23 @@ async function parseIpc2581File(file) {
       side = lm.side === 'TOP' ? 'top' : lm.side === 'BOTTOM' ? 'bot' : 'both';
     }
 
-    layersOut.push({
+    const layerObj = {
       name: lname,
       label,
       type: ltype,
       group,
       side,
       color,
+      polarity: lm.polarity || 'P',
       start_layer: '',
       end_layer: '',
       pads: b.pads,
       lines: b.lines,
       arcs: b.arcs,
       polys: b.polys,
-    });
+    };
+    if (steps && steps.length) layerObj.polarity_steps = steps;
+    layersOut.push(layerObj);
   }
 
   const bbox = computePcbBbox(profileContours, layersOut);
@@ -3380,6 +3502,7 @@ function evaluateGerberMacro(macroLines, params, scale) {
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   let hasCircle = false;
   let hasPoly = false;
+  const vars = Array.isArray(params) ? params.slice() : [];
   const expand = (x, y) => {
     if (!Number.isFinite(x) || !Number.isFinite(y)) return;
     if (x < minX) minX = x;
@@ -3387,52 +3510,97 @@ function evaluateGerberMacro(macroLines, params, scale) {
     if (y < minY) minY = y;
     if (y > maxY) maxY = y;
   };
+  const rotPoint = (x, y, deg) => {
+    if (!deg) return [x, y];
+    const r = (deg * Math.PI) / 180, c = Math.cos(r), s = Math.sin(r);
+    return [x * c - y * s, x * s + y * c];
+  };
+  const rotExpand = (x, y, deg) => {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    const [rx, ry] = rotPoint(x, y, deg);
+    expand(rx, ry);
+  };
   for (const raw of macroLines) {
     const ln = raw.trim();
-    if (!ln || ln.startsWith('0 ')) continue;
+    if (!ln || ln.startsWith('0 ') || ln === '0') continue;
+    const varMatch = ln.match(/^\$(\d+)\s*=\s*(.+)$/);
+    if (varMatch) {
+      const idx = parseInt(varMatch[1], 10) - 1;
+      if (idx >= 0 && idx < 256) vars[idx] = evalGerberExpr(varMatch[2], vars);
+      continue;
+    }
     const parts = ln.split(',').map((t) => t.trim());
     const code = parseInt(parts[0], 10);
-    if (code === 1 && parts.length >= 5) { // Circle: 1,exp,diam,cx,cy
+    const ev = (i) => (i < parts.length ? evalGerberExpr(parts[i], vars) : 0);
+    const expRect = (x0, y0, x1, y1, rot) => {
+      rotExpand(x0, y0, rot); rotExpand(x1, y0, rot);
+      rotExpand(x1, y1, rot); rotExpand(x0, y1, rot);
+    };
+    if (code === 1 && parts.length >= 5) { // Circle: 1,exp,diam,cx,cy[,rot]
+      if (ev(1) === 0) continue;
       hasCircle = true;
-      const r = Math.abs(evalGerberExpr(parts[2], params)) * 0.5;
-      const cx = evalGerberExpr(parts[3], params);
-      const cy = evalGerberExpr(parts[4], params);
-      expand(cx - r, cy - r);
-      expand(cx + r, cy + r);
-    } else if (code === 4 && parts.length >= 6) { // Outline: 4,exp,nVerts,x0,y0,...
+      const r = Math.abs(ev(2)) * 0.5;
+      const [rcx, rcy] = rotPoint(ev(3), ev(4), ev(5));
+      expand(rcx - r, rcy - r); expand(rcx + r, rcy + r);
+    } else if (code === 4 && parts.length >= 6) { // Outline
+      if (ev(1) === 0) continue;
       hasPoly = true;
-      const nv = parseInt(evalGerberExpr(parts[2], params), 10) || 0;
-      for (let k = 0; k <= nv && 3 + k * 2 + 1 < parts.length; k++) {
-        expand(evalGerberExpr(parts[3 + k * 2], params), evalGerberExpr(parts[4 + k * 2], params));
+      const nv = Math.min(Math.max(parseInt(ev(2), 10) || 0, 0), 4096);
+      const rot = ev(3 + (nv + 1) * 2);
+      for (let k = 0; k <= nv && 4 + k * 2 < parts.length; k++) rotExpand(ev(3 + k * 2), ev(4 + k * 2), rot);
+    } else if (code === 5 && parts.length >= 6) { // Polygon
+      if (ev(1) === 0) continue;
+      hasPoly = true;
+      const nv = Math.min(Math.max(parseInt(ev(2), 10) || 3, 3), 256);
+      const cx = ev(3), cy = ev(4), r = Math.abs(ev(5)) * 0.5, rot = ev(6);
+      for (let k = 0; k < nv; k++) {
+        const ang = (2 * Math.PI * k) / nv;
+        rotExpand(cx + r * Math.cos(ang), cy + r * Math.sin(ang), rot);
       }
-    } else if (code === 20 && parts.length >= 7) { // Vector line: 20,exp,w,x1,y1,x2,y2,rot
-      const hw = Math.abs(evalGerberExpr(parts[2], params)) * 0.5;
-      const x1 = evalGerberExpr(parts[3], params), y1 = evalGerberExpr(parts[4], params);
-      const x2 = evalGerberExpr(parts[5], params), y2 = evalGerberExpr(parts[6], params);
-      expand(x1 - hw, y1 - hw); expand(x1 + hw, y1 + hw);
-      expand(x2 - hw, y2 - hw); expand(x2 + hw, y2 + hw);
-    } else if (code === 21 && parts.length >= 6) { // Center rect: 21,exp,w,h,cx,cy,rot
-      const hw = Math.abs(evalGerberExpr(parts[2], params)) * 0.5;
-      const hh = Math.abs(evalGerberExpr(parts[3], params)) * 0.5;
-      const cx = evalGerberExpr(parts[4], params), cy = evalGerberExpr(parts[5], params);
-      expand(cx - hw, cy - hh); expand(cx + hw, cy + hh);
-    } else if (code === 22 && parts.length >= 6) { // Lower-left rect: 22,exp,w,h,llx,lly,rot
-      const w = Math.abs(evalGerberExpr(parts[2], params));
-      const h = Math.abs(evalGerberExpr(parts[3], params));
-      const lx = evalGerberExpr(parts[4], params), ly = evalGerberExpr(parts[5], params);
-      expand(lx, ly); expand(lx + w, ly + h);
+    } else if (code === 6 && parts.length >= 9) { // Moire
+      hasCircle = true;
+      const cx = ev(1), cy = ev(2), r = Math.abs(ev(3)) * 0.5, chT = Math.abs(ev(7)) * 0.5, chL = Math.abs(ev(8)) * 0.5, rot = ev(9);
+      const [rcx, rcy] = rotPoint(cx, cy, rot);
+      expand(rcx - r, rcy - r); expand(rcx + r, rcy + r);
+      if (chL > 0) { expRect(cx - chL, cy - chT, cx + chL, cy + chT, rot); expRect(cx - chT, cy - chL, cx + chT, cy + chL, rot); }
+    } else if (code === 7 && parts.length >= 6) { // Thermal
+      hasCircle = true;
+      const r = Math.abs(ev(3)) * 0.5;
+      const [rcx, rcy] = rotPoint(ev(1), ev(2), ev(6));
+      expand(rcx - r, rcy - r); expand(rcx + r, rcy + r);
+    } else if (code === 20 && parts.length >= 7) { // Vector line
+      if (ev(1) === 0) continue;
+      hasPoly = true;
+      const hw = Math.abs(ev(2)) * 0.5, x1 = ev(3), y1 = ev(4), x2 = ev(5), y2 = ev(6), rot = ev(7);
+      const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy);
+      if (len > 1e-9) {
+        const nx = (-dy / len) * hw, ny = (dx / len) * hw;
+        rotExpand(x1 + nx, y1 + ny, rot); rotExpand(x1 - nx, y1 - ny, rot);
+        rotExpand(x2 + nx, y2 + ny, rot); rotExpand(x2 - nx, y2 - ny, rot);
+      } else {
+        expRect(x1 - hw, y1 - hw, x1 + hw, y1 + hw, rot);
+      }
+    } else if (code === 21 && parts.length >= 6) { // Center rect
+      if (ev(1) === 0) continue;
+      hasPoly = true;
+      const hw = Math.abs(ev(2)) * 0.5, hh = Math.abs(ev(3)) * 0.5, cx = ev(4), cy = ev(5);
+      expRect(cx - hw, cy - hh, cx + hw, cy + hh, ev(6));
+    } else if (code === 22 && parts.length >= 6) { // Lower-left rect
+      if (ev(1) === 0) continue;
+      hasPoly = true;
+      const w = Math.abs(ev(2)), h = Math.abs(ev(3)), lx = ev(4), ly = ev(5);
+      expRect(lx, ly, lx + w, ly + h, ev(6));
     }
   }
   if (!Number.isFinite(minX) || !Number.isFinite(maxX) || !Number.isFinite(minY) || !Number.isFinite(maxY)) {
-    return { st: 0, w: 0.3, h: 0.3 };
+    return { st: 0, w: 0.3, h: 0.3, ox: 0, oy: 0 };
   }
-  const MAX_GERBER_APER_MM = 500;
-  const rawW = Math.max((maxX - minX) * scale, 0.05);
-  const rawH = Math.max((maxY - minY) * scale, 0.05);
-  const w = roundNum(Number.isFinite(rawW) ? Math.min(rawW, MAX_GERBER_APER_MM) : 0.3);
-  const h = roundNum(Number.isFinite(rawH) ? Math.min(rawH, MAX_GERBER_APER_MM) : 0.3);
-  const st = hasCircle && hasPoly ? 2 : hasCircle && !hasPoly ? 0 : 1;
-  return { st, w, h };
+  const M = 500;
+  const clampD = (v) => roundNum(Number.isFinite(v) ? Math.min(Math.max(v, 0.05), M) : 0.3);
+  const clampO = (v) => (Number.isFinite(v) ? roundNum(Math.min(Math.max(v, -M), M)) : 0);
+  const w = clampD((maxX - minX) * scale), h = clampD((maxY - minY) * scale);
+  const ox = clampO(((minX + maxX) * 0.5) * scale), oy = clampO(((minY + maxY) * 0.5) * scale);
+  return { st: hasCircle && hasPoly ? 2 : hasCircle && !hasPoly ? 0 : 1, w, h, ox, oy };
 }
 
 function classifyGerberLayer(fileName, tfFunction) {
@@ -3499,6 +3667,7 @@ function parseExcellonDrill(text) {
   let scale = 1.0; // default mm if METRIC
   let hasUnits = false;
   let trailingZero = true;
+  let intDigits = 2;
   let decDigits = 4;
   let absMode = true;
   let tfFunc = '';
@@ -3526,12 +3695,11 @@ function parseExcellonDrill(text) {
     if (trailingZero) {
       return sign * (parseInt(digits, 10) / Math.pow(10, decDigits)) * scale;
     }
-    const intDigits = scale === 1.0 && decDigits === 3 ? 3 : 2;
     const padded = digits.padEnd(intDigits + decDigits, '0');
     return sign * (parseInt(padded, 10) / Math.pow(10, decDigits)) * scale;
   };
 
-  const applyUnits = (newScale, defaultDec, ln) => {
+  const applyUnits = (newScale, defaultInt, defaultDec, ln) => {
     if (!hasUnits) {
       for (const t of tools.values()) {
         t.d = roundNum(t.rawD * newScale);
@@ -3539,8 +3707,9 @@ function parseExcellonDrill(text) {
     }
     scale = newScale;
     hasUnits = true;
-    const fmt = ln.match(/0+\.(0+)/);
-    decDigits = fmt ? fmt[1].length : defaultDec;
+    const fmt = ln.match(/(0+)\.(0+)/);
+    intDigits = fmt ? fmt[1].length : defaultInt;
+    decDigits = fmt ? fmt[2].length : defaultDec;
     if (ln.includes('LZ')) trailingZero = false;
     else if (ln.includes('TZ')) trailingZero = true;
   };
@@ -3552,6 +3721,8 @@ function parseExcellonDrill(text) {
       const tfm = ln.match(/TF\.FileFunction,([^\r\n*]+)/i);
       if (tfm) tfFunc = tfm[1].trim();
       if (/TA\.AperFunction,.*ViaDrill/i.test(ln)) nextAperIsVia = true;
+      const ffm = ln.match(/FILE_FORMAT\s*=\s*(\d+)\s*:\s*(\d+)/i);
+      if (ffm) { intDigits = Math.max(1, +ffm[1]); decDigits = Math.max(0, +ffm[2]); }
       continue;
     }
     if (ln === 'M48') { inHeader = true; continue; }
@@ -3559,11 +3730,11 @@ function parseExcellonDrill(text) {
     if (/^M30\b/i.test(ln)) break;
 
     if (/^METRIC\b/i.test(ln) || /^M71\b/i.test(ln)) {
-      applyUnits(1.0, 3, ln);
+      applyUnits(1.0, 3, 3, ln);
       continue;
     }
     if (/^INCH\b/i.test(ln) || /^M72\b/i.test(ln)) {
-      applyUnits(INCH_TO_MM, 4, ln);
+      applyUnits(INCH_TO_MM, 2, 4, ln);
       continue;
     }
     if (/^G90\b/i.test(ln)) { absMode = true; continue; }
@@ -3684,11 +3855,32 @@ function parseExcellonDrill(text) {
   return { tfFunc, pads, lines: segs, arcs, polys: [] };
 }
 
+function resolveGerberArcCenter(sx, sy, ex, ey, offI, offJ, cw, isMultiQuad) {
+  if (isMultiQuad) return [sx + offI, sy + offJ];
+  const ai = Math.abs(offI), aj = Math.abs(offJ);
+  const cands = [[sx + ai, sy + aj], [sx + ai, sy - aj], [sx - ai, sy + aj], [sx - ai, sy - aj]];
+  let best = cands[0], bQ = false, bErr = Infinity, bSw = Infinity;
+  for (let k = 0; k < 4; k++) {
+    const [cx, cy] = cands[k];
+    const rErr = Math.abs(Math.hypot(sx - cx, sy - cy) - Math.hypot(ex - cx, ey - cy));
+    const a0 = Math.atan2(sy - cy, sx - cx), a1 = Math.atan2(ey - cy, ex - cx);
+    let sw = cw ? a0 - a1 : a1 - a0;
+    while (sw < -1e-6) sw += 2 * Math.PI;
+    while (sw >= 2 * Math.PI - 1e-6) sw -= 2 * Math.PI;
+    const inQ = sw <= Math.PI * 0.5 + 1e-3;
+    if ((inQ && !bQ) || (inQ === bQ && (rErr < bErr - 1e-6 || (Math.abs(rErr - bErr) <= 1e-6 && sw < bSw)))) {
+      best = cands[k]; bQ = inQ; bErr = rErr; bSw = sw;
+    }
+  }
+  return best;
+}
+
 function parseSingleGerber(text, netReg, x2CompMap = null) {
   let scale = 1.0; // default mm
   let xInt = 4, xDec = 6, yInt = 4, yDec = 6;
   let zeroMode = 'L'; // L = omit leading zeros, T = omit trailing zeros
   let absMode = true;
+  let layerPolarity = 'P';
 
   // Gerber X2/X3 attribute dictionaries: file (TF), aperture (TA), and object (TO)
   const fileAttrs = new Map();
@@ -3700,6 +3892,16 @@ function parseSingleGerber(text, netReg, x2CompMap = null) {
   const apertures = new Map();
   let curAper = null;
   let darkPolarity = true;
+  let polarityFlip = false;
+  let aperMirrorX = false;
+  let aperMirrorY = false;
+  let aperRotDeg = 0;
+  let aperScale = 1.0;
+  let curMat = [1, 0, 0, 1, 0, 0]; // [a, b, c, d, tx, ty]
+  let isIdentityMat = true;
+  let matScale = 1.0;
+  let matRot = 0;
+  let matNegDet = false;
   let interpMode = 1; // 1 = linear, 2 = CW arc, 3 = CCW arc
   let multiQuad = false;
   let inRegion = false;
@@ -3717,7 +3919,29 @@ function parseSingleGerber(text, netReg, x2CompMap = null) {
   const segs = [];
   const arcs = [];
   const polys = [];
+  const tracker = createPolarityStepTracker();
   const profileRaw = [];
+
+  const MAX_APER = 500, MAX_AB_DEPTH = 8, MAX_SR = 4096, MAX_PRIMS = 250000;
+  let nPrims = 0, abDepth = 0;
+  const matMul = (a, b) => [
+    a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1],
+    a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3],
+    a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5],
+  ];
+  const matApply = (m, x, y) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+  const matScaleMag = (m) => { const s = Math.hypot(m[0], m[1]); return Number.isFinite(s) && s > 1e-6 ? s : 1; };
+  const matDet = (m) => m[0] * m[3] - m[1] * m[2];
+  const matRotDeg = (m) => (Math.atan2(m[1], m[0]) * 180) / Math.PI;
+  const isEffDark = () => (polarityFlip ? !darkPolarity : darkPolarity);
+  const clampAperDim = (v, minV = 0) => (Number.isFinite(v) ? roundNum(Math.min(Math.max(Math.abs(v), minV), MAX_APER)) : minV);
+  const setCurMat = (m) => {
+    curMat = m;
+    isIdentityMat = m[0] === 1 && m[1] === 0 && m[2] === 0 && m[3] === 1 && m[4] === 0 && m[5] === 0;
+    matScale = isIdentityMat ? 1.0 : matScaleMag(m);
+    matRot = isIdentityMat ? 0 : matRotDeg(m);
+    matNegDet = isIdentityMat ? false : matDet(m) < 0;
+  };
 
   const parseGerberCoord = (raw, intD, decD) => {
     if (!raw) return NaN;
@@ -3807,10 +4031,6 @@ function parseSingleGerber(text, netReg, x2CompMap = null) {
     if (sup) cObj.sup = sup;
   };
 
-  // Tokenize into extended (%...%) blocks and standard (*-delimited) commands
-  const n = text.length;
-  let pos = 0;
-
   const handleAttr = (attrStr) => {
     const s = attrStr.replace(/\*$/, '').trim();
     if (!s) return;
@@ -3835,6 +4055,9 @@ function parseSingleGerber(text, netReg, x2CompMap = null) {
 
     if (prefix === 'TF') {
       fileAttrs.set(key, val);
+      if (key === '.FilePolarity') {
+        layerPolarity = normalizeLayerPolarity(val);
+      }
     } else if (prefix === 'TA') {
       aperAttrs.set(key, val);
     } else if (prefix === 'TO') {
@@ -3859,125 +4082,109 @@ function parseSingleGerber(text, netReg, x2CompMap = null) {
     }
   };
 
-  const handleExtended = (block) => {
-    const trimmed = block.trim();
-    if (trimmed.startsWith('FS')) {
-      const m = trimmed.match(/^FS([LT])?([AI])?X(\d)(\d)Y(\d)(\d)/i);
-      if (m) {
-        if (m[1]) zeroMode = m[1].toUpperCase();
-        if (m[2]) absMode = m[2].toUpperCase() !== 'I';
-        xInt = parseInt(m[3], 10);
-        xDec = parseInt(m[4], 10);
-        yInt = parseInt(m[5], 10);
-        yDec = parseInt(m[6], 10);
-      }
-    } else if (trimmed.startsWith('MOMM')) {
-      scale = 1.0;
-    } else if (trimmed.startsWith('MOIN')) {
-      scale = INCH_TO_MM;
-    } else if (trimmed.startsWith('LPD')) {
-      darkPolarity = true;
-    } else if (trimmed.startsWith('LPC')) {
-      darkPolarity = false;
-    } else if (trimmed.startsWith('AM')) {
-      const parts = trimmed.slice(2).split('*').map((p) => p.trim()).filter(Boolean);
-      if (parts.length >= 2) {
-        macros.set(parts[0], parts.slice(1));
-      }
-    } else if (trimmed.startsWith('ADD')) {
-      const m = trimmed.match(/^ADD(\d+)([A-Za-z_][A-Za-z0-9_.-]*)(?:,([^*]+))?/);
-      if (m) {
-        const dCode = parseInt(m[1], 10);
-        const typeName = m[2];
-        const rawParams = m[3] ? m[3].split(/[xX]/).map((v) => parseFloat(v)) : [];
-        const MAX_GERBER_APER_MM = 500;
-        const clampAperDim = (v, minVal = 0) => {
-          if (!Number.isFinite(v)) return minVal;
-          return roundNum(Math.min(Math.max(Math.abs(v), minVal), MAX_GERBER_APER_MM));
-        };
-        const aperFunc = aperAttrs.get('.AperFunction') || '';
-        const aperIsVia = /^ViaPad\b/i.test(aperFunc);
-        let aper;
-        if (typeName === 'C') {
-          const d = clampAperDim((rawParams[0] || 0) * scale);
-          aper = { st: 0, w: d, h: d, isVia: aperIsVia, aperFunc };
-        } else if (typeName === 'R') {
-          const w = clampAperDim((rawParams[0] || 0) * scale);
-          const h = clampAperDim((rawParams[1] || rawParams[0] || 0) * scale);
-          aper = { st: 1, w, h, isVia: aperIsVia, aperFunc };
-        } else if (typeName === 'O') {
-          const w = clampAperDim((rawParams[0] || 0) * scale);
-          const h = clampAperDim((rawParams[1] || rawParams[0] || 0) * scale);
-          aper = { st: 2, w, h, isVia: aperIsVia, aperFunc };
-        } else if (typeName === 'P') {
-          const d = clampAperDim((rawParams[0] || 0) * scale);
-          aper = { st: 0, w: d, h: d, isVia: aperIsVia, aperFunc };
-        } else if (macros.has(typeName)) {
-          const ev = evaluateGerberMacro(macros.get(typeName), rawParams, scale);
-          aper = { st: ev.st, w: clampAperDim(ev.w, 0.05), h: clampAperDim(ev.h, 0.05), isVia: aperIsVia, aperFunc };
-        } else {
-          const d = clampAperDim((rawParams[0] || 0.2) * scale, 0.05);
-          aper = { st: 0, w: d, h: d, isVia: aperIsVia, aperFunc };
-        }
-        apertures.set(dCode, aper);
-      }
-    } else if (/^(TF|TA|TO|TD)\b/.test(trimmed)) {
-      handleAttr(trimmed);
+  const addCompPts = (pts, doRound) => {
+    if (!curObjCompDirect) return;
+    const cObj = ensureLayerComp(curObjCompDirect);
+    if (!cObj) return;
+    applyCompObjAttrs(cObj);
+    for (let k = 0; k < pts.length; k++) {
+      const px = doRound ? roundNum(pts[k][0]) : pts[k][0];
+      const py = doRound ? roundNum(pts[k][1]) : pts[k][1];
+      if (px < cObj.minX) cObj.minX = px;
+      if (px > cObj.maxX) cObj.maxX = px;
+      if (py < cObj.minY) cObj.minY = py;
+      if (py > cObj.maxY) cObj.maxY = py;
     }
+    for (let k = 0; k < curNetNames.length; k++) cObj.nets.add(curNetNames[k]);
   };
 
   const flushRegion = () => {
-    if (regionPts.length >= 3 && darkPolarity) {
-      polys.push({ n: curNetIdx, c: [{ i: 1, pts: regionPts }] });
-      if (curObjCompDirect) {
-        const cObj = ensureLayerComp(curObjCompDirect);
-        if (cObj) {
-          applyCompObjAttrs(cObj);
-          for (let k = 0; k < regionPts.length; k++) {
-            const rx = regionPts[k][0], ry = regionPts[k][1];
-            if (rx < cObj.minX) cObj.minX = rx;
-            if (rx > cObj.maxX) cObj.maxX = rx;
-            if (ry < cObj.minY) cObj.minY = ry;
-            if (ry > cObj.maxY) cObj.maxY = ry;
-          }
-          for (let k = 0; k < curNetNames.length; k++) cObj.nets.add(curNetNames[k]);
-        }
-      }
+    if (regionPts.length >= 3 && nPrims < MAX_PRIMS) {
+      const effDark = isEffDark();
+      const pol = effDark ? 'P' : 'N';
+      tracker.addPoly(pol, { n: effDark ? curNetIdx : 0, c: [{ i: 1, pts: regionPts }] }, polys);
+      nPrims++;
+      if (effDark) addCompPts(regionPts, false);
     }
     regionPts = [];
   };
 
-  while (pos < n) {
-    while (pos < n && text.charCodeAt(pos) <= 32) pos++;
-    if (pos >= n) break;
-    if (text.charCodeAt(pos) === 37) { // '%'
-      const end = text.indexOf('%', pos + 1);
-      if (end < 0) break;
-      handleExtended(text.slice(pos + 1, end));
-      pos = end + 1;
-      continue;
+  const saveState = () => [curAper, darkPolarity, polarityFlip, aperMirrorX, aperMirrorY, aperRotDeg, aperScale, curMat, isIdentityMat, matScale, matRot, matNegDet, interpMode, multiQuad, inRegion, regionPts, curX, curY, lastD];
+  const restoreState = (s) => { [curAper, darkPolarity, polarityFlip, aperMirrorX, aperMirrorY, aperRotDeg, aperScale, curMat, isIdentityMat, matScale, matRot, matNegDet, interpMode, multiQuad, inRegion, regionPts, curX, curY, lastD] = s; };
+  const replayTokens = (toks) => {
+    for (let i = 0; i < toks.length && nPrims < MAX_PRIMS; i++) {
+      const t = toks[i];
+      if (t.k === 0) handleExtended(t.v);
+      else if (handleCmd(t.v) === false) break;
     }
-    const star = text.indexOf('*', pos);
-    if (star < 0) break;
-    const cmd = text.slice(pos, star).trim();
-    pos = star + 1;
-    if (!cmd) continue;
+  };
 
+  const handleExtended = (block) => {
+    const t = block.trim();
+    if (t.startsWith('FS')) {
+      const m = t.match(/^FS([LT])?([AI])?X(\d)(\d)Y(\d)(\d)/i);
+      if (m) {
+        if (m[1]) zeroMode = m[1].toUpperCase();
+        if (m[2]) absMode = m[2].toUpperCase() !== 'I';
+        xInt = +m[3]; xDec = +m[4]; yInt = +m[5]; yDec = +m[6];
+      }
+    } else if (t.startsWith('MOMM')) scale = 1.0;
+    else if (t.startsWith('MOIN')) scale = INCH_TO_MM;
+    else if (t.startsWith('LPD')) darkPolarity = true;
+    else if (t.startsWith('LPC')) darkPolarity = false;
+    else if (t.startsWith('LM')) {
+      const m = t.match(/^LM(XY|YX|X|Y|N)/i);
+      if (m) { const md = m[1].toUpperCase(); aperMirrorX = md.includes('X'); aperMirrorY = md.includes('Y'); }
+    } else if (t.startsWith('LR')) {
+      const m = t.match(/^LR([+-]?[\d.]+)/i), d = m ? parseFloat(m[1]) : NaN;
+      if (Number.isFinite(d)) aperRotDeg = d;
+    } else if (t.startsWith('LS')) {
+      const m = t.match(/^LS([+-]?[\d.]+)/i), s = m ? parseFloat(m[1]) : NaN;
+      if (Number.isFinite(s) && s > 0) aperScale = Math.min(Math.max(s, 1e-4), 100);
+    } else if (t.startsWith('AM')) {
+      const ps = t.slice(2).split('*').map((p) => p.trim()).filter(Boolean);
+      if (ps.length >= 2) macros.set(ps[0], ps.slice(1));
+    } else if (t.startsWith('ADD')) {
+      const m = t.match(/^ADD(\d+)([A-Za-z_][A-Za-z0-9_.-]*)(?:,([^*]+))?/);
+      if (m) {
+        const dc = +m[1], tn = m[2], rp = m[3] ? m[3].split(/[xX]/).map(parseFloat) : [];
+        const af = aperAttrs.get('.AperFunction') || '', iv = /^ViaPad\b/i.test(af);
+        const mkA = (st, w, h, ox = 0, oy = 0) => ({ st, w, h, ox, oy, isVia: iv, aperFunc: af });
+        let ap;
+        if (tn === 'C' || tn === 'P') { const d = clampAperDim((rp[0] || 0) * scale); ap = mkA(0, d, d); }
+        else if (tn === 'R' || tn === 'O') ap = mkA(tn === 'R' ? 1 : 2, clampAperDim((rp[0] || 0) * scale), clampAperDim((rp[1] || rp[0] || 0) * scale));
+        else if (macros.has(tn)) { const ev = evaluateGerberMacro(macros.get(tn), rp, scale); ap = mkA(ev.st, clampAperDim(ev.w, 0.05), clampAperDim(ev.h, 0.05), ev.ox || 0, ev.oy || 0); }
+        else { const d = clampAperDim((rp[0] || 0.2) * scale, 0.05); ap = mkA(0, d, d); }
+        apertures.set(dc, ap);
+      }
+    } else if (/^(TF|TA|TO|TD)\b/.test(t)) handleAttr(t);
+    else if (t.includes('IPNEG') || t.includes('IPPOS')) {
+      const ipTokens = t.split('*');
+      for (let ti = 0; ti < ipTokens.length; ti++) {
+        const tk = ipTokens[ti].trim();
+        if (tk === 'IPNEG') layerPolarity = 'N';
+        else if (tk === 'IPPOS') layerPolarity = 'P';
+      }
+    }
+  };
+
+  const handleCmd = (cmd) => {
+    if (!cmd) return true;
     if (cmd.startsWith('G04')) {
       const x2Idx = cmd.indexOf('#@!');
       if (x2Idx >= 0) handleAttr(cmd.slice(x2Idx + 3).trim());
-      continue;
+      return true;
     }
-    if (cmd === 'M02' || cmd === 'M00') break;
-    if (cmd === 'G36') { inRegion = true; regionPts = []; continue; }
-    if (cmd === 'G37') { flushRegion(); inRegion = false; continue; }
-    if (cmd === 'G74') { multiQuad = false; continue; }
-    if (cmd === 'G75') { multiQuad = true; continue; }
-    if (cmd === 'G70') { scale = INCH_TO_MM; continue; }
-    if (cmd === 'G71') { scale = 1.0; continue; }
+    if (cmd === 'M02' || cmd === 'M00') return false;
+    if (cmd === 'G36') { inRegion = true; regionPts = []; return true; }
+    if (cmd === 'G37') { flushRegion(); inRegion = false; return true; }
+    if (cmd === 'G74') { multiQuad = false; return true; }
+    if (cmd === 'G75') { multiQuad = true; return true; }
+    if (cmd === 'G70') { scale = INCH_TO_MM; return true; }
+    if (cmd === 'G71') { scale = 1.0; return true; }
 
     let work = cmd;
-    // Strip leading G-codes that can prefix coordinate commands (G01, G02, G03, G54)
+    // Strip leading G-codes that can prefix coordinate commands (G01, G02, G03, G54, G74, G75)
     const gMatch = work.match(/^(G0?[123]|G54|G74|G75)/);
     if (gMatch) {
       const gc = gMatch[1];
@@ -3988,7 +4195,7 @@ function parseSingleGerber(text, netReg, x2CompMap = null) {
       else if (gc === 'G75') multiQuad = true;
       work = work.slice(gc.length);
     }
-    if (!work) continue;
+    if (!work) return true;
 
     // Aperture selection D10+
     const dSel = work.match(/^D(\d+)$/);
@@ -3996,7 +4203,7 @@ function parseSingleGerber(text, netReg, x2CompMap = null) {
       const dc = parseInt(dSel[1], 10);
       if (dc >= 10) curAper = apertures.get(dc) || curAper;
       else lastD = dc;
-      continue;
+      return true;
     }
 
     // Coordinates X, Y, I, J and operation D01/D02/D03
@@ -4006,7 +4213,7 @@ function parseSingleGerber(text, netReg, x2CompMap = null) {
     const jm = work.match(/J([+-]?\d+)/);
     const dm = work.match(/D0?([123])$/);
 
-    if (!xm && !ym && !im && !jm && !dm) continue;
+    if (!xm && !ym && !im && !jm && !dm) return true;
 
     const dx = xm ? parseGerberCoord(xm[1], xInt, xDec) : NaN;
     const dy = ym ? parseGerberCoord(ym[1], yInt, yDec) : NaN;
@@ -4020,89 +4227,143 @@ function parseSingleGerber(text, netReg, x2CompMap = null) {
     if (inRegion) {
       if (op === 2) {
         flushRegion();
-        regionPts.push([roundNum(nx), roundNum(ny)]);
-      } else if (op === 1) {
-        if (!regionPts.length) regionPts.push([roundNum(curX), roundNum(curY)]);
-        if (interpMode === 1 || (!im && !jm)) {
+        if (isIdentityMat) {
           regionPts.push([roundNum(nx), roundNum(ny)]);
         } else {
-          const xc = curX + offI;
-          const yc = curY + offJ;
-          const cw = interpMode === 2;
-          const aPts = interpolateArc(curX, curY, nx, ny, xc, yc, cw, 15.0);
-          for (let k = 0; k < aPts.length; k++) regionPts.push([roundNum(aPts[k][0]), roundNum(aPts[k][1])]);
+          regionPts.push([roundNum(curMat[0] * nx + curMat[2] * ny + curMat[4]), roundNum(curMat[1] * nx + curMat[3] * ny + curMat[5])]);
         }
-      }
-    } else if (darkPolarity) {
-      if (op === 1) {
-        const lw = curAper ? Math.max(curAper.w, 0.05) : 0.1;
+      } else if (op === 1) {
+        if (!regionPts.length) {
+          if (isIdentityMat) {
+            regionPts.push([roundNum(curX), roundNum(curY)]);
+          } else {
+            regionPts.push([roundNum(curMat[0] * curX + curMat[2] * curY + curMat[4]), roundNum(curMat[1] * curX + curMat[3] * curY + curMat[5])]);
+          }
+        }
         if (interpMode === 1 || (!im && !jm)) {
-          const x1 = roundNum(curX), y1 = roundNum(curY), x2 = roundNum(nx), y2 = roundNum(ny);
-          segs.push([x1, y1, x2, y2, lw, curNetIdx]);
-          profileRaw.push([[x1, y1], [x2, y2]]);
-          if (curObjCompDirect) {
-            const cObj = ensureLayerComp(curObjCompDirect);
-            if (cObj) {
-              applyCompObjAttrs(cObj);
-              cObj.minX = Math.min(cObj.minX, x1, x2);
-              cObj.maxX = Math.max(cObj.maxX, x1, x2);
-              cObj.minY = Math.min(cObj.minY, y1, y2);
-              cObj.maxY = Math.max(cObj.maxY, y1, y2);
-              for (let k = 0; k < curNetNames.length; k++) cObj.nets.add(curNetNames[k]);
-            }
+          if (isIdentityMat) {
+            regionPts.push([roundNum(nx), roundNum(ny)]);
+          } else {
+            regionPts.push([roundNum(curMat[0] * nx + curMat[2] * ny + curMat[4]), roundNum(curMat[1] * nx + curMat[3] * ny + curMat[5])]);
           }
         } else {
-          const xc = curX + offI;
-          const yc = curY + offJ;
-          const cw = interpMode === 2 ? 1 : 0;
-          const x1 = roundNum(curX), y1 = roundNum(curY), x2 = roundNum(nx), y2 = roundNum(ny);
-          arcs.push([x1, y1, x2, y2, roundNum(xc), roundNum(yc), cw, lw, curNetIdx]);
-          const arcPts = interpolateArc(curX, curY, nx, ny, xc, yc, cw === 1, 15.0);
-          profileRaw.push([[x1, y1], ...arcPts]);
-          if (curObjCompDirect) {
-            const cObj = ensureLayerComp(curObjCompDirect);
-            if (cObj) {
-              applyCompObjAttrs(cObj);
-              if (x1 < cObj.minX) cObj.minX = x1;
-              if (x1 > cObj.maxX) cObj.maxX = x1;
-              if (y1 < cObj.minY) cObj.minY = y1;
-              if (y1 > cObj.maxY) cObj.maxY = y1;
-              for (let k = 0; k < arcPts.length; k++) {
-                const ax = roundNum(arcPts[k][0]), ay = roundNum(arcPts[k][1]);
-                if (ax < cObj.minX) cObj.minX = ax;
-                if (ax > cObj.maxX) cObj.maxX = ax;
-                if (ay < cObj.minY) cObj.minY = ay;
-                if (ay > cObj.maxY) cObj.maxY = ay;
-              }
-              for (let k = 0; k < curNetNames.length; k++) cObj.nets.add(curNetNames[k]);
+          const cw = interpMode === 2;
+          const [xc, yc] = resolveGerberArcCenter(curX, curY, nx, ny, offI, offJ, cw, multiQuad);
+          const aPts = interpolateArc(curX, curY, nx, ny, xc, yc, cw, 15.0);
+          if (isIdentityMat) {
+            for (let k = 0; k < aPts.length; k++) {
+              regionPts.push([roundNum(aPts[k][0]), roundNum(aPts[k][1])]);
             }
+          } else {
+            const m0 = curMat[0], m1 = curMat[1], m2 = curMat[2], m3 = curMat[3], m4 = curMat[4], m5 = curMat[5];
+            for (let k = 0; k < aPts.length; k++) {
+              const ax = aPts[k][0], ay = aPts[k][1];
+              regionPts.push([roundNum(m0 * ax + m2 * ay + m4), roundNum(m1 * ax + m3 * ay + m5)]);
+            }
+          }
+        }
+      }
+    } else if (op === 3 && curAper && curAper.isBlock) {
+      if (abDepth < MAX_AB_DEPTH && nPrims < MAX_PRIMS) {
+        const sx = aperMirrorX ? -aperScale : aperScale, sy = aperMirrorY ? -aperScale : aperScale;
+        const r = (aperRotDeg * Math.PI) / 180, cs = Math.cos(r), sn = Math.sin(r);
+        const nextMat = matMul(curMat, [cs * sx, sn * sx, -sn * sy, cs * sy, nx, ny]);
+        const nextFlip = !isEffDark(), saved = saveState();
+        abDepth++;
+        try {
+          setCurMat(nextMat); polarityFlip = nextFlip; darkPolarity = true;
+          aperMirrorX = aperMirrorY = inRegion = false; aperRotDeg = curX = curY = 0; aperScale = 1; regionPts = []; lastD = 2;
+          replayTokens(curAper.tokens);
+          if (inRegion) flushRegion();
+        } finally {
+          abDepth--;
+          restoreState(saved);
+        }
+      }
+    } else if (nPrims < MAX_PRIMS) {
+      const effDark = isEffDark();
+      const pol = effDark ? 'P' : 'N';
+      if (op === 1) {
+        const lw = curAper ? (isIdentityMat ? Math.max(curAper.w, 0.05) : clampAperDim(Math.max(curAper.w * matScale, 0.05), 0.05)) : 0.1;
+        if (interpMode === 1 || (!im && !jm)) {
+          let x1, y1, x2, y2;
+          if (isIdentityMat) {
+            x1 = roundNum(curX); y1 = roundNum(curY); x2 = roundNum(nx); y2 = roundNum(ny);
+          } else {
+            x1 = roundNum(curMat[0] * curX + curMat[2] * curY + curMat[4]);
+            y1 = roundNum(curMat[1] * curX + curMat[3] * curY + curMat[5]);
+            x2 = roundNum(curMat[0] * nx + curMat[2] * ny + curMat[4]);
+            y2 = roundNum(curMat[1] * nx + curMat[3] * ny + curMat[5]);
+          }
+          tracker.addLine(pol, [x1, y1, x2, y2, lw, effDark ? curNetIdx : 0], segs);
+          nPrims++;
+          if (effDark) {
+            profileRaw.push([[x1, y1], [x2, y2]]);
+            if (curObjCompDirect) addCompPts([[x1, y1], [x2, y2]], false);
+          }
+        } else {
+          const cwL = interpMode === 2;
+          const [xc, yc] = resolveGerberArcCenter(curX, curY, nx, ny, offI, offJ, cwL, multiQuad);
+          let tsx, tsy, tex, tey, tcx, tcy, cwW;
+          if (isIdentityMat) {
+            tsx = curX; tsy = curY; tex = nx; tey = ny; tcx = xc; tcy = yc; cwW = cwL;
+          } else {
+            const m0 = curMat[0], m1 = curMat[1], m2 = curMat[2], m3 = curMat[3], m4 = curMat[4], m5 = curMat[5];
+            tsx = m0 * curX + m2 * curY + m4; tsy = m1 * curX + m3 * curY + m5;
+            tex = m0 * nx + m2 * ny + m4; tey = m1 * nx + m3 * ny + m5;
+            tcx = m0 * xc + m2 * yc + m4; tcy = m1 * xc + m3 * yc + m5;
+            cwW = matNegDet ? !cwL : cwL;
+          }
+          const x1 = roundNum(tsx), y1 = roundNum(tsy);
+          tracker.addArc(pol, [x1, y1, roundNum(tex), roundNum(tey), roundNum(tcx), roundNum(tcy), cwW ? 1 : 0, lw, effDark ? curNetIdx : 0], arcs);
+          nPrims++;
+          if (effDark) {
+            const arcPts = interpolateArc(tsx, tsy, tex, tey, tcx, tcy, cwW, 15.0);
+            profileRaw.push([[x1, y1], ...arcPts]);
+            if (curObjCompDirect) addCompPts([[x1, y1], ...arcPts], true);
           }
         }
       } else if (op === 3 && curAper) {
-        const px = roundNum(nx), py = roundNum(ny);
-        pads.push([px, py, curAper.st, curAper.w, curAper.h, 0, curNetIdx, curAper.isVia ? 1 : 0]);
-        if (curObjComp) {
+        let px, py, pw, ph, totalRot;
+        const ox = curAper.ox || 0, oy = curAper.oy || 0;
+        if (isIdentityMat && aperRotDeg === 0 && aperScale === 1.0 && !aperMirrorX && !aperMirrorY && ox === 0 && oy === 0) {
+          px = roundNum(nx); py = roundNum(ny); pw = curAper.w; ph = curAper.h; totalRot = 0;
+        } else {
+          const sx = aperMirrorX ? -aperScale : aperScale, sy = aperMirrorY ? -aperScale : aperScale;
+          let lx = nx, ly = ny;
+          if (ox !== 0 || oy !== 0) {
+            if (aperRotDeg === 0) { lx += ox * sx; ly += oy * sy; }
+            else {
+              const r = (aperRotDeg * Math.PI) / 180, cs = Math.cos(r), sn = Math.sin(r);
+              lx += cs * ox * sx - sn * oy * sy;
+              ly += sn * ox * sx + cs * oy * sy;
+            }
+          }
+          if (isIdentityMat) {
+            px = roundNum(lx); py = roundNum(ly);
+          } else {
+            px = roundNum(curMat[0] * lx + curMat[2] * ly + curMat[4]);
+            py = roundNum(curMat[1] * lx + curMat[3] * ly + curMat[5]);
+          }
+          const sc = aperScale * matScale;
+          pw = sc === 1.0 ? curAper.w : clampAperDim(curAper.w * sc);
+          ph = sc === 1.0 ? curAper.h : clampAperDim(curAper.h * sc);
+          const rawRot = aperRotDeg + matRot;
+          totalRot = rawRot === 0 ? 0 : roundNum(((rawRot % 360) + 360) % 360, 2);
+        }
+        tracker.addPad(pol, [px, py, curAper.st, pw, ph, totalRot, effDark ? curNetIdx : 0, effDark && curAper.isVia ? 1 : 0], pads);
+        nPrims++;
+        if (effDark && curObjComp) {
           const cObj = ensureLayerComp(curObjComp);
           if (cObj) {
             applyCompObjAttrs(cObj);
-            if (/^ComponentMain\b/i.test(curAper.aperFunc || '')) {
-              cObj.hasCentroid = true;
-              cObj.cx = px;
-              cObj.cy = py;
-            } else if (!curObjPin && !Number.isFinite(cObj.firstFlashX)) {
-              cObj.firstFlashX = px;
-              cObj.firstFlashY = py;
-            }
-            cObj.minX = Math.min(cObj.minX, px - curAper.w * 0.5);
-            cObj.maxX = Math.max(cObj.maxX, px + curAper.w * 0.5);
-            cObj.minY = Math.min(cObj.minY, py - curAper.h * 0.5);
-            cObj.maxY = Math.max(cObj.maxY, py + curAper.h * 0.5);
-            for (let k = 0; k < curNetNames.length; k++) {
-              cObj.nets.add(curNetNames[k]);
-            }
-            if (curObjPin) {
-              cObj.pins.set(curObjPin, { pin: curObjPin, x: px, y: py, net: curNetNames[0] || '' });
-            }
+            if (cObj.rot === null && totalRot !== 0) cObj.rot = totalRot;
+            if (/^ComponentMain\b/i.test(curAper.aperFunc || '')) { cObj.hasCentroid = true; cObj.cx = px; cObj.cy = py; }
+            else if (!curObjPin && !Number.isFinite(cObj.firstFlashX)) { cObj.firstFlashX = px; cObj.firstFlashY = py; }
+            cObj.minX = Math.min(cObj.minX, px - pw * 0.5); cObj.maxX = Math.max(cObj.maxX, px + pw * 0.5);
+            cObj.minY = Math.min(cObj.minY, py - ph * 0.5); cObj.maxY = Math.max(cObj.maxY, py + ph * 0.5);
+            for (let k = 0; k < curNetNames.length; k++) cObj.nets.add(curNetNames[k]);
+            if (curObjPin) cObj.pins.set(curObjPin, { pin: curObjPin, x: px, y: py, net: curNetNames[0] || '' });
           }
         }
       }
@@ -4110,28 +4371,178 @@ function parseSingleGerber(text, netReg, x2CompMap = null) {
 
     curX = nx;
     curY = ny;
+    return true;
+  };
+
+  const abStack = [];
+  let srActive = null;
+  const flushSr = () => {
+    if (!srActive) return;
+    const sr = srActive, saved = saveState();
+    srActive = null;
+    let sc = 0;
+    for (let ix = 0; ix < sr.nx && sc < MAX_SR && nPrims < MAX_PRIMS; ix++) {
+      for (let iy = 0; iy < sr.ny && sc < MAX_SR && nPrims < MAX_PRIMS; iy++) {
+        sc++; restoreState(saved);
+        setCurMat(matMul(curMat, [1, 0, 0, 1, ix * sr.si, iy * sr.sj]));
+        inRegion = false; regionPts = [];
+        replayTokens(sr.toks);
+        if (inRegion) flushRegion();
+      }
+    }
+    restoreState(saved);
+  };
+
+  const n = text.length;
+  let pos = 0;
+  while (pos < n) {
+    while (pos < n && text.charCodeAt(pos) <= 32) pos++;
+    if (pos >= n) break;
+    if (text.charCodeAt(pos) === 37) {
+      const end = text.indexOf('%', pos + 1);
+      if (end < 0) break;
+      const blk = text.slice(pos + 1, end), tr = blk.trim();
+      pos = end + 1;
+      const c0 = tr.charCodeAt(0);
+      if (c0 === 65 || c0 === 97) { // 'A' / 'a'
+        const c1 = tr.charCodeAt(1);
+        if (c1 === 66 || c1 === 98) { // 'AB'
+          const abO = tr.match(/^ABD(\d+)\*?$/i);
+          if (abO) {
+            if (abStack.length < MAX_AB_DEPTH) abStack.push({ d: parseInt(abO[1], 10), t: [], v: /^ViaPad\b/i.test(aperAttrs.get('.AperFunction') || '') });
+            continue;
+          }
+          if (/^AB\*?$/i.test(tr)) {
+            if (abStack.length) { const f = abStack.pop(); apertures.set(f.d, { isBlock: true, tokens: f.t, isVia: f.v }); }
+            continue;
+          }
+        }
+      }
+      if (abStack.length) { abStack[abStack.length - 1].t.push({ k: 0, v: blk }); continue; }
+      if ((c0 === 83 || c0 === 115) && (tr.charCodeAt(1) === 82 || tr.charCodeAt(1) === 114)) { // 'SR'
+        if (srActive) flushSr();
+        const xm = tr.match(/X(\d+)/i), ym = tr.match(/Y(\d+)/i), im = tr.match(/I([+-]?[\d.]+)/i), jm = tr.match(/J([+-]?[\d.]+)/i);
+        if (xm || ym || im || jm) {
+          const si = (im ? parseFloat(im[1]) : 0) * scale, sj = (jm ? parseFloat(jm[1]) : 0) * scale;
+          srActive = { nx: Math.min(Math.max(1, xm ? parseInt(xm[1], 10) : 1), MAX_SR), ny: Math.min(Math.max(1, ym ? parseInt(ym[1], 10) : 1), MAX_SR), si: Number.isFinite(si) ? si : 0, sj: Number.isFinite(sj) ? sj : 0, toks: [] };
+        }
+        continue;
+      }
+      if (srActive) { srActive.toks.push({ k: 0, v: blk }); continue; }
+      handleExtended(blk);
+      continue;
+    }
+    const star = text.indexOf('*', pos);
+    if (star < 0) break;
+    const cmd = text.slice(pos, star).trim();
+    pos = star + 1;
+    if (!cmd) continue;
+    if (abStack.length) { abStack[abStack.length - 1].t.push({ k: 1, v: cmd }); continue; }
+    if (srActive) {
+      if (cmd === 'M02' || cmd === 'M00') { flushSr(); break; }
+      srActive.toks.push({ k: 1, v: cmd });
+      continue;
+    }
+    if (handleCmd(cmd) === false) break;
   }
 
-  return {
+  if (srActive) flushSr();
+  if (inRegion) flushRegion();
+
+  const polaritySteps = tracker.finish();
+  const out = {
     tfFunc: fileAttrs.get('.FileFunction') || '',
     fileAttrs,
     compMap: layerComps,
+    polarity: layerPolarity,
     pads,
     lines: segs,
     arcs,
     polys,
     profileRaw,
   };
+  if (polaritySteps) out.polarity_steps = polaritySteps;
+  return out;
+}
+
+function splitCsvLineSimple(ln, delim = ',') {
+  const out = [];
+  let cur = '';
+  let inQ = false;
+  for (let i = 0; i < ln.length; i++) {
+    const ch = ln[i];
+    if (ch === '"') {
+      if (inQ && ln[i + 1] === '"') { cur += '"'; i++; }
+      else inQ = !inQ;
+    } else if (ch === delim && !inQ) {
+      out.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  out.push(cur.trim());
+  return out;
 }
 
 function looksLikePnp(text, fileName = '') {
   const low = String(fileName || '').toLowerCase();
   if (/\.(pos|cpl|xy)$/i.test(low)) return true;
   if (/\.csv$/i.test(low)) {
-    const head = text.slice(0, 600).toLowerCase();
-    return (head.includes('ref') || head.includes('designator')) && (head.includes('posx') || head.includes('mid x') || head.includes('center-x') || head.includes('x'));
+    const sample = String(text || '').replace(/^\uFEFF/, '').slice(0, 4096);
+    const lines = sample.split(/\r?\n/).slice(0, 15);
+    for (const raw of lines) {
+      const ln = raw.trim();
+      if (!ln || ln.startsWith('#')) continue;
+      const delim = ln.includes(',') ? ',' : (ln.includes(';') ? ';' : null);
+      if (!delim) continue;
+      const hdr = splitCsvLineSimple(ln, delim).map((h) => h.toLowerCase().replace(/\([^)]*\)/g, '').replace(/[^a-z0-9]/g, ''));
+      const hasRef = hdr.some((h) => h === 'ref' || h === 'designator' || h === 'refdes' || h === 'reference');
+      const hasX = hdr.some((h) => /^(posx|midx|centerx|x)(?:mm|mil|in|inch|um)?$/.test(h));
+      const hasY = hdr.some((h) => /^(posy|midy|centery|y)(?:mm|mil|in|inch|um)?$/.test(h));
+      if (hasRef && hasX && hasY) return true;
+      break;
+    }
+    return false;
   }
-  return /###\s*Footprint positions/i.test(text.slice(0, 300));
+  return /###\s*Footprint positions/i.test(String(text || '').slice(0, 300));
+}
+
+async function readFileHeadText(file, maxBytes = 8192) {
+  if (!file) return '';
+  try {
+    const headBuf = typeof file.slice === 'function'
+      ? await file.slice(0, maxBytes).arrayBuffer()
+      : await file.arrayBuffer();
+    return new TextDecoder('utf-8').decode(new Uint8Array(headBuf, 0, Math.min(headBuf.byteLength, maxBytes)));
+  } catch (_) {
+    try {
+      const txt = typeof file.text === 'function' ? await file.text() : '';
+      return txt.slice(0, maxBytes);
+    } catch (_e) {
+      return '';
+    }
+  }
+}
+
+async function isPnpFile(file) {
+  if (!file || !file.name) return false;
+  if (/\.(pos|cpl|xy)$/i.test(file.name)) return true;
+  if (/\.csv$/i.test(file.name)) {
+    const head = await readFileHeadText(file, 4096);
+    return looksLikePnp(head, file.name);
+  }
+  return false;
+}
+
+async function isBomCsvFile(file) {
+  if (!file || !/\.(csv|tsv)$/i.test(String(file.name || ''))) return false;
+  const head = await readFileHeadText(file, 8192);
+  if (!head) return false;
+  if (looksLikePnp(head, file.name)) return false;
+  const delim = detectBomDelimiter(head, file.name);
+  const rows = parseDelimitedRows(head, delim, 25);
+  return findBomHeaderSpec(rows) !== null;
 }
 
 function looksLikeIpcD356(text, fileName = '') {
@@ -4173,16 +4584,29 @@ function parsePnpText(rawText) {
     return out;
   };
 
-  const parseNumUnit = (s) => {
+  const parseNumUnit = (s, colScale = null) => {
     const str = String(s || '').trim();
-    const m = str.match(/^([+-]?\d*\.?\d+)(mm|mil|in)?$/i);
-    if (!m) return parseFloat(str) * unitScale;
+    const fallbackScale = colScale !== null && colScale !== undefined ? colScale : unitScale;
+    const m = str.match(/^([+-]?\d*\.?\d+)(mm|mil|mils|in|inch|inches)?$/i);
+    if (!m) return parseFloat(str) * fallbackScale;
     const v = parseFloat(m[1]);
     const u = (m[2] || '').toLowerCase();
-    if (u === 'in') return v * INCH_TO_MM;
-    if (u === 'mil') return v * 0.0254;
+    if (u === 'in' || u === 'inch' || u === 'inches') return v * INCH_TO_MM;
+    if (u === 'mil' || u === 'mils') return v * 0.0254;
     if (u === 'mm') return v;
-    return v * unitScale;
+    return v * fallbackScale;
+  };
+
+  const normalizePnpHeader = (rawHdr) => {
+    const str = String(rawHdr || '').trim();
+    let sc = null, st = str;
+    const um = str.match(/(?:\(|\[|\s)\s*(mm|mils?|in(?:ch(?:es)?)?)\s*(?:\)|\])?\s*$/i);
+    if (um) {
+      const u = um[1].toLowerCase();
+      sc = u === 'mm' ? 1.0 : u.startsWith('mil') ? 0.0254 : INCH_TO_MM;
+      st = str.slice(0, um.index).trim();
+    }
+    return { key: st.toLowerCase().replace(/[^a-z0-9]/g, ''), scale: sc };
   };
 
   for (const raw of lines) {
@@ -4194,7 +4618,8 @@ function parsePnpText(rawText) {
     }
     // CSV detection on first non-comment line
     if (!csvCols && ln.includes(',')) {
-      const hdr = parseCsvRow(ln).map((h) => h.toLowerCase().replace(/[^a-z0-9]/g, ''));
+      const parsedHdrs = parseCsvRow(ln).map(normalizePnpHeader);
+      const hdr = parsedHdrs.map((h) => h.key);
       const refIdx = hdr.findIndex((h) => h === 'ref' || h === 'designator' || h === 'refdes' || h === 'reference');
       const xIdx = hdr.findIndex((h) => h === 'posx' || h === 'midx' || h === 'centerx' || h === 'x');
       const yIdx = hdr.findIndex((h) => h === 'posy' || h === 'midy' || h === 'centery' || h === 'y');
@@ -4205,6 +4630,8 @@ function parsePnpText(rawText) {
           pkg: hdr.findIndex((h) => h === 'package' || h === 'footprint' || h === 'pkg'),
           x: xIdx,
           y: yIdx,
+          xScale: parsedHdrs[xIdx].scale,
+          yScale: parsedHdrs[yIdx].scale,
           rot: hdr.findIndex((h) => h === 'rot' || h === 'rotation'),
           side: hdr.findIndex((h) => h === 'side' || h === 'layer'),
         };
@@ -4216,8 +4643,8 @@ function parsePnpText(rawText) {
       const cols = parseCsvRow(ln);
       const refdes = cols[csvCols.ref] || '';
       if (!refdes || isUnsafeKey(refdes)) continue;
-      const x = parseNumUnit(cols[csvCols.x]);
-      const y = parseNumUnit(cols[csvCols.y]);
+      const x = parseNumUnit(cols[csvCols.x], csvCols.xScale);
+      const y = parseNumUnit(cols[csvCols.y], csvCols.yScale);
       if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
       const rot = csvCols.rot >= 0 ? (parseFloat(cols[csvCols.rot]) || 0) : 0;
       const rawSide = csvCols.side >= 0 ? String(cols[csvCols.side] || '').toLowerCase() : 'top';
@@ -4453,6 +4880,156 @@ function pointInPolyYSlabs(lx, ly, minY, slabInvH, numSlabs, slabOffsets, slabEd
   return inside;
 }
 
+function pointInPad2D(x, y, pad) {
+  const px = pad[0], py = pad[1], st = pad[2], w = pad[3], h = pad[4], rotDeg = pad[5] || 0;
+  let dx = x - px;
+  let dy = y - py;
+  const maxR = Math.max(w, h) * 0.5;
+  if (dx < -maxR || dx > maxR || dy < -maxR || dy > maxR) return false;
+  if (rotDeg) {
+    const rad = (rotDeg * Math.PI) / 180;
+    const c = Math.cos(rad), s = Math.sin(rad);
+    const rx = dx * c - dy * s;
+    const ry = dx * s + dy * c;
+    dx = rx;
+    dy = ry;
+  }
+  const hw = w * 0.5;
+  const hh = h * 0.5;
+  if (st === 0) {
+    return dx * dx + dy * dy <= hw * hw;
+  }
+  if (st === 1) {
+    return Math.abs(dx) <= hw && Math.abs(dy) <= hh;
+  }
+  if (st === 3) {
+    const r2 = dx * dx + dy * dy;
+    return r2 <= hw * hw && r2 >= hh * hh;
+  }
+  // st === 2: oblong / stadium
+  if (w >= h) {
+    const halfSeg = (w - h) * 0.5;
+    const clx = Math.max(-halfSeg, Math.min(halfSeg, dx));
+    const ex = dx - clx;
+    return ex * ex + dy * dy <= hh * hh;
+  }
+  const halfSeg = (h - w) * 0.5;
+  const cly = Math.max(-halfSeg, Math.min(halfSeg, dy));
+  const ey = dy - cly;
+  return dx * dx + ey * ey <= hw * hw;
+}
+
+function pointNearArc2D(x, y, arc) {
+  const xs = arc[0], ys = arc[1], xe = arc[2], ye = arc[3], xc = arc[4], yc = arc[5], cw = arc[6], w = arc[7];
+  const hw = (w || 0.1) * 0.5;
+  const r = Math.hypot(xs - xc, ys - yc);
+  const d = Math.hypot(x - xc, y - yc);
+  if (Math.abs(d - r) > hw) return false;
+  if (Math.hypot(xs - xe, ys - ye) < 1e-6) return true; // full circle
+  const twoPi = Math.PI * 2;
+  const norm = (a) => ((a % twoPi) + twoPi) % twoPi;
+  const sa = norm(Math.atan2(ys - yc, xs - xc));
+  const ea = norm(Math.atan2(ye - yc, xe - xc));
+  const pa = norm(Math.atan2(y - yc, x - xc));
+  const inSweep = cw
+    ? (sa >= ea ? (pa <= sa && pa >= ea) : (pa <= sa || pa >= ea))
+    : (ea >= sa ? (pa >= sa && pa <= ea) : (pa >= sa || pa <= ea));
+  if (inSweep) return true;
+  const d1Sq = (x - xs) * (x - xs) + (y - ys) * (y - ys);
+  const d2Sq = (x - xe) * (x - xe) + (y - ye) * (y - ye);
+  return d1Sq <= hw * hw || d2Sq <= hw * hw;
+}
+
+function pointInPolyContours2D(x, y, contours) {
+  let inside = false;
+  for (let ci = 0; ci < contours.length; ci++) {
+    const c = contours[ci];
+    if (!c.pts || c.pts.length < 3) continue;
+    if (pointInPoly2D(x, y, c.pts)) {
+      inside = c.i === 1 ? !inside : false;
+    }
+  }
+  return inside;
+}
+
+function buildClearStepCache(step) {
+  const polys = [];
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  const expand = (x0, y0, x1, y1) => {
+    if (x0 < minX) minX = x0;
+    if (y0 < minY) minY = y0;
+    if (x1 > maxX) maxX = x1;
+    if (y1 > maxY) maxY = y1;
+  };
+  for (let i = 0; i < (step.polys ? step.polys.length : 0); i++) {
+    const poly = step.polys[i];
+    if (!poly.c || !poly.c.length) continue;
+    let px0 = Infinity, py0 = Infinity, px1 = -Infinity, py1 = -Infinity;
+    for (let ci = 0; ci < poly.c.length; ci++) {
+      const pts = poly.c[ci].pts;
+      if (!pts) continue;
+      for (let k = 0; k < pts.length; k++) {
+        const vx = pts[k][0], vy = pts[k][1];
+        if (vx < px0) px0 = vx;
+        if (vx > px1) px1 = vx;
+        if (vy < py0) py0 = vy;
+        if (vy > py1) py1 = vy;
+      }
+    }
+    if (px1 >= px0 && py1 >= py0) {
+      polys.push({ c: poly.c, minX: px0, minY: py0, maxX: px1, maxY: py1 });
+      expand(px0, py0, px1, py1);
+    }
+  }
+  for (let i = 0; i < (step.pads ? step.pads.length : 0); i++) {
+    const p = step.pads[i];
+    const r = Math.max(p[3], p[4]) * 0.5;
+    expand(p[0] - r, p[1] - r, p[0] + r, p[1] + r);
+  }
+  for (let i = 0; i < (step.lines ? step.lines.length : 0); i++) {
+    const s = step.lines[i];
+    const hw = (s[4] || 0.1) * 0.5;
+    expand(Math.min(s[0], s[2]) - hw, Math.min(s[1], s[3]) - hw, Math.max(s[0], s[2]) + hw, Math.max(s[1], s[3]) + hw);
+  }
+  for (let i = 0; i < (step.arcs ? step.arcs.length : 0); i++) {
+    const a = step.arcs[i];
+    const r = Math.hypot(a[0] - a[4], a[1] - a[5]) + (a[7] || 0.1) * 0.5;
+    expand(a[4] - r, a[5] - r, a[4] + r, a[5] + r);
+  }
+  return { step, polys, minX, minY, maxX, maxY };
+}
+
+function pointHitsClearStepCache(x, y, cache) {
+  if (x < cache.minX || x > cache.maxX || y < cache.minY || y > cache.maxY) return false;
+  const polys = cache.polys;
+  for (let i = 0; i < polys.length; i++) {
+    const p = polys[i];
+    if (x < p.minX || x > p.maxX || y < p.minY || y > p.maxY) continue;
+    if (pointInPolyContours2D(x, y, p.c)) return true;
+  }
+  const pads = cache.step.pads;
+  if (pads) {
+    for (let i = 0; i < pads.length; i++) {
+      if (pointInPad2D(x, y, pads[i])) return true;
+    }
+  }
+  const lines = cache.step.lines;
+  if (lines) {
+    for (let i = 0; i < lines.length; i++) {
+      const s = lines[i];
+      const hw = (s[4] || 0.1) * 0.5;
+      if (pointToSegDistSq(x, y, s[0], s[1], s[2], s[3]) <= hw * hw) return true;
+    }
+  }
+  const arcs = cache.step.arcs;
+  if (arcs) {
+    for (let i = 0; i < arcs.length; i++) {
+      if (pointNearArc2D(x, y, arcs[i])) return true;
+    }
+  }
+  return false;
+}
+
 function assignLayerPolygonNets(lyr) {
   if (!lyr.polys || !lyr.polys.length) return;
   let hasUnlabeledPoly = false;
@@ -4460,6 +5037,31 @@ function assignLayerPolygonNets(lyr) {
     if (!(lyr.polys[i].n > 0)) { hasUnlabeledPoly = true; break; }
   }
   if (!hasUnlabeledPoly) return;
+
+  // Map dark polygons to their step index and precompute clear step caches if polarity_steps exist
+  let polyStepIdxMap = null;
+  let clearCaches = null;
+  if (Array.isArray(lyr.polarity_steps) && lyr.polarity_steps.length > 0) {
+    polyStepIdxMap = new Map();
+    clearCaches = [];
+    let darkPolyCursor = 0;
+    for (let si = 0; si < lyr.polarity_steps.length; si++) {
+      const step = lyr.polarity_steps[si];
+      if (step.polarity === 'N') {
+        const cache = buildClearStepCache(step);
+        if (cache.maxX >= cache.minX) clearCaches.push({ stepIdx: si, cache });
+      } else if (step.polys) {
+        for (let pi = 0; pi < step.polys.length; pi++) {
+          polyStepIdxMap.set(step.polys[pi], si);
+          if (darkPolyCursor < lyr.polys.length) {
+            polyStepIdxMap.set(lyr.polys[darkPolyCursor], si);
+          }
+          darkPolyCursor++;
+        }
+      }
+    }
+    if (!clearCaches.length) clearCaches = null;
+  }
 
   const ptX = [];
   const ptY = [];
@@ -4568,6 +5170,49 @@ function assignLayerPolygonNets(lyr) {
     if (!(maxY > minY) || !(maxX > minX)) continue;
     if (maxX < ptsMinX || minX > ptsMaxX || maxY < ptsMinY || minY > ptsMaxY) continue;
 
+    // Collect hole contours (c.i === 0) with bboxes if present;
+    // also note if a later island contour (c.i === 1) could re-enter a hole.
+    let holes = null;
+    let hasNestedIsland = false;
+    if (poly.c.length > 1) {
+      let seenHole = false;
+      for (let ci = 0; ci < poly.c.length; ci++) {
+        const hc = poly.c[ci];
+        if (!hc.pts || hc.pts.length < 3) continue;
+        if (hc.i === 1) {
+          if (seenHole) hasNestedIsland = true;
+          continue;
+        }
+        if (hc.i !== 0) continue;
+        seenHole = true;
+        let hMinX = Infinity, hMinY = Infinity, hMaxX = -Infinity, hMaxY = -Infinity;
+        for (let hi = 0; hi < hc.pts.length; hi++) {
+          const hx = hc.pts[hi][0], hy = hc.pts[hi][1];
+          if (hx < hMinX) hMinX = hx;
+          if (hx > hMaxX) hMaxX = hx;
+          if (hy < hMinY) hMinY = hy;
+          if (hy > hMaxY) hMaxY = hy;
+        }
+        if (hMaxX > hMinX && hMaxY > hMinY) {
+          if (!holes) holes = [];
+          holes.push({ pts: hc.pts, minX: hMinX, minY: hMinY, maxX: hMaxX, maxY: hMaxY });
+        }
+      }
+    }
+
+    // Collect later clear steps overlapping this polygon's bbox
+    let laterClearCaches = null;
+    if (clearCaches) {
+      const polyStepIdx = polyStepIdxMap.has(poly) ? polyStepIdxMap.get(poly) : -1;
+      for (let ci = 0; ci < clearCaches.length; ci++) {
+        const cc = clearCaches[ci];
+        if (cc.stepIdx <= polyStepIdx) continue;
+        if (cc.cache.maxX < minX || cc.cache.minX > maxX || cc.cache.maxY < minY || cc.cache.minY > maxY) continue;
+        if (!laterClearCaches) laterClearCaches = [];
+        laterClearCaches.push(cc.cache);
+      }
+    }
+
     let gx0 = invCellW > 0 ? Math.floor((minX - ptsMinX) * invCellW) : 0;
     let gx1 = invCellW > 0 ? Math.floor((maxX - ptsMinX) * invCellW) : 0;
     if (gx0 < 0) gx0 = 0; else if (gx0 >= cols) gx0 = cols - 1;
@@ -4605,6 +5250,22 @@ function assignLayerPolygonNets(lyr) {
             slabOffsets, slabData.slabEdgeIds,
             slabData.eXi, slabData.eYi, slabData.eYj, slabData.eInvSlope
           )) {
+            if (holes) {
+              let inHole = false;
+              for (let hi = 0; hi < holes.length; hi++) {
+                const h = holes[hi];
+                if (lx < h.minX || lx > h.maxX || ly < h.minY || ly > h.maxY) continue;
+                if (pointInPoly2D(lx, ly, h.pts)) { inHole = true; break; }
+              }
+              if (inHole && (!hasNestedIsland || !pointInPolyContours2D(lx, ly, poly.c))) continue;
+            }
+            if (laterClearCaches) {
+              let inClear = false;
+              for (let ci = 0; ci < laterClearCaches.length; ci++) {
+                if (pointHitsClearStepCache(lx, ly, laterClearCaches[ci])) { inClear = true; break; }
+              }
+              if (inClear) continue;
+            }
             const nIdx = gridNet[idx];
             const origIdx = gridOrigIdx[idx];
             const rec = netVotes.get(nIdx);
@@ -4635,7 +5296,7 @@ function assignLayerPolygonNets(lyr) {
   }
 }
 
-function propagateCopperLayerNets(copperLayers) {
+function propagateCopperLayerNets(copperLayers, drillLayers = []) {
   if (!copperLayers || !copperLayers.length) return;
   const CELL = 2.0; // 2 mm spatial hash cell
   const MAX_COORD_MM = 10000; // ±10 m physical board bound
@@ -4707,9 +5368,23 @@ function propagateCopperLayerNets(copperLayers) {
     gridEntries.set(grid, entries);
   };
 
-  // Build cross-layer via/pad net map so inner layers get nets from through-hole vias/pads
-  const viaGrid = new Map();
-  const viaPoints = [];
+  const pGrid = new Map(), pPts = [];
+  for (const dl of drillLayers || []) {
+    if (!dl || !Array.isArray(dl.pads) || /(?:^|[^a-z0-9])(npth|non[-_]?plated)(?:[^a-z0-9]|$)/i.test(String(dl.name || dl.label || ''))) continue;
+    for (const dp of dl.pads) {
+      if (!isValidCoord(dp[0]) || !isValidCoord(dp[1])) continue;
+      addToGrid(pGrid, dp[0] - 0.1, dp[1] - 0.1, dp[0] + 0.1, dp[1] + 0.1, pPts.length);
+      pPts.push([dp[0], dp[1], dp[6] || 0]);
+    }
+  }
+  const hasPlatedDrillAt = (x, y) => {
+    const cs = pPts.length && pGrid.get(cellKey(Math.floor(x / CELL), Math.floor(y / CELL)));
+    if (!cs) return false;
+    for (let i = 0; i < cs.length; i++) if (Math.hypot(x - pPts[cs[i]][0], y - pPts[cs[i]][1]) <= 0.08) return true;
+    return false;
+  };
+  const viaGrid = new Map(), viaPoints = [];
+  for (const dp of pPts) if (dp[2] > 0) { addToGrid(viaGrid, dp[0] - 0.1, dp[1] - 0.1, dp[0] + 0.1, dp[1] + 0.1, viaPoints.length); viaPoints.push(dp); }
   for (const lyr of copperLayers) {
     for (const p of lyr.pads) {
       if (p[6] > 0) {
@@ -4717,6 +5392,7 @@ function propagateCopperLayerNets(copperLayers) {
           warnOnce('out-of-range via pad coordinate');
           continue;
         }
+        if (p[7] !== 1 && !hasPlatedDrillAt(p[0], p[1])) continue;
         const idx = viaPoints.length;
         viaPoints.push([p[0], p[1], p[6]]);
         addToGrid(viaGrid, p[0] - 0.1, p[1] - 0.1, p[0] + 0.1, p[1] + 0.1, idx);
@@ -5147,7 +5823,7 @@ function enrichGerberPcb(pcb, odbBom, pnpItems = [], ipc356Pads = [], edifPartsO
     }
 
     // Propagate pad/via nets across connected Gerber copper traces, arcs, and polygon pours!
-    propagateCopperLayerNets(copperLayers);
+    propagateCopperLayerNets(copperLayers, drillLayers);
   }
 }
 
@@ -5220,7 +5896,9 @@ async function parseGerberFile(file) {
     if (cls.isProfile && geom.profileRaw && geom.profileRaw.length) {
       profileSegments.push(...geom.profileRaw);
     }
-    if (!geom.pads.length && !geom.lines.length && !geom.arcs.length && !geom.polys.length) continue;
+    const hasSteps = Array.isArray(geom.polarity_steps) && geom.polarity_steps.length > 0;
+    const layerPolarity = geom.polarity || 'P';
+    if (!geom.pads.length && !geom.lines.length && !geom.arcs.length && !geom.polys.length && !hasSteps && layerPolarity !== 'N') continue;
     const cleanName = item.name.replace(/\.[^.]+$/, '');
     parsedLayers.push({ name: cleanName, cls, geom });
   }
@@ -5276,20 +5954,29 @@ async function parseGerberFile(file) {
       const pretty = cls.type.replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
       label = `${item.name} (${pretty})`;
     }
-    layersOut.push({
+    const hasSteps = Array.isArray(geom.polarity_steps) && geom.polarity_steps.length > 0;
+    const rawPolarity = geom.polarity || 'P';
+    // Gerber X2 exporters (e.g. KiCad) mark solder mask opening files as
+    // TF.FilePolarity,Negative even though their dark %LPD*% flashes denote
+    // mask openings (matching ODB++ POSITIVE mask layers) with no %LPC* cutouts.
+    const layerPolarity = (cls.group === 'solder_mask' && rawPolarity === 'N' && !hasSteps) ? 'P' : rawPolarity;
+    const layerObj = {
       name: item.name,
       label,
       type: cls.type,
       group: cls.group,
       side: cls.side,
       color,
+      polarity: layerPolarity,
       start_layer: startLayer,
       end_layer: endLayer,
       pads: geom.pads,
       lines: geom.lines,
       arcs: geom.arcs,
       polys: geom.polys,
-    });
+    };
+    if (hasSteps) layerObj.polarity_steps = geom.polarity_steps;
+    layersOut.push(layerObj);
   }
 
   // Two-phase merge of per-layer Gerber X2/X3 component records:
@@ -5518,7 +6205,9 @@ async function detectFabricationFormat(file) {
     return null;
   }
   if (/\.(tgz|tar\.gz|tar|odb)$/.test(low)) return 'odb';
-  if (isGencadFileName(low)) return 'gencad';
+  if (isGencadFileName(low)) {
+    return (await isGencadFile(file)) ? 'gencad' : null;
+  }
   if (isIpc2581FileName(low)) {
     if (await isIpc2581File(file)) return 'ipc2581';
     const sniff = await sniffNativeCadFormat(file);
@@ -5529,14 +6218,21 @@ async function detectFabricationFormat(file) {
   if (low.endsWith('.zip')) {
     if (await isOdbZipFile(file)) return 'odb';
     if (await isGerberZipFile(file)) return 'gerber';
-    // Check if zip contains an IPC-2581 XML
+    // Check if zip contains an IPC-2581 XML or GenCAD (.cad/.gcd)
     try {
       const z = await parseZip(await file.arrayBuffer());
       for (const k of z.names) {
-        if (/\.(xml|cvg)$/i.test(k) && !k.includes('__MACOSX')) {
+        if (k.includes('__MACOSX') || k.endsWith('/')) continue;
+        const base = k.split('/').pop() || '';
+        if (base.startsWith('.')) continue;
+        if (/\.(xml|cvg)$/i.test(k)) {
           const bytes = await z.readBytes(k);
-          const head = bytes ? new TextDecoder('utf-8').decode(bytes.subarray(0, 1024)) : '';
+          const head = bytes ? new TextDecoder('utf-8').decode(bytes.subarray(0, 2048)) : '';
           if (/<IPC-2581\b/i.test(head)) return 'ipc2581';
+        } else if (isGencadFileName(k)) {
+          const bytes = await z.readBytes(k);
+          const head = bytes ? new TextDecoder('latin1').decode(bytes.subarray(0, 2048)) : '';
+          if (/\$HEADER\b/i.test(head) && /\bGENCAD\b/i.test(head)) return 'gencad';
         }
       }
     } catch (err) {
@@ -5560,7 +6256,8 @@ async function parseFabricationFile(file) {
   if (fmt === 'gencad') return await parseGencadFile(file);
   if (fmt === 'ipc2581') return await parseIpc2581File(file);
   if (fmt === 'gerber') return await parseGerberFile(file);
-  return await parseOdbFile(file);
+  if (fmt === 'odb') return await parseOdbFile(file);
+  throw new Error(`Unsupported or unrecognized PCB fabrication format for "${file?.name || 'unknown file'}".`);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -7133,11 +7830,7 @@ function parseBomStatusValue(headerNorm, rawVal) {
   return '';
 }
 
-function parseBomRows(rows) {
-  let headerIdx = -1;
-  const colMap = {};
-  let dnpHeaderNorm = '';
-
+function findBomHeaderSpec(rows) {
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
     let hasHeader = false;
@@ -7150,7 +7843,8 @@ function parseBomRows(rows) {
       }
     }
     if (hasHeader) {
-      headerIdx = i;
+      const colMap = {};
+      let dnpHeaderNorm = '';
       const sortedCols = Array.from(row.keys()).sort((a, b) => a - b);
       for (const ci of sortedCols) {
         const norm = String(row.get(ci) || '').trim().toLowerCase();
@@ -7192,10 +7886,16 @@ function parseBomRows(rows) {
           dnpHeaderNorm = norm;
         }
       }
-      break;
+      if (colMap.refdes !== undefined) return { headerIdx: i, colMap, dnpHeaderNorm };
     }
   }
-  if (headerIdx < 0 || colMap.refdes === undefined) return null;
+  return null;
+}
+
+function parseBomRows(rows) {
+  const spec = findBomHeaderSpec(rows);
+  if (!spec) return null;
+  const { headerIdx, colMap, dnpHeaderNorm } = spec;
 
   const out = Object.create(null);
   for (let i = headerIdx + 1; i < rows.length; i++) {
@@ -7241,7 +7941,19 @@ function parseBomRows(rows) {
   return out;
 }
 
-function parseDelimitedRows(rawText, delimiter) {
+function detectBomDelimiter(text, fileName = '') {
+  const lowName = String(fileName || '').toLowerCase();
+  if (lowName.endsWith('.tsv')) return '\t';
+  const sample = String(text || '').split(/\r?\n/).slice(0, 10).join('\n');
+  const commas = (sample.match(/,/g) || []).length;
+  const tabs = (sample.match(/\t/g) || []).length;
+  const semis = (sample.match(/;/g) || []).length;
+  if (tabs > commas && tabs >= semis) return '\t';
+  if (commas === 0 && semis > 0) return ';';
+  return ',';
+}
+
+function parseDelimitedRows(rawText, delimiter, maxRows = MAX_XLSX_ROWS) {
   const text = String(rawText || '').replace(/^\uFEFF/, '');
   const rows = [];
   let rowMap = new Map();
@@ -7249,6 +7961,7 @@ function parseDelimitedRows(rawText, delimiter) {
   let cur = '';
   let inQuote = false;
   let totalCells = 0;
+  const truncateAtLimit = maxRows < MAX_XLSX_ROWS;
 
   const pushCell = () => {
     totalCells++;
@@ -7266,12 +7979,18 @@ function parseDelimitedRows(rawText, delimiter) {
   const pushRow = () => {
     if (rowMap.size) {
       rows.push(rowMap);
+      if (truncateAtLimit && rows.length >= maxRows) {
+        rowMap = new Map();
+        colIdx = 0;
+        return true;
+      }
       if (rows.length > MAX_XLSX_ROWS) {
         throw new Error(`BOM delimited row count exceeds safety limit (${MAX_XLSX_ROWS}).`);
       }
     }
     rowMap = new Map();
     colIdx = 0;
+    return false;
   };
 
   for (let i = 0; i < text.length; i++) {
@@ -7294,12 +8013,12 @@ function parseDelimitedRows(rawText, delimiter) {
     } else if (ch === '\r' || ch === '\n') {
       if (ch === '\r' && text[i + 1] === '\n') i++;
       pushCell();
-      pushRow();
+      if (pushRow()) break;
     } else {
       cur += ch;
     }
   }
-  if (cur.length > 0 || colIdx > 0) {
+  if ((cur.length > 0 || colIdx > 0) && (!truncateAtLimit || rows.length < maxRows)) {
     pushCell();
     pushRow();
   }
@@ -7309,21 +8028,20 @@ function parseDelimitedRows(rawText, delimiter) {
 async function parseBomDelimitedFile(file) {
   const buf = await file.arrayBuffer();
   const text = decodeCczBytes(new Uint8Array(buf)).replace(/^\uFEFF/, '');
-  const lowName = String(file?.name || '').toLowerCase();
-  let delimiter = lowName.endsWith('.tsv') ? '\t' : ',';
-  if (!lowName.endsWith('.tsv')) {
-    const sample = text.split(/\r?\n/).slice(0, 10).join('\n');
-    const commas = (sample.match(/,/g) || []).length;
-    const tabs = (sample.match(/\t/g) || []).length;
-    const semis = (sample.match(/;/g) || []).length;
-    if (tabs > commas && tabs >= semis) delimiter = '\t';
-    else if (commas === 0 && semis > 0) delimiter = ';';
-  }
+  const delimiter = detectBomDelimiter(text, file?.name);
   const rows = parseDelimitedRows(text, delimiter);
   return parseBomRows(rows) || {};
 }
 
+async function parseBomCsvFile(file) {
+  return await parseBomDelimitedFile(file);
+}
+
 async function parseBomXlsxFile(file) {
+  const lowName = String(file?.name || '').toLowerCase();
+  if (lowName.endsWith('.csv') || lowName.endsWith('.tsv')) {
+    return await parseBomDelimitedFile(file);
+  }
   const buf = await file.arrayBuffer();
   const zip = await parseZip(buf);
   const parser = new DOMParser();
@@ -17336,6 +18054,7 @@ async function clearLocalOpfsData() {
 
 global.__XPROBE_PROCESSOR__ = {
   discoverDesignFiles,
+  isIgnoredDesignFile,
   classifyCczFile,
   decodeCczBytes,
   parseBomFile,
@@ -17344,6 +18063,10 @@ global.__XPROBE_PROCESSOR__ = {
   isOdbZipFile,
   isGerberZipFile,
   isGerberFileName,
+  isPnpFileName,
+  looksLikePnp,
+  isPnpFile,
+  isBomCsvFile,
   isIpc2581File,
   isGencadFile,
   isNativeSchFileName,
@@ -17364,6 +18087,7 @@ global.__XPROBE_PROCESSOR__ = {
   NETLIST_PARSER_REGISTRY,
   detectNetlistFormat,
   inspectNetlistZip,
+  parseBomCsvFile,
   isNetlistFile,
   parseNetlistFile,
   processDesignFilesOffline,
