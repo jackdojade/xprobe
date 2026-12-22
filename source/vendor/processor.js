@@ -3357,6 +3357,10 @@ function classifyGerberLayer(fileName, tfFunction) {
     if (f0 === 'soldermask') return { group: 'solder_mask', type: 'SOLDER_MASK', side: f1 === 'bot' ? 'bot' : 'top', order: f1 === 'bot' ? 210 : -10, isProfile: false };
     if (f0 === 'paste') return { group: 'solder_paste', type: 'SOLDER_PASTE', side: f1 === 'bot' ? 'bot' : 'top', order: f1 === 'bot' ? 220 : -20, isProfile: false };
     if (f0 === 'legend') return { group: 'silk_screen', type: 'SILK_SCREEN', side: f1 === 'bot' ? 'bot' : 'top', order: f1 === 'bot' ? 230 : -30, isProfile: false };
+    if (f0 === 'component') {
+      const side = f2 === 'bot' || (!f2 && f1 === 'bot') ? 'bot' : 'top';
+      return { group: 'component', type: 'COMPONENT', side, order: side === 'bot' ? 240 : -40, isProfile: false };
+    }
     if (f0 === 'plated' || f0 === 'nonplated') return { group: 'drill', type: 'DRILL', side: 'both', order: 500, isProfile: false };
     const side = f1 === 'top' ? 'top' : f1 === 'bot' ? 'bot' : 'both';
     return { group: 'document', type: 'DOCUMENT', side, order: 700, isProfile: false };
@@ -3460,17 +3464,21 @@ function parseExcellonDrill(text) {
   return { tfFunc, pads, lines: [], arcs: [], polys: [] };
 }
 
-function parseSingleGerber(text, netReg, x2CompMap) {
+function parseSingleGerber(text, netReg, x2CompMap = null) {
   let scale = 1.0; // default mm
   let xInt = 4, xDec = 6, yInt = 4, yDec = 6;
   let zeroMode = 'L'; // L = omit leading zeros, T = omit trailing zeros
   let absMode = true;
-  let tfFunc = '';
+
+  // Gerber X2/X3 attribute dictionaries: file (TF), aperture (TA), and object (TO)
+  const fileAttrs = new Map();
+  const aperAttrs = new Map();
+  const objAttrs = new Map();
+  const layerComps = x2CompMap || new Map();
 
   const macros = new Map();
   const apertures = new Map();
   let curAper = null;
-  let nextAperIsVia = false;
   let darkPolarity = true;
   let interpMode = 1; // 1 = linear, 2 = CW arc, 3 = CCW arc
   let multiQuad = false;
@@ -3480,8 +3488,10 @@ function parseSingleGerber(text, netReg, x2CompMap) {
   let curX = 0, curY = 0;
   let lastD = 2;
   let curNetIdx = 0;
+  let curNetNames = [];
   let curObjComp = '';
   let curObjPin = '';
+  let curObjCompDirect = '';
 
   const pads = [];
   const segs = [];
@@ -3502,34 +3512,130 @@ function parseSingleGerber(text, netReg, x2CompMap) {
     return sign * (parseInt(digits, 10) / Math.pow(10, decD)) * scale;
   };
 
+  const parseNetList = (rawVal) => {
+    if (!rawVal) return [];
+    const out = [];
+    for (const part of String(rawVal).split(',')) {
+      const name = part.trim();
+      if (!name || name === '$NONE$' || name.toUpperCase() === 'N/C') continue;
+      if (!out.includes(name)) out.push(name);
+    }
+    return out;
+  };
+
+  const syncDerivedObjState = () => {
+    const nAttr = objAttrs.get('.N');
+    curNetNames = nAttr ? nAttr.names : [];
+    curNetIdx = nAttr ? nAttr.firstIdx : 0;
+    const pAttr = objAttrs.get('.P');
+    const cAttr = objAttrs.get('.C') || '';
+    curObjCompDirect = cAttr;
+    curObjComp = (pAttr && pAttr.comp) || cAttr;
+    curObjPin = (pAttr && pAttr.pin) || '';
+  };
+
+  const ensureLayerComp = (refdes) => {
+    if (!refdes || isUnsafeKey(refdes)) return null;
+    let cObj = layerComps.get(refdes);
+    if (!cObj) {
+      cObj = {
+        refdes,
+        pins: new Map(),
+        nets: new Set(),
+        minX: Infinity,
+        minY: Infinity,
+        maxX: -Infinity,
+        maxY: -Infinity,
+        hasCentroid: false,
+        cx: NaN,
+        cy: NaN,
+        firstFlashX: NaN,
+        firstFlashY: NaN,
+        rot: null,
+        mfr: '',
+        mpn: '',
+        val: '',
+        mnt: '',
+        ftp: '',
+        hgt: '',
+        sup: '',
+      };
+      layerComps.set(refdes, cObj);
+    }
+    return cObj;
+  };
+
+  const applyCompObjAttrs = (cObj) => {
+    const rotRaw = objAttrs.get('.CRot');
+    if (rotRaw !== undefined && rotRaw !== '') {
+      const rotVal = parseFloat(rotRaw);
+      if (Number.isFinite(rotVal)) cObj.rot = roundNum(rotVal, 2);
+    }
+    const mfr = objAttrs.get('.CMfr');
+    if (mfr) cObj.mfr = mfr;
+    const mpn = objAttrs.get('.CMPN');
+    if (mpn) cObj.mpn = mpn;
+    const val = objAttrs.get('.CVal');
+    if (val) cObj.val = val;
+    const mnt = objAttrs.get('.CMnt');
+    if (mnt) cObj.mnt = mnt;
+    const ftp = objAttrs.get('.CFtp');
+    if (ftp) cObj.ftp = ftp;
+    const hgt = objAttrs.get('.CHgt');
+    if (hgt) cObj.hgt = hgt;
+    const sup = objAttrs.get('.CSup');
+    if (sup) cObj.sup = sup;
+  };
+
   // Tokenize into extended (%...%) blocks and standard (*-delimited) commands
   const n = text.length;
   let pos = 0;
 
   const handleAttr = (attrStr) => {
     const s = attrStr.replace(/\*$/, '').trim();
-    if (s.startsWith('TF.FileFunction,')) {
-      tfFunc = s.slice('TF.FileFunction,'.length).trim();
-    } else if (s.startsWith('TA.AperFunction,')) {
-      if (/ViaPad/i.test(s)) nextAperIsVia = true;
-    } else if (s === 'TD' || s === 'TD.AperFunction') {
-      nextAperIsVia = false;
-      if (s === 'TD') { curNetIdx = 0; curObjComp = ''; curObjPin = ''; }
-    } else if (s.startsWith('TO.N,')) {
-      const netName = s.slice(5).trim();
-      curNetIdx = netReg ? netReg.getOrAdd(netName) : 0;
-    } else if (s.startsWith('TO.C,')) {
-      curObjComp = s.slice(5).trim();
-    } else if (s.startsWith('TO.P,')) {
-      const pParts = s.slice(5).split(',');
-      curObjComp = (pParts[0] || '').trim();
-      curObjPin = (pParts[1] || '').trim();
-    } else if (s === 'TD.N') {
-      curNetIdx = 0;
-    } else if (s === 'TD.C') {
-      curObjComp = '';
-    } else if (s === 'TD.P') {
-      curObjPin = '';
+    if (!s) return;
+    const prefix = s.slice(0, 2);
+    if (prefix === 'TD') {
+      const key = s.slice(2).trim();
+      if (!key) {
+        aperAttrs.clear();
+        objAttrs.clear();
+      } else {
+        aperAttrs.delete(key);
+        objAttrs.delete(key);
+      }
+      syncDerivedObjState();
+      return;
+    }
+
+    const commaIdx = s.indexOf(',');
+    const key = (commaIdx >= 0 ? s.slice(2, commaIdx) : s.slice(2)).trim();
+    const val = commaIdx >= 0 ? s.slice(commaIdx + 1).trim() : '';
+    if (!key) return;
+
+    if (prefix === 'TF') {
+      fileAttrs.set(key, val);
+    } else if (prefix === 'TA') {
+      aperAttrs.set(key, val);
+    } else if (prefix === 'TO') {
+      if (key === '.N') {
+        const names = parseNetList(val);
+        let firstIdx = 0;
+        for (let i = 0; i < names.length; i++) {
+          const idx = netReg ? netReg.getOrAdd(names[i]) : 0;
+          if (!firstIdx && idx > 0) firstIdx = idx;
+        }
+        objAttrs.set('.N', { names, firstIdx });
+      } else if (key === '.P') {
+        const pParts = val.split(',');
+        objAttrs.set('.P', {
+          comp: (pParts[0] || '').trim(),
+          pin: (pParts[1] || '').trim(),
+        });
+      } else {
+        objAttrs.set(key, val);
+      }
+      syncDerivedObjState();
     }
   };
 
@@ -3569,27 +3675,29 @@ function parseSingleGerber(text, netReg, x2CompMap) {
           if (!Number.isFinite(v)) return minVal;
           return roundNum(Math.min(Math.max(Math.abs(v), minVal), MAX_GERBER_APER_MM));
         };
+        const aperFunc = aperAttrs.get('.AperFunction') || '';
+        const aperIsVia = /^ViaPad\b/i.test(aperFunc);
         let aper;
         if (typeName === 'C') {
           const d = clampAperDim((rawParams[0] || 0) * scale);
-          aper = { st: 0, w: d, h: d, isVia: nextAperIsVia };
+          aper = { st: 0, w: d, h: d, isVia: aperIsVia, aperFunc };
         } else if (typeName === 'R') {
           const w = clampAperDim((rawParams[0] || 0) * scale);
           const h = clampAperDim((rawParams[1] || rawParams[0] || 0) * scale);
-          aper = { st: 1, w, h, isVia: nextAperIsVia };
+          aper = { st: 1, w, h, isVia: aperIsVia, aperFunc };
         } else if (typeName === 'O') {
           const w = clampAperDim((rawParams[0] || 0) * scale);
           const h = clampAperDim((rawParams[1] || rawParams[0] || 0) * scale);
-          aper = { st: 2, w, h, isVia: nextAperIsVia };
+          aper = { st: 2, w, h, isVia: aperIsVia, aperFunc };
         } else if (typeName === 'P') {
           const d = clampAperDim((rawParams[0] || 0) * scale);
-          aper = { st: 0, w: d, h: d, isVia: nextAperIsVia };
+          aper = { st: 0, w: d, h: d, isVia: aperIsVia, aperFunc };
         } else if (macros.has(typeName)) {
           const ev = evaluateGerberMacro(macros.get(typeName), rawParams, scale);
-          aper = { st: ev.st, w: clampAperDim(ev.w, 0.05), h: clampAperDim(ev.h, 0.05), isVia: nextAperIsVia };
+          aper = { st: ev.st, w: clampAperDim(ev.w, 0.05), h: clampAperDim(ev.h, 0.05), isVia: aperIsVia, aperFunc };
         } else {
           const d = clampAperDim((rawParams[0] || 0.2) * scale, 0.05);
-          aper = { st: 0, w: d, h: d, isVia: nextAperIsVia };
+          aper = { st: 0, w: d, h: d, isVia: aperIsVia, aperFunc };
         }
         apertures.set(dCode, aper);
       }
@@ -3601,6 +3709,20 @@ function parseSingleGerber(text, netReg, x2CompMap) {
   const flushRegion = () => {
     if (regionPts.length >= 3 && darkPolarity) {
       polys.push({ n: curNetIdx, c: [{ i: 1, pts: regionPts }] });
+      if (curObjCompDirect) {
+        const cObj = ensureLayerComp(curObjCompDirect);
+        if (cObj) {
+          applyCompObjAttrs(cObj);
+          for (let k = 0; k < regionPts.length; k++) {
+            const rx = regionPts[k][0], ry = regionPts[k][1];
+            if (rx < cObj.minX) cObj.minX = rx;
+            if (rx > cObj.maxX) cObj.maxX = rx;
+            if (ry < cObj.minY) cObj.minY = ry;
+            if (ry > cObj.maxY) cObj.maxY = ry;
+          }
+          for (let k = 0; k < curNetNames.length; k++) cObj.nets.add(curNetNames[k]);
+        }
+      }
     }
     regionPts = [];
   };
@@ -3698,30 +3820,69 @@ function parseSingleGerber(text, netReg, x2CompMap) {
           const x1 = roundNum(curX), y1 = roundNum(curY), x2 = roundNum(nx), y2 = roundNum(ny);
           segs.push([x1, y1, x2, y2, lw, curNetIdx]);
           profileRaw.push([[x1, y1], [x2, y2]]);
+          if (curObjCompDirect) {
+            const cObj = ensureLayerComp(curObjCompDirect);
+            if (cObj) {
+              applyCompObjAttrs(cObj);
+              cObj.minX = Math.min(cObj.minX, x1, x2);
+              cObj.maxX = Math.max(cObj.maxX, x1, x2);
+              cObj.minY = Math.min(cObj.minY, y1, y2);
+              cObj.maxY = Math.max(cObj.maxY, y1, y2);
+              for (let k = 0; k < curNetNames.length; k++) cObj.nets.add(curNetNames[k]);
+            }
+          }
         } else {
           const xc = curX + offI;
           const yc = curY + offJ;
           const cw = interpMode === 2 ? 1 : 0;
-          arcs.push([roundNum(curX), roundNum(curY), roundNum(nx), roundNum(ny), roundNum(xc), roundNum(yc), cw, lw, curNetIdx]);
-          profileRaw.push([[roundNum(curX), roundNum(curY)], ...interpolateArc(curX, curY, nx, ny, xc, yc, cw === 1, 15.0)]);
+          const x1 = roundNum(curX), y1 = roundNum(curY), x2 = roundNum(nx), y2 = roundNum(ny);
+          arcs.push([x1, y1, x2, y2, roundNum(xc), roundNum(yc), cw, lw, curNetIdx]);
+          const arcPts = interpolateArc(curX, curY, nx, ny, xc, yc, cw === 1, 15.0);
+          profileRaw.push([[x1, y1], ...arcPts]);
+          if (curObjCompDirect) {
+            const cObj = ensureLayerComp(curObjCompDirect);
+            if (cObj) {
+              applyCompObjAttrs(cObj);
+              if (x1 < cObj.minX) cObj.minX = x1;
+              if (x1 > cObj.maxX) cObj.maxX = x1;
+              if (y1 < cObj.minY) cObj.minY = y1;
+              if (y1 > cObj.maxY) cObj.maxY = y1;
+              for (let k = 0; k < arcPts.length; k++) {
+                const ax = roundNum(arcPts[k][0]), ay = roundNum(arcPts[k][1]);
+                if (ax < cObj.minX) cObj.minX = ax;
+                if (ax > cObj.maxX) cObj.maxX = ax;
+                if (ay < cObj.minY) cObj.minY = ay;
+                if (ay > cObj.maxY) cObj.maxY = ay;
+              }
+              for (let k = 0; k < curNetNames.length; k++) cObj.nets.add(curNetNames[k]);
+            }
+          }
         }
       } else if (op === 3 && curAper) {
         const px = roundNum(nx), py = roundNum(ny);
         pads.push([px, py, curAper.st, curAper.w, curAper.h, 0, curNetIdx, curAper.isVia ? 1 : 0]);
-        if (x2CompMap && curObjComp) {
-          let cObj = x2CompMap.get(curObjComp);
-          if (!cObj) {
-            cObj = { refdes: curObjComp, pins: new Map(), nets: new Set(), minX: px, minY: py, maxX: px, maxY: py };
-            x2CompMap.set(curObjComp, cObj);
-          }
-          cObj.minX = Math.min(cObj.minX, px - curAper.w * 0.5);
-          cObj.maxX = Math.max(cObj.maxX, px + curAper.w * 0.5);
-          cObj.minY = Math.min(cObj.minY, py - curAper.h * 0.5);
-          cObj.maxY = Math.max(cObj.maxY, py + curAper.h * 0.5);
-          const netName = curNetIdx > 0 && netReg ? netReg.netNames[curNetIdx] : '';
-          if (netName) cObj.nets.add(netName);
-          if (curObjPin) {
-            cObj.pins.set(curObjPin, { pin: curObjPin, x: px, y: py, net: netName });
+        if (curObjComp) {
+          const cObj = ensureLayerComp(curObjComp);
+          if (cObj) {
+            applyCompObjAttrs(cObj);
+            if (/^ComponentMain\b/i.test(curAper.aperFunc || '')) {
+              cObj.hasCentroid = true;
+              cObj.cx = px;
+              cObj.cy = py;
+            } else if (!curObjPin && !Number.isFinite(cObj.firstFlashX)) {
+              cObj.firstFlashX = px;
+              cObj.firstFlashY = py;
+            }
+            cObj.minX = Math.min(cObj.minX, px - curAper.w * 0.5);
+            cObj.maxX = Math.max(cObj.maxX, px + curAper.w * 0.5);
+            cObj.minY = Math.min(cObj.minY, py - curAper.h * 0.5);
+            cObj.maxY = Math.max(cObj.maxY, py + curAper.h * 0.5);
+            for (let k = 0; k < curNetNames.length; k++) {
+              cObj.nets.add(curNetNames[k]);
+            }
+            if (curObjPin) {
+              cObj.pins.set(curObjPin, { pin: curObjPin, x: px, y: py, net: curNetNames[0] || '' });
+            }
           }
         }
       }
@@ -3731,7 +3892,16 @@ function parseSingleGerber(text, netReg, x2CompMap) {
     curY = ny;
   }
 
-  return { tfFunc, pads, lines: segs, arcs, polys, profileRaw };
+  return {
+    tfFunc: fileAttrs.get('.FileFunction') || '',
+    fileAttrs,
+    compMap: layerComps,
+    pads,
+    lines: segs,
+    arcs,
+    polys,
+    profileRaw,
+  };
 }
 
 function looksLikePnp(text, fileName = '') {
@@ -4561,9 +4731,9 @@ function enrichGerberPcb(pcb, odbBom, pnpItems = [], ipc356Pads = [], edifPartsO
     } else if (pnp) {
       if (!c.pkg && pnp.pkg) c.pkg = pnp.pkg;
       if (!c.part && pnp.val) c.part = pnp.val;
-      if (pnp.side) c.side = pnp.side;
-      if (Number.isFinite(pnp.x) && Number.isFinite(pnp.y)) { c.x = pnp.x; c.y = pnp.y; }
-      if (Number.isFinite(pnp.rot)) c.rot = roundNum((-pnp.rot % 360 + 360) % 360, 2);
+      if (!c._x3Side && pnp.side) c.side = pnp.side;
+      if (!c._x3Centroid && Number.isFinite(pnp.x) && Number.isFinite(pnp.y)) { c.x = pnp.x; c.y = pnp.y; }
+      if (!c._x3Rot && Number.isFinite(pnp.rot)) c.rot = roundNum((-pnp.rot % 360 + 360) % 360, 2);
     }
     return c;
   };
@@ -4681,7 +4851,7 @@ function enrichGerberPcb(pcb, odbBom, pnpItems = [], ipc356Pads = [], edifPartsO
         if (!fullRef || isUnsafeKey(fullRef)) continue;
         const pnp = pnpByRef.get(fullRef) || null;
         const comp = ensureComp(fullRef, pnp);
-        if (!pnp && ip.access === maxAccess && maxAccess > 1) comp.side = 'bot';
+        if (!pnp && !comp._x3Side && ip.access === maxAccess && maxAccess > 1) comp.side = 'bot';
 
         let cb = compBounds.get(fullRef);
         if (!cb) {
@@ -4727,7 +4897,7 @@ function enrichGerberPcb(pcb, odbBom, pnpItems = [], ipc356Pads = [], edifPartsO
         const y1 = roundNum(cb.maxY + pad);
         c.bbox = [x0, y0, x1, y1];
         c.poly = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
-        if (!pnpByRef.has(c.refdes)) {
+        if (!pnpByRef.has(c.refdes) && !c._x3Centroid) {
           c.x = roundNum((x0 + x1) * 0.5);
           c.y = roundNum((y0 + y1) * 0.5);
         }
@@ -4813,14 +4983,17 @@ async function parseGerberFile(file) {
   }
 
   const netReg = createNetRegistry();
-  const x2CompMap = new Map();
+  const layerCompEntries = [];
   const parsedLayers = [];
   const profileSegments = [];
 
   for (const item of rawItems) {
     const isDrill = looksLikeExcellon(item.text, item.name);
-    const geom = isDrill ? parseExcellonDrill(item.text) : parseSingleGerber(item.text, netReg, x2CompMap);
+    const geom = isDrill ? parseExcellonDrill(item.text) : parseSingleGerber(item.text, netReg);
     const cls = classifyGerberLayer(item.name, geom.tfFunc);
+    if (geom.compMap && geom.compMap.size > 0) {
+      layerCompEntries.push({ cls, compMap: geom.compMap });
+    }
     if (cls.isProfile && geom.profileRaw && geom.profileRaw.length) {
       profileSegments.push(...geom.profileRaw);
     }
@@ -4880,31 +5053,186 @@ async function parseGerberFile(file) {
     });
   }
 
-  // Convert optional Gerber X2 TO.C/TO.P components if present
+  // Two-phase merge of per-layer Gerber X2/X3 component records:
+  // Component layers supply authoritative side, centroid, rotation, and part metadata,
+  // while copper layers contribute pin locations, pad bounds, and nets.
+  const mergedComps = new Map();
+  const ensureMergedComp = (refdes) => {
+    let m = mergedComps.get(refdes);
+    if (!m) {
+      m = {
+        refdes,
+        side: '',
+        sideFromCompLayer: false,
+        hasCentroid: false,
+        cx: NaN,
+        cy: NaN,
+        rot: null,
+        rotFromCompLayer: false,
+        mfr: '',
+        mpn: '',
+        val: '',
+        mnt: '',
+        ftp: '',
+        hgt: '',
+        sup: '',
+        minX: Infinity,
+        minY: Infinity,
+        maxX: -Infinity,
+        maxY: -Infinity,
+        pins: new Map(),
+        nets: new Set(),
+      };
+      mergedComps.set(refdes, m);
+    }
+    return m;
+  };
+
+  // Process Gerber X3 Component layers first, then copper/other layers
+  const orderedCompEntries = [
+    ...layerCompEntries.filter((e) => e.cls.group === 'component'),
+    ...layerCompEntries.filter((e) => e.cls.group !== 'component'),
+  ];
+  for (const { cls, compMap } of orderedCompEntries) {
+    const isCompLayer = cls.group === 'component';
+    const isCopperLayer = cls.group === 'copper';
+    const layerSide = cls.side === 'top' || cls.side === 'bot' ? cls.side : '';
+    for (const c of compMap.values()) {
+      if (!c.refdes || isUnsafeKey(c.refdes)) continue;
+      const m = ensureMergedComp(c.refdes);
+      if (isCompLayer) {
+        if (layerSide) {
+          m.side = layerSide;
+          m.sideFromCompLayer = true;
+        }
+        if (c.hasCentroid && Number.isFinite(c.cx) && Number.isFinite(c.cy)) {
+          m.hasCentroid = true;
+          m.cx = c.cx;
+          m.cy = c.cy;
+        } else if (!m.hasCentroid && Number.isFinite(c.firstFlashX) && Number.isFinite(c.firstFlashY)) {
+          m.hasCentroid = true;
+          m.cx = c.firstFlashX;
+          m.cy = c.firstFlashY;
+        }
+        if (c.rot !== null) {
+          m.rot = c.rot;
+          m.rotFromCompLayer = true;
+        }
+        if (c.mfr) m.mfr = c.mfr;
+        if (c.mpn) m.mpn = c.mpn;
+        if (c.val) m.val = c.val;
+        if (c.mnt) m.mnt = c.mnt;
+        if (c.ftp) m.ftp = c.ftp;
+        if (c.hgt) m.hgt = c.hgt;
+        if (c.sup) m.sup = c.sup;
+      } else {
+        if (!m.sideFromCompLayer && !m.side && layerSide) {
+          m.side = layerSide;
+        }
+        if (!m.rotFromCompLayer && m.rot === null && c.rot !== null) {
+          m.rot = c.rot;
+        }
+        if (!m.mfr && c.mfr) m.mfr = c.mfr;
+        if (!m.mpn && c.mpn) m.mpn = c.mpn;
+        if (!m.val && c.val) m.val = c.val;
+        if (!m.mnt && c.mnt) m.mnt = c.mnt;
+        if (!m.ftp && c.ftp) m.ftp = c.ftp;
+        if (!m.hgt && c.hgt) m.hgt = c.hgt;
+        if (!m.sup && c.sup) m.sup = c.sup;
+      }
+
+      if (Number.isFinite(c.minX) && Number.isFinite(c.maxX) && Number.isFinite(c.minY) && Number.isFinite(c.maxY)) {
+        m.minX = Math.min(m.minX, c.minX);
+        m.maxX = Math.max(m.maxX, c.maxX);
+        m.minY = Math.min(m.minY, c.minY);
+        m.maxY = Math.max(m.maxY, c.maxY);
+      }
+      for (const nm of c.nets) m.nets.add(nm);
+      for (const [pinKey, pinObj] of c.pins.entries()) {
+        const existing = m.pins.get(pinKey);
+        if (!existing) {
+          m.pins.set(pinKey, {
+            pin: pinObj.pin,
+            x: pinObj.x,
+            y: pinObj.y,
+            net: pinObj.net || '',
+            _fromCopper: isCopperLayer,
+          });
+        } else {
+          if (isCopperLayer && !existing._fromCopper) {
+            existing.x = pinObj.x;
+            existing.y = pinObj.y;
+            existing._fromCopper = true;
+          }
+          if (!existing.net && pinObj.net) {
+            existing.net = pinObj.net;
+          }
+        }
+      }
+    }
+  }
+
   const components = [];
   const odbBom = Object.create(null);
-  for (const c of x2CompMap.values()) {
-    const cx = roundNum((c.minX + c.maxX) * 0.5);
-    const cy = roundNum((c.minY + c.maxY) * 0.5);
+  for (const c of mergedComps.values()) {
+    const hasBounds = Number.isFinite(c.minX) && Number.isFinite(c.maxX) && Number.isFinite(c.minY) && Number.isFinite(c.maxY);
+    const cx = c.hasCentroid ? roundNum(c.cx) : (hasBounds ? roundNum((c.minX + c.maxX) * 0.5) : 0);
+    const cy = c.hasCentroid ? roundNum(c.cy) : (hasBounds ? roundNum((c.minY + c.maxY) * 0.5) : 0);
+    let minX = hasBounds ? roundNum(c.minX) : roundNum(cx - 0.5);
+    let minY = hasBounds ? roundNum(c.minY) : roundNum(cy - 0.5);
+    let maxX = hasBounds ? roundNum(c.maxX) : roundNum(cx + 0.5);
+    let maxY = hasBounds ? roundNum(c.maxY) : roundNum(cy + 0.5);
+    if (minX === maxX && minY === maxY) {
+      minX = roundNum(cx - 0.5);
+      minY = roundNum(cy - 0.5);
+      maxX = roundNum(cx + 0.5);
+      maxY = roundNum(cy + 0.5);
+    }
     const poly = [
-      [roundNum(c.minX), roundNum(c.minY)],
-      [roundNum(c.maxX), roundNum(c.minY)],
-      [roundNum(c.maxX), roundNum(c.maxY)],
-      [roundNum(c.minX), roundNum(c.maxY)],
+      [minX, minY],
+      [maxX, minY],
+      [maxX, maxY],
+      [minX, maxY],
     ];
-    components.push({
+    const pinsArr = Array.from(c.pins.values()).map(({ pin, x, y, net }) => ({ pin, x, y, net }));
+    const compObj = {
       refdes: c.refdes,
-      side: 'top',
+      side: c.side || 'top',
       x: cx,
       y: cy,
-      rot: 0,
-      pkg: '',
-      part: '',
-      bbox: [roundNum(c.minX), roundNum(c.minY), roundNum(c.maxX), roundNum(c.maxY)],
+      rot: c.rot !== null ? c.rot : 0,
+      pkg: c.ftp || '',
+      part: c.mpn || c.val || '',
+      bbox: [minX, minY, maxX, maxY],
       poly,
-      pins: Array.from(c.pins.values()),
+      pins: pinsArr,
       nets: Array.from(c.nets),
-    });
+    };
+    if (c.sideFromCompLayer) Object.defineProperty(compObj, '_x3Side', { value: true, enumerable: false });
+    if (c.hasCentroid) Object.defineProperty(compObj, '_x3Centroid', { value: true, enumerable: false });
+    if (c.rot !== null) Object.defineProperty(compObj, '_x3Rot', { value: true, enumerable: false });
+    components.push(compObj);
+
+    if (!isUnsafeKey(c.refdes)) {
+      odbBom[c.refdes] = {
+        mpn: c.mpn || c.val || '',
+        mfg: c.mfr || '',
+        value: c.val || '',
+        tolerance: '',
+        voltage: '',
+        dielectric: '',
+        package: c.ftp || '',
+        desc: '',
+        status: 'POPULATED',
+        block: '',
+        library: '',
+        cell: c.ftp || '',
+        dxdb_lib: '',
+        in_bom: false,
+        in_odb: true,
+        pin_count: pinsArr.length,
+      };
+    }
   }
 
   const profileContours = chainProfileSegments(profileSegments, 0.08);
@@ -4923,9 +5251,12 @@ async function parseGerberFile(file) {
     components,
   };
 
-  // Enrich with bundled Pick & Place and/or IPC-D-356 (works alongside or without Gerber X2 TO.* attributes)
+  // Enrich with bundled Pick & Place and/or IPC-D-356 (works alongside or without Gerber X2/X3 TO.* attributes)
   if (pnpItems.length || ipc356Pads.length) {
     enrichGerberPcb(pcb, odbBom, pnpItems, ipc356Pads);
+  }
+  if (!ipc356Pads.length && netReg.netNames.length > 1) {
+    propagateCopperLayerNets(layersOut.filter((l) => l.group === 'copper'));
   }
 
   return { pcb, odbBom, _isGerber: true, _pnpItems: pnpItems };
