@@ -171,6 +171,8 @@ const view3dTip = {{
   textContent: '',
   style: {{ left: '', top: '', display: 'none' }},
 }};
+const view3dEmpty = {{ hidden: true, textContent: '' }};
+const state = {{ pcbFilter: {{ footprints: true }} }};
 const window = {{ devicePixelRatio: 1 }};
 
 let rafNextId = 1;
@@ -200,6 +202,7 @@ const v3d = {{
   showModel3d: true,
   pcbScene: null,
   pendingInit: false,
+  selectionUiDirty: false,
   hoverRef: '',
   hoverPcbHit: null,
   spatialTool: 'orbit',
@@ -217,6 +220,8 @@ function request3dRender() {{ renderRequests++; }}
 function has3dScene() {{ return true; }}
 function is3dViewMounted() {{ return true; }}
 function upload3dModel() {{}}
+function sync3dSelection() {{}}
+function announceStatus() {{}}
 function update3dModeButtons() {{}}
 function fit3dCamera() {{}}
 function selectEntity() {{}}
