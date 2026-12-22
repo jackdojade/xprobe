@@ -429,6 +429,158 @@ Promise.all([
         self.assertEqual(payload["unsafeBomKeys"], [])
         self.assertFalse(payload["protoPolluted"])
 
+    def test_non_x3_layer_priority_side_voting_and_silkscreen_bounds(self) -> None:
+        script = (
+            _node_prelude()
+            + """
+const bMask = [
+  "%TF.FileFunction,Soldermask,Bot*%",
+  "%FSLAX46Y46*%",
+  "%MOMM*%",
+  "%ADD10C,1.0*%",
+  "D10*",
+  "%TO.C,X2*%",
+  "X50000000Y10000000D03*",
+  "%TD*%",
+  "%TO.C,P1*%",
+  "X10000000Y10000000D03*",
+  "%TD*%",
+  "M02*",
+].join("\\n");
+const botCu = [
+  "%TF.FileFunction,Copper,L4,Bot*%",
+  "%FSLAX46Y46*%",
+  "%MOMM*%",
+  "%ADD10C,1.0*%",
+  "D10*",
+  "%TO.P,P1,1*%",
+  "X10000000Y10000000D03*",
+  "%TO.P,P1,2*%",
+  "X12000000Y10000000D03*",
+  "%TO.P,U2,1*%",
+  "X30000000Y20000000D03*",
+  "%TO.P,U2,2*%",
+  "X32000000Y20000000D03*",
+  "%TD*%",
+  "M02*",
+].join("\\n");
+const fSilk = [
+  "%TF.FileFunction,Legend,Top*%",
+  "%FSLAX46Y46*%",
+  "%MOMM*%",
+  "%ADD10C,0.2*%",
+  "D10*",
+  "%TO.C,X2*%",
+  "X20000000Y10000000D02*",
+  "X35000000Y10000000D01*",
+  "%TD*%",
+  "%TO.C,FID1*%",
+  "X5000000Y5000000D03*",
+  "%TD*%",
+  "M02*",
+].join("\\n");
+const topCu = [
+  "%TF.FileFunction,Copper,L1,Top*%",
+  "%FSLAX46Y46*%",
+  "%MOMM*%",
+  "%ADD10C,1.0*%",
+  "D10*",
+  "%TO.P,X2,1*%",
+  "X20000000Y10000000D03*",
+  "%TO.P,X2,2*%",
+  "X24000000Y10000000D03*",
+  "%TO.P,P1,1*%",
+  "X10000000Y10000000D03*",
+  "%TO.P,P1,2*%",
+  "X12000000Y10000000D03*",
+  "%TO.P,U2,MTG*%",
+  "X30000000Y20000000D03*",
+  "%TD*%",
+  "M02*",
+].join("\\n");
+const fab = {
+  name: "non_x3_priority",
+  isGerberSet: true,
+  files: [
+    mkFile("board-B_Mask.gbs", bMask),
+    mkFile("board-Bottom.gbl", botCu),
+    mkFile("board-F_SilkS.gto", fSilk),
+    mkFile("board-Top.gtl", topCu),
+  ],
+};
+ctx.__XPROBE_PROCESSOR__.parseFabricationFile(fab).then((res) => {
+  const byRef = Object.fromEntries(res.pcb.components.map((c) => [c.refdes, { side: c.side, bbox: c.bbox }]));
+  console.log(JSON.stringify(byRef));
+}).catch((e) => { console.error(e); process.exit(1); });
+"""
+        )
+        proc = _run_node(script)
+        self.assertEqual(proc.returncode, 0, f"stderr: {proc.stderr}")
+        payload = json.loads(proc.stdout.strip().splitlines()[-1])
+        # X2: B_Mask sorted before Top, but Top copper wins for side & F_SilkS does not inflate bbox
+        self.assertEqual(payload["X2"]["side"], "top")
+        self.assertEqual(payload["X2"]["bbox"], [19.5, 9.5, 24.5, 10.5])
+        # P1: equal pins on Top and Bottom copper -> defaults to top
+        self.assertEqual(payload["P1"]["side"], "top")
+        # U2: 2 pins on Bottom copper vs 1 pin on Top copper -> resolves to bot
+        self.assertEqual(payload["U2"]["side"], "bot")
+        # FID1: silkscreen-only fallback keeps its side and bounds
+        self.assertEqual(payload["FID1"]["side"], "top")
+        self.assertEqual(payload["FID1"]["bbox"], [4.9, 4.9, 5.1, 5.1])
+
+    def test_fine_pitch_rect_pads_do_not_bleed_nets_in_bfs(self) -> None:
+        script = (
+            _node_prelude()
+            + """
+// 0.5 mm pitch connector: 0.8 x 0.3 mm rectangular pads (0.2 mm gap)
+// Old circular max(w, h) radius reached 0.5335 mm and bridged GND onto DPHY_N!
+const topCu = [
+  "%TF.FileFunction,Copper,L1,Top*%",
+  "%FSLAX46Y46*%",
+  "%MOMM*%",
+  "%TA.AperFunction,SMDPad,CuDef*%",
+  "%ADD10R,0.8X0.3*%",
+  "%TA.AperFunction,Conductor*%",
+  "%ADD11C,0.127*%",
+  "D10*",
+  "%TO.N,GND*%",
+  "%TO.P,J1,1*%",
+  "X10000000Y10000000D03*",
+  "%TO.N,DPHY_N*%",
+  "%TO.P,J1,2*%",
+  "X10000000Y10500000D03*",
+  "%TD*%",
+  "D11*",
+  "G01*",
+  // Trace exiting DPHY_N pad center to the left (0.5 mm from GND center, 0.35 mm from GND edge)
+  "X10000000Y10500000D02*",
+  "X8000000Y10500000D01*",
+  // Trace exiting GND pad center to the left
+  "X10000000Y10000000D02*",
+  "X8000000Y10000000D01*",
+  "M02*",
+].join("\\n");
+const fab = {
+  name: "fine_pitch_bfs",
+  isGerberSet: true,
+  files: [mkFile("board-F_Cu.gtl", topCu)],
+};
+ctx.__XPROBE_PROCESSOR__.parseFabricationFile(fab).then((res) => {
+  const lyr = res.pcb.layers[0];
+  const nets = res.pcb.nets;
+  console.log(JSON.stringify({
+    line0Net: nets[lyr.lines[0][5]],
+    line1Net: nets[lyr.lines[1][5]],
+  }));
+}).catch((e) => { console.error(e); process.exit(1); });
+"""
+        )
+        proc = _run_node(script)
+        self.assertEqual(proc.returncode, 0, f"stderr: {proc.stderr}")
+        payload = json.loads(proc.stdout.strip().splitlines()[-1])
+        self.assertEqual(payload["line0Net"], "DPHY_N")
+        self.assertEqual(payload["line1Net"], "GND")
+
 
 if __name__ == "__main__":
     unittest.main()

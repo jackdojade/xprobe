@@ -4615,36 +4615,142 @@ function propagateCopperLayerNets(copperLayers) {
       addToGrid(padGrid, p[0] - r, p[1] - r, p[0] + r, p[1] + r, i);
     }
 
-    // BFS queue of seed points [x, y, radius, netIdx]
+    // Shape-aware pad distance helpers so elongated rect/oval pads on fine-pitch
+    // connectors (e.g. 0.5 mm pitch) never bridge across pin gaps as oversized circles.
+    const PAD_TOL = 0.02;
+    const TRACE_TOL = 0.02;
+    const toLocal = (px, py, p) => {
+      const dx = px - p[0];
+      const dy = py - p[1];
+      const rot = p[5] || 0;
+      if (!rot) return [dx, dy];
+      const rad = (-rot * Math.PI) / 180;
+      const cs = Math.cos(rad);
+      const sn = Math.sin(rad);
+      return [dx * cs - dy * sn, dx * sn + dy * cs];
+    };
+    const pointToRectDistSq = (lx, ly, hw, hh) => {
+      const ox = Math.max(Math.abs(lx) - hw, 0);
+      const oy = Math.max(Math.abs(ly) - hh, 0);
+      return ox * ox + oy * oy;
+    };
+    const segHitsRect = (x1, y1, x2, y2, hw, hh) => {
+      let t0 = 0, t1 = 1;
+      const dx = x2 - x1;
+      const dy = y2 - y1;
+      const clip = (p, q) => {
+        if (Math.abs(p) < 1e-12) return q >= 0;
+        const t = q / p;
+        if (p < 0) {
+          if (t > t1) return false;
+          if (t > t0) t0 = t;
+        } else {
+          if (t < t0) return false;
+          if (t < t1) t1 = t;
+        }
+        return true;
+      };
+      return clip(-dx, x1 + hw) && clip(dx, hw - x1) && clip(-dy, y1 + hh) && clip(dy, hh - y1);
+    };
+    const segToSegDistSq = (ax1, ay1, ax2, ay2, bx1, by1, bx2, by2) => {
+      const d1 = pointToSegDistSq(ax1, ay1, bx1, by1, bx2, by2);
+      const d2 = pointToSegDistSq(ax2, ay2, bx1, by1, bx2, by2);
+      const d3 = pointToSegDistSq(bx1, by1, ax1, ay1, ax2, ay2);
+      const d4 = pointToSegDistSq(bx2, by2, ax1, ay1, ax2, ay2);
+      let m = Math.min(d1, d2, d3, d4);
+      if (m === 0) return 0;
+      const rdx = ax2 - ax1, rdy = ay2 - ay1;
+      const sdx = bx2 - bx1, sdy = by2 - by1;
+      const denom = rdx * sdy - rdy * sdx;
+      if (Math.abs(denom) > 1e-12) {
+        const qpx = bx1 - ax1, qpy = by1 - ay1;
+        const t = (qpx * sdy - qpy * sdx) / denom;
+        const u = (qpx * rdy - qpy * rdx) / denom;
+        if (t >= 0 && t <= 1 && u >= 0 && u <= 1) return 0;
+      }
+      return m;
+    };
+    const pointToPadDistSq = (qx, qy, p) => {
+      const [lx, ly] = toLocal(qx, qy, p);
+      const st = p[2] | 0;
+      const hw = clampDim(p[3]) * 0.5;
+      const hh = clampDim(p[4]) * 0.5;
+      if (st === 0 || Math.abs(hw - hh) < 1e-4) {
+        const d = Math.hypot(lx, ly) - Math.max(hw, hh);
+        return d <= 0 ? 0 : d * d;
+      }
+      if (st === 2) {
+        const r = Math.min(hw, hh);
+        const ext = Math.max(hw, hh) - r;
+        const dSq = hw >= hh
+          ? pointToSegDistSq(lx, ly, -ext, 0, ext, 0)
+          : pointToSegDistSq(lx, ly, 0, -ext, 0, ext);
+        const d = Math.sqrt(dSq) - r;
+        return d <= 0 ? 0 : d * d;
+      }
+      return pointToRectDistSq(lx, ly, hw, hh);
+    };
+    const segToPadDistSq = (x1, y1, x2, y2, p) => {
+      const [lx1, ly1] = toLocal(x1, y1, p);
+      const [lx2, ly2] = toLocal(x2, y2, p);
+      const st = p[2] | 0;
+      const hw = clampDim(p[3]) * 0.5;
+      const hh = clampDim(p[4]) * 0.5;
+      if (st === 0 || Math.abs(hw - hh) < 1e-4) {
+        const d = Math.sqrt(pointToSegDistSq(0, 0, lx1, ly1, lx2, ly2)) - Math.max(hw, hh);
+        return d <= 0 ? 0 : d * d;
+      }
+      if (st === 2) {
+        const r = Math.min(hw, hh);
+        const ext = Math.max(hw, hh) - r;
+        const dSq = hw >= hh
+          ? segToSegDistSq(lx1, ly1, lx2, ly2, -ext, 0, ext, 0)
+          : segToSegDistSq(lx1, ly1, lx2, ly2, 0, -ext, 0, ext);
+        const d = Math.sqrt(dSq) - r;
+        return d <= 0 ? 0 : d * d;
+      }
+      if (segHitsRect(lx1, ly1, lx2, ly2, hw, hh)) return 0;
+      return Math.min(
+        pointToRectDistSq(lx1, ly1, hw, hh),
+        pointToRectDistSq(lx2, ly2, hw, hh),
+        pointToSegDistSq(-hw, -hh, lx1, ly1, lx2, ly2),
+        pointToSegDistSq(hw, -hh, lx1, ly1, lx2, ly2),
+        pointToSegDistSq(hw, hh, lx1, ly1, lx2, ly2),
+        pointToSegDistSq(-hw, hh, lx1, ly1, lx2, ly2),
+      );
+    };
+
+    // BFS queue of seed points [x, y, radius, netIdx, padIdx (-1 for line/arc endpoints)]
     const queue = [];
     for (let i = 0; i < lyr.pads.length; i++) {
       const p = lyr.pads[i];
       if (p[6] > 0 && isValidCoord(p[0]) && isValidCoord(p[1])) {
-        const r = Math.min(Math.max(clampDim(p[3]), clampDim(p[4])) * 0.5 + 0.04, MAX_BFS_RADIUS_MM);
-        queue.push([p[0], p[1], r, p[6]]);
+        const r = Math.min(Math.max(clampDim(p[3]), clampDim(p[4])) * 0.5 + PAD_TOL, MAX_BFS_RADIUS_MM);
+        queue.push([p[0], p[1], r, p[6], i]);
       }
     }
     for (let i = 0; i < lyr.lines.length; i++) {
       const s = lyr.lines[i];
       if (s[5] > 0 && isValidCoord(s[0]) && isValidCoord(s[1]) && isValidCoord(s[2]) && isValidCoord(s[3])) {
-        const r = Math.min(clampDim(s[4]) * 0.5 + 0.04, MAX_BFS_RADIUS_MM);
-        queue.push([s[0], s[1], r, s[5]]);
-        queue.push([s[2], s[3], r, s[5]]);
+        const r = Math.min(clampDim(s[4]) * 0.5 + TRACE_TOL, MAX_BFS_RADIUS_MM);
+        queue.push([s[0], s[1], r, s[5], -1]);
+        queue.push([s[2], s[3], r, s[5], -1]);
       }
     }
     for (let i = 0; i < lyr.arcs.length; i++) {
       const a = lyr.arcs[i];
       if (a[8] > 0 && isValidCoord(a[0]) && isValidCoord(a[1]) && isValidCoord(a[2]) && isValidCoord(a[3])) {
-        const r = Math.min(clampDim(a[7]) * 0.5 + 0.04, MAX_BFS_RADIUS_MM);
-        queue.push([a[0], a[1], r, a[8]]);
-        queue.push([a[2], a[3], r, a[8]]);
+        const r = Math.min(clampDim(a[7]) * 0.5 + TRACE_TOL, MAX_BFS_RADIUS_MM);
+        queue.push([a[0], a[1], r, a[8], -1]);
+        queue.push([a[2], a[3], r, a[8], -1]);
       }
     }
 
     let qHead = 0;
     while (qHead < queue.length) {
-      const [qx, qy, rawQr, netIdx] = queue[qHead++];
+      const [qx, qy, rawQr, netIdx, qPadIdx] = queue[qHead++];
       if (!isValidCoord(qx) || !isValidCoord(qy) || !Number.isFinite(rawQr)) continue;
+      const qPad = qPadIdx >= 0 ? lyr.pads[qPadIdx] : null;
       const qr = Math.min(Math.max(rawQr, 0), MAX_BFS_RADIUS_MM);
       const x0 = Math.max(-MAX_CELL_INDEX, Math.floor((qx - qr) / CELL));
       const x1 = Math.min(MAX_CELL_INDEX, Math.floor((qx + qr) / CELL));
@@ -4665,12 +4771,19 @@ function propagateCopperLayerNets(copperLayers) {
               const li = lCands[j];
               const s = lyr.lines[li];
               if (s[5] > 0) continue;
-              const tol = qr + clampDim(s[4]) * 0.5 + 0.03;
-              if (pointToSegDistSq(qx, qy, s[0], s[1], s[2], s[3]) <= tol * tol) {
+              let hit = false;
+              if (qPad) {
+                const tol = clampDim(s[4]) * 0.5 + PAD_TOL;
+                hit = segToPadDistSq(s[0], s[1], s[2], s[3], qPad) <= tol * tol;
+              } else {
+                const tol = qr + clampDim(s[4]) * 0.5 + TRACE_TOL;
+                hit = pointToSegDistSq(qx, qy, s[0], s[1], s[2], s[3]) <= tol * tol;
+              }
+              if (hit) {
                 s[5] = netIdx;
-                const sr = Math.min(clampDim(s[4]) * 0.5 + 0.04, MAX_BFS_RADIUS_MM);
-                queue.push([s[0], s[1], sr, netIdx]);
-                queue.push([s[2], s[3], sr, netIdx]);
+                const sr = Math.min(clampDim(s[4]) * 0.5 + TRACE_TOL, MAX_BFS_RADIUS_MM);
+                queue.push([s[0], s[1], sr, netIdx, -1]);
+                queue.push([s[2], s[3], sr, netIdx, -1]);
               }
             }
           }
@@ -4680,14 +4793,23 @@ function propagateCopperLayerNets(copperLayers) {
               const ai = aCands[j];
               const a = lyr.arcs[ai];
               if (a[8] > 0) continue;
-              const tol = qr + clampDim(a[7]) * 0.5 + 0.04;
-              const d1 = (qx - a[0]) * (qx - a[0]) + (qy - a[1]) * (qy - a[1]);
-              const d2 = (qx - a[2]) * (qx - a[2]) + (qy - a[3]) * (qy - a[3]);
-              if (d1 <= tol * tol || d2 <= tol * tol) {
+              let hit = false;
+              if (qPad) {
+                const tol = clampDim(a[7]) * 0.5 + PAD_TOL;
+                const tolSq = tol * tol;
+                hit = pointToPadDistSq(a[0], a[1], qPad) <= tolSq || pointToPadDistSq(a[2], a[3], qPad) <= tolSq;
+              } else {
+                const tol = qr + clampDim(a[7]) * 0.5 + TRACE_TOL;
+                const tolSq = tol * tol;
+                const d1 = (qx - a[0]) * (qx - a[0]) + (qy - a[1]) * (qy - a[1]);
+                const d2 = (qx - a[2]) * (qx - a[2]) + (qy - a[3]) * (qy - a[3]);
+                hit = d1 <= tolSq || d2 <= tolSq;
+              }
+              if (hit) {
                 a[8] = netIdx;
-                const ar = Math.min(clampDim(a[7]) * 0.5 + 0.04, MAX_BFS_RADIUS_MM);
-                queue.push([a[0], a[1], ar, netIdx]);
-                queue.push([a[2], a[3], ar, netIdx]);
+                const ar = Math.min(clampDim(a[7]) * 0.5 + TRACE_TOL, MAX_BFS_RADIUS_MM);
+                queue.push([a[0], a[1], ar, netIdx, -1]);
+                queue.push([a[2], a[3], ar, netIdx, -1]);
               }
             }
           }
@@ -4697,11 +4819,17 @@ function propagateCopperLayerNets(copperLayers) {
               const pi = pCands[j];
               const p = lyr.pads[pi];
               if (p[6] > 0) continue;
-              const tol = qr + Math.max(clampDim(p[3]), clampDim(p[4])) * 0.5 + 0.03;
-              const dSq = (qx - p[0]) * (qx - p[0]) + (qy - p[1]) * (qy - p[1]);
-              if (dSq <= tol * tol) {
+              let hit = false;
+              if (qPad) {
+                const tolSq = PAD_TOL * PAD_TOL;
+                hit = pointToPadDistSq(p[0], p[1], qPad) <= tolSq || pointToPadDistSq(qPad[0], qPad[1], p) <= tolSq;
+              } else {
+                const tol = qr + TRACE_TOL;
+                hit = pointToPadDistSq(qx, qy, p) <= tol * tol;
+              }
+              if (hit) {
                 p[6] = netIdx;
-                queue.push([p[0], p[1], Math.min(Math.max(clampDim(p[3]), clampDim(p[4])) * 0.5 + 0.04, MAX_BFS_RADIUS_MM), netIdx]);
+                queue.push([p[0], p[1], Math.min(Math.max(clampDim(p[3]), clampDim(p[4])) * 0.5 + PAD_TOL, MAX_BFS_RADIUS_MM), netIdx, pi]);
               }
             }
           }
@@ -5128,6 +5256,9 @@ async function parseGerberFile(file) {
         refdes,
         side: '',
         sideFromCompLayer: false,
+        copperTopPins: 0,
+        copperBotPins: 0,
+        hasAuthBounds: false,
         hasCentroid: false,
         cx: NaN,
         cy: NaN,
@@ -5152,11 +5283,23 @@ async function parseGerberFile(file) {
     return m;
   };
 
-  // Process Gerber X3 Component layers first, then copper/other layers
-  const orderedCompEntries = [
-    ...layerCompEntries.filter((e) => e.cls.group === 'component'),
-    ...layerCompEntries.filter((e) => e.cls.group !== 'component'),
-  ];
+  // Process Gerber X3 Component layers first, then copper, paste, silkscreen,
+  // solder mask, and other layers; within equal priority prefer top over bot
+  // so THT/dual-side parts default to top instead of alphabetical ZIP order.
+  const compLayerPriority = (group) => {
+    if (group === 'component') return 0;
+    if (group === 'copper') return 1;
+    if (group === 'solder_paste') return 2;
+    if (group === 'silk_screen') return 3;
+    if (group === 'solder_mask') return 4;
+    return 5;
+  };
+  const sidePriority = (side) => (side === 'top' ? 0 : side === 'bot' ? 1 : 2);
+  const orderedCompEntries = layerCompEntries.slice().sort((a, b) => {
+    const dp = compLayerPriority(a.cls.group) - compLayerPriority(b.cls.group);
+    if (dp !== 0) return dp;
+    return sidePriority(a.cls.side) - sidePriority(b.cls.side);
+  });
   for (const { cls, compMap } of orderedCompEntries) {
     const isCompLayer = cls.group === 'component';
     const isCopperLayer = cls.group === 'copper';
@@ -5190,6 +5333,11 @@ async function parseGerberFile(file) {
         if (c.hgt) m.hgt = c.hgt;
         if (c.sup) m.sup = c.sup;
       } else {
+        if (isCopperLayer && (layerSide === 'top' || layerSide === 'bot')) {
+          const pinWeight = c.pins.size > 0 ? c.pins.size : 1;
+          if (layerSide === 'top') m.copperTopPins += pinWeight;
+          else m.copperBotPins += pinWeight;
+        }
         if (!m.sideFromCompLayer && !m.side && layerSide) {
           m.side = layerSide;
         }
@@ -5206,10 +5354,25 @@ async function parseGerberFile(file) {
       }
 
       if (Number.isFinite(c.minX) && Number.isFinite(c.maxX) && Number.isFinite(c.minY) && Number.isFinite(c.maxY)) {
-        m.minX = Math.min(m.minX, c.minX);
-        m.maxX = Math.max(m.maxX, c.maxX);
-        m.minY = Math.min(m.minY, c.minY);
-        m.maxY = Math.max(m.maxY, c.maxY);
+        if (isCompLayer || isCopperLayer) {
+          if (!m.hasAuthBounds) {
+            m.minX = c.minX;
+            m.maxX = c.maxX;
+            m.minY = c.minY;
+            m.maxY = c.maxY;
+            m.hasAuthBounds = true;
+          } else {
+            m.minX = Math.min(m.minX, c.minX);
+            m.maxX = Math.max(m.maxX, c.maxX);
+            m.minY = Math.min(m.minY, c.minY);
+            m.maxY = Math.max(m.maxY, c.maxY);
+          }
+        } else if (!m.hasAuthBounds) {
+          m.minX = Math.min(m.minX, c.minX);
+          m.maxX = Math.max(m.maxX, c.maxX);
+          m.minY = Math.min(m.minY, c.minY);
+          m.maxY = Math.max(m.maxY, c.maxY);
+        }
       }
       for (const nm of c.nets) m.nets.add(nm);
       for (const [pinKey, pinObj] of c.pins.entries()) {
@@ -5239,6 +5402,9 @@ async function parseGerberFile(file) {
   const components = [];
   const odbBom = Object.create(null);
   for (const c of mergedComps.values()) {
+    if (!c.sideFromCompLayer && (c.copperTopPins > 0 || c.copperBotPins > 0)) {
+      c.side = c.copperBotPins > c.copperTopPins ? 'bot' : 'top';
+    }
     const hasBounds = Number.isFinite(c.minX) && Number.isFinite(c.maxX) && Number.isFinite(c.minY) && Number.isFinite(c.maxY);
     const cx = c.hasCentroid ? roundNum(c.cx) : (hasBounds ? roundNum((c.minX + c.maxX) * 0.5) : 0);
     const cy = c.hasCentroid ? roundNum(c.cy) : (hasBounds ? roundNum((c.minY + c.maxY) * 0.5) : 0);

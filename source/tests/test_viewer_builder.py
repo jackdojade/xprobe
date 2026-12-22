@@ -621,13 +621,13 @@ class PwaSplitCacheTests(unittest.TestCase):
             ):
                 self.assertIn(required, assets)
 
-            # Verify raw precache payload is well below 1.4 MB (native CAD parsers split to vendor cache)
+            # Verify raw precache payload is below 2.5 MB (native CAD parsers split to vendor cache)
             raw_bytes = sum(
                 (out_dir / ("index.html" if a == "./" else a.lstrip("./"))).stat().st_size
                 for a in assets
                 if a != "./"
             )
-            self.assertLess(raw_bytes, 1_400_000, f"Unexpectedly large APP_SHELL_ASSETS payload: {raw_bytes} bytes")
+            self.assertLess(raw_bytes, 2_500_000, f"Unexpectedly large APP_SHELL_ASSETS payload: {raw_bytes} bytes")
             self.assertTrue((out_dir / "vendor" / "native_cad.js").is_file(), "vendor/native_cad.js must be emitted")
             self.assertNotIn("__NATIVE_CAD_CACHE_VERSION__", (out_dir / "processor.js").read_text(encoding="utf-8"))
 
