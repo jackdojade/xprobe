@@ -94,6 +94,7 @@ function parseKicadTextEffects(node, defaultSize = 1.27) {
   let vAlign = 'center';
   let mirror = false;
   let bold = false;
+  let italic = false;
   const eff = sexprChild(node, 'effects');
   if (eff) {
     const font = sexprChild(eff, 'font');
@@ -108,6 +109,8 @@ function parseKicadTextEffects(node, defaultSize = 1.27) {
       for (let i = 1; i < font.length; i++) {
         if (font[i] === 'bold') bold = true;
         if (Array.isArray(font[i]) && font[i][0] === 'bold' && String(font[i][1] || '').toLowerCase() !== 'no') bold = true;
+        if (font[i] === 'italic') italic = true;
+        if (Array.isArray(font[i]) && font[i][0] === 'italic' && String(font[i][1] || '').toLowerCase() !== 'no') italic = true;
       }
     }
     const jst = sexprChild(eff, 'justify');
@@ -120,8 +123,8 @@ function parseKicadTextEffects(node, defaultSize = 1.27) {
       }
     }
   }
-  if (!(thickness > 0)) thickness = Math.min(sizeX, sizeY) * 0.15;
-  return { sizeX, sizeY, thickness, hAlign, vAlign, mirror, bold };
+  if (!(thickness > 0)) thickness = Math.min(sizeX, sizeY) * (bold ? 0.2 : 0.125);
+  return { sizeX, sizeY, thickness, hAlign, vAlign, mirror, bold, italic };
 }
 
 function kicadSubstituteTextVars(raw, props) {
@@ -1256,6 +1259,7 @@ function parseKicadPcbText(text, fileName) {
       thickness: eff.thickness,
       angleDeg,
       mirror: eff.mirror,
+      italic: eff.italic,
       hAlign: eff.hAlign,
       vAlign: eff.vAlign,
       netIdx: 0,

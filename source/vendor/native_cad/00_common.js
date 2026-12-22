@@ -112,135 +112,146 @@ function clipPolygonToConvex(subjectPts, clipPts) {
   return out;
 }
 
-// Smooth proportional single-stroke Hershey-style vector font (Apache-2.0 original geometry).
-// Grid: y=0 baseline, y=10 cap height, y=6.8 x-height, y=-2.8 descender.
-// Entry format: [advanceWidth, ...polylines] where each polyline is "x,y x,y ...".
-// Calibrated to match KiCad Newstroke & EAGLE vector text proportions (lineH = 1.62 * sizeY).
-const NATIVE_STROKE_FONT_DEF = Object.freeze({
-  ' ': [4.6],
-  '!': [3.4, '1.7,10 1.7,2.8', '1.7,0.9 1.7,0'],
-  '"': [4.8, '1.4,10 1.4,6.9', '3.4,10 3.4,6.9'],
-  '#': [8.4, '2.8,10 1.8,0', '6.6,10 5.6,0', '0.8,6.6 7.8,6.6', '0.5,3.4 7.5,3.4'],
-  '$': [7.8, '3.9,11.2 3.9,-1.2', '6.6,8.4 5.9,9.3 4.4,9.8 3.2,9.8 1.9,9.3 1.2,8.4 1.2,7.2 1.8,6.3 2.9,5.7 5.0,4.8 6.1,4.1 6.7,3.1 6.7,1.9 6.0,0.9 4.6,0.3 3.1,0.3 1.7,0.9 1.0,1.9'],
-  '%': [8.8, '1.2,0 7.6,10', '2.2,10 1.3,9.6 0.9,8.7 1.3,7.8 2.2,7.4 3.1,7.8 3.5,8.7 3.1,9.6 2.2,10', '6.6,2.6 5.7,2.2 5.3,1.3 5.7,0.4 6.6,0 7.5,0.4 7.9,1.3 7.5,2.2 6.6,2.6'],
-  '&': [8.2, '7.4,0 2.0,6.6 1.5,7.8 1.8,9.0 2.8,9.8 4.1,10 5.3,9.5 5.8,8.4 5.5,7.2 4.6,6.1 1.6,3.5 1.0,2.2 1.3,0.9 2.3,0.1 3.7,0 5.1,0.5 6.4,1.8 7.4,3.8'],
-  "'": [3.0, '1.5,10 1.5,7.0'],
-  '(': [4.6, '3.2,10.6 2.0,8.7 1.3,6.4 1.3,3.6 2.0,1.3 3.2,-0.6'],
-  ')': [4.6, '1.4,10.6 2.6,8.7 3.3,6.4 3.3,3.6 2.6,1.3 1.4,-0.6'],
-  '*': [6.4, '3.2,8.4 3.2,2.4', '0.7,6.9 5.7,3.9', '0.7,3.9 5.7,6.9'],
-  '+': [7.4, '3.7,8.2 3.7,1.8', '0.8,5.0 6.6,5.0'],
-  ',': [3.4, '1.9,1.0 1.9,0 1.2,-1.6'],
-  '-': [6.4, '1.0,4.6 5.4,4.6'],
-  '.': [3.4, '1.7,0.8 1.7,0'],
-  '/': [6.2, '0.8,-0.2 5.4,10.2'],
-  '0': [7.8, '3.9,10 2.4,9.6 1.4,8.2 1.0,6.2 1.0,3.8 1.4,1.8 2.4,0.4 3.9,0 5.4,0.4 6.4,1.8 6.8,3.8 6.8,6.2 6.4,8.2 5.4,9.6 3.9,10', '2.9,5.0 4.9,5.0'],
-  '1': [6.0, '1.4,8.1 2.4,8.8 3.5,10 3.5,0', '1.4,0 5.4,0'],
-  '2': [7.6, '1.1,7.8 1.5,8.9 2.3,9.6 3.6,10 4.9,10 6.0,9.5 6.6,8.5 6.6,7.1 5.9,5.7 1.0,0 6.7,0'],
-  '3': [7.6, '1.2,8.3 2.0,9.4 3.4,10 4.7,10 5.9,9.5 6.5,8.5 6.5,7.3 5.9,6.2 4.6,5.5 3.1,5.5', '4.6,5.5 6.0,4.8 6.7,3.5 6.7,2.1 6.0,0.8 4.7,0.1 3.3,0 1.9,0.5 1.0,1.5'],
-  '4': [8.0, '5.4,0 5.4,10 0.8,3.1 7.2,3.1'],
-  '5': [7.6, '6.3,10 1.6,10 1.2,5.6 2.3,6.3 3.8,6.5 5.2,6.1 6.3,5.0 6.7,3.5 6.5,1.9 5.5,0.6 4.0,0 2.4,0.1 1.1,1.0'],
-  '6': [7.6, '6.0,8.8 5.2,9.7 3.9,10 2.7,9.7 1.6,8.7 1.1,6.9 1.0,3.6 1.5,1.6 2.6,0.4 4.0,0 5.4,0.4 6.4,1.5 6.7,3.1 6.3,4.7 5.3,5.8 3.9,6.1 2.4,5.7 1.4,4.6 1.0,3.6'],
-  '7': [7.4, '0.9,10 6.6,10 2.7,0'],
-  '8': [7.8, '3.9,5.4 2.4,5.8 1.5,6.7 1.4,8.0 2.0,9.2 3.2,9.9 4.6,9.9 5.8,9.2 6.4,8.0 6.3,6.7 5.4,5.8 3.9,5.4 2.2,4.8 1.2,3.7 1.0,2.3 1.5,1.0 2.7,0.2 3.9,0 5.1,0.2 6.3,1.0 6.8,2.3 6.6,3.7 5.6,4.8 3.9,5.4'],
-  '9': [7.6, '6.6,6.4 6.2,5.2 5.2,4.2 3.7,3.9 2.3,4.2 1.3,5.3 1.0,6.9 1.3,8.5 2.4,9.6 3.8,10 5.2,9.6 6.2,8.4 6.6,6.4 6.5,3.1 5.9,1.3 4.8,0.3 3.5,0 2.2,0.3 1.4,1.2'],
-  ':': [3.4, '1.7,6.2 1.7,5.4', '1.7,0.9 1.7,0.1'],
-  ';': [3.4, '1.8,6.2 1.8,5.4', '1.9,1.0 1.9,0 1.2,-1.6'],
-  '<': [7.0, '6.0,8.2 1.2,5.0 6.0,1.8'],
-  '=': [7.2, '1.0,6.5 6.2,6.5', '1.0,3.5 6.2,3.5'],
-  '>': [7.0, '1.0,8.2 5.8,5.0 1.0,1.8'],
-  '?': [7.2, '1.1,7.9 1.5,9.0 2.5,9.8 3.8,10 5.1,9.7 6.0,8.9 6.2,7.6 5.7,6.4 4.4,5.4 3.6,4.6 3.5,3.0', '3.5,0.9 3.5,0'],
-  '@': [9.6, '6.6,5.8 5.9,6.7 4.7,7.0 3.5,6.6 2.8,5.5 2.8,3.9 3.4,2.8 4.5,2.4 5.6,2.8 6.3,3.8', '6.6,6.9 6.2,2.9 6.6,2.4 7.5,2.6 8.3,3.7 8.6,5.4 8.2,7.4 7.2,8.9 5.5,9.8 3.7,9.9 2.0,9.1 1.0,7.5 0.6,5.3 1.0,3.0 2.2,1.2 4.0,0.3 6.0,0.2 7.5,0.8'],
-  A: [8.4, '0.8,0 4.2,10 7.6,0', '2.1,3.3 6.3,3.3'],
-  B: [8.2, '1.1,0 1.1,10 4.8,10 6.1,9.6 6.8,8.7 6.8,7.3 6.2,6.2 4.9,5.5 1.1,5.5', '4.9,5.5 6.4,4.9 7.1,3.7 7.1,2.0 6.4,0.8 5.0,0 1.1,0'],
-  C: [8.2, '7.2,8.0 6.4,9.2 5.1,9.9 3.6,10 2.3,9.5 1.4,8.3 0.9,6.5 0.9,3.5 1.4,1.7 2.3,0.5 3.6,0 5.1,0.1 6.4,0.8 7.2,2.0'],
-  D: [8.4, '1.1,0 1.1,10 4.2,10 5.8,9.5 6.9,8.2 7.3,6.2 7.3,3.8 6.9,1.8 5.8,0.5 4.2,0 1.1,0'],
-  E: [7.6, '6.7,10 1.1,10 1.1,0 6.8,0', '1.1,5.2 5.4,5.2'],
-  F: [7.2, '6.5,10 1.1,10 1.1,0', '1.1,5.2 5.2,5.2'],
-  G: [8.6, '7.5,8.0 6.6,9.2 5.3,9.9 3.8,10 2.4,9.5 1.4,8.3 0.9,6.5 0.9,3.5 1.4,1.7 2.4,0.5 3.9,0 5.4,0.2 6.7,1.0 7.5,2.3 7.5,4.6 4.5,4.6'],
-  H: [8.4, '1.1,0 1.1,10', '7.3,0 7.3,10', '1.1,5.2 7.3,5.2'],
-  I: [4.2, '2.1,0 2.1,10', '1.1,10 3.1,10', '1.1,0 3.1,0'],
-  J: [6.4, '5.2,10 5.2,2.6 4.8,1.2 3.9,0.3 2.7,0 1.6,0.4 0.9,1.4'],
-  K: [8.2, '1.1,0 1.1,10', '7.1,10 1.1,3.7', '3.3,6.2 7.3,0'],
-  L: [7.0, '1.1,10 1.1,0 6.4,0'],
-  M: [9.8, '1.1,0 1.1,10 4.9,1.6 8.7,10 8.7,0'],
-  N: [8.6, '1.1,0 1.1,10 7.5,0 7.5,10'],
-  O: [8.8, '4.4,10 2.9,9.6 1.7,8.5 1.0,6.6 1.0,3.4 1.7,1.5 2.9,0.4 4.4,0 5.9,0.4 7.1,1.5 7.8,3.4 7.8,6.6 7.1,8.5 5.9,9.6 4.4,10'],
-  P: [8.0, '1.1,0 1.1,10 4.8,10 6.1,9.5 6.9,8.4 6.9,6.8 6.1,5.7 4.8,5.1 1.1,5.1'],
-  Q: [8.8, '4.4,10 2.9,9.6 1.7,8.5 1.0,6.6 1.0,3.4 1.7,1.5 2.9,0.4 4.4,0 5.9,0.4 7.1,1.5 7.8,3.4 7.8,6.6 7.1,8.5 5.9,9.6 4.4,10', '4.8,2.2 8.0,-0.4'],
-  R: [8.2, '1.1,0 1.1,10 4.8,10 6.1,9.5 6.9,8.4 6.9,6.9 6.1,5.8 4.8,5.2 1.1,5.2', '4.2,5.2 7.1,0'],
-  S: [7.8, '6.7,8.5 5.8,9.5 4.4,10 3.1,10 1.8,9.5 1.1,8.5 1.1,7.3 1.7,6.3 2.8,5.7 5.0,4.8 6.2,4.1 6.8,3.1 6.8,1.8 6.1,0.7 4.7,0.1 3.2,0 1.8,0.5 0.9,1.5'],
-  T: [7.6, '0.6,10 7.0,10', '3.8,10 3.8,0'],
-  U: [8.4, '1.1,10 1.1,3.2 1.5,1.5 2.6,0.4 4.2,0 5.8,0.4 6.9,1.5 7.3,3.2 7.3,10'],
-  V: [8.2, '0.8,10 4.1,0 7.4,10'],
-  W: [10.4, '0.7,10 2.8,0 5.2,7.4 7.6,0 9.7,10'],
-  X: [8.0, '0.9,10 7.1,0', '7.1,10 0.9,0'],
-  Y: [8.0, '0.8,10 4.0,4.8 7.2,10', '4.0,4.8 4.0,0'],
-  Z: [7.6, '0.9,10 6.7,10 0.9,0 6.7,0'],
-  '[': [4.6, '3.3,10.6 1.5,10.6 1.5,-0.6 3.3,-0.6'],
-  '\\': [6.2, '0.8,10.2 5.4,-0.2'],
-  ']': [4.6, '1.3,10.6 3.1,10.6 3.1,-0.6 1.3,-0.6'],
-  '^': [6.4, '1.2,7.4 3.2,10 5.2,7.4'],
-  '_': [7.4, '0.2,-1.0 7.2,-1.0'],
-  '`': [3.8, '1.2,10.2 2.6,8.6'],
-  a: [7.0, '1.5,5.6 2.3,6.5 3.6,6.8 4.8,6.5 5.6,5.5 5.8,4.0 5.8,0', '5.8,3.6 3.0,3.6 1.7,3.1 1.0,2.1 1.2,0.9 2.2,0.1 3.7,0 4.9,0.5 5.8,1.5'],
-  b: [7.2, '1.2,10 1.2,0', '1.2,5.3 2.2,6.4 3.5,6.8 4.8,6.5 5.8,5.4 6.2,3.7 6.1,2.0 5.3,0.7 4.0,0 2.6,0.2 1.2,1.3'],
-  c: [6.8, '5.8,5.4 4.9,6.4 3.6,6.8 2.4,6.4 1.4,5.3 1.0,3.4 1.4,1.5 2.4,0.4 3.6,0 4.9,0.4 5.8,1.4'],
-  d: [7.2, '6.0,10 6.0,0', '6.0,5.3 5.0,6.4 3.7,6.8 2.4,6.5 1.4,5.4 1.0,3.7 1.1,2.0 1.9,0.7 3.2,0 4.6,0.2 6.0,1.3'],
-  e: [7.0, '1.1,3.5 6.0,3.5 6.0,4.8 5.4,6.0 4.3,6.7 3.0,6.8 1.8,6.1 1.1,4.6 1.1,2.5 1.7,1.0 2.9,0.1 4.4,0.1 5.7,1.0'],
-  f: [5.0, '4.3,9.6 3.5,10 2.5,9.7 2.0,8.7 2.0,0', '0.7,6.7 3.9,6.7'],
-  g: [7.2, '6.0,6.7 6.0,-0.4 5.6,-1.8 4.6,-2.6 3.2,-2.8 1.8,-2.3 1.2,-1.5', '6.0,5.3 5.0,6.4 3.7,6.8 2.4,6.5 1.4,5.4 1.0,3.7 1.1,2.0 1.9,0.7 3.2,0 4.6,0.2 6.0,1.3'],
-  h: [7.0, '1.2,10 1.2,0', '1.2,4.8 2.3,6.2 3.7,6.8 4.9,6.5 5.7,5.5 5.9,4.0 5.9,0'],
-  i: [3.2, '1.6,6.7 1.6,0', '1.6,9.4 1.6,8.6'],
-  j: [3.8, '2.3,6.7 2.3,-0.6 1.9,-1.9 1.0,-2.6 0.2,-2.6', '2.3,9.4 2.3,8.6'],
-  k: [6.8, '1.2,10 1.2,0', '5.7,6.7 1.2,2.5', '2.8,4.0 5.9,0'],
-  l: [3.4, '1.7,10 1.7,1.0 2.1,0.2 2.9,0'],
-  m: [9.8, '1.2,6.7 1.2,0', '1.2,4.9 2.1,6.2 3.2,6.8 4.2,6.5 4.9,5.4 5.0,0', '5.0,4.9 5.9,6.2 7.0,6.8 8.0,6.5 8.7,5.4 8.8,0'],
-  n: [7.0, '1.2,6.7 1.2,0', '1.2,4.8 2.3,6.2 3.7,6.8 4.9,6.5 5.7,5.5 5.9,4.0 5.9,0'],
-  o: [7.2, '3.6,6.8 2.3,6.4 1.3,5.3 1.0,3.4 1.3,1.5 2.3,0.4 3.6,0 4.9,0.4 5.9,1.5 6.2,3.4 5.9,5.3 4.9,6.4 3.6,6.8'],
-  p: [7.2, '1.2,6.7 1.2,-2.8', '1.2,5.3 2.2,6.4 3.5,6.8 4.8,6.5 5.8,5.4 6.2,3.7 6.1,2.0 5.3,0.7 4.0,0 2.6,0.2 1.2,1.3'],
-  q: [7.2, '6.0,6.7 6.0,-2.8', '6.0,5.3 5.0,6.4 3.7,6.8 2.4,6.5 1.4,5.4 1.0,3.7 1.1,2.0 1.9,0.7 3.2,0 4.6,0.2 6.0,1.3'],
-  r: [5.2, '1.2,6.7 1.2,0', '1.2,4.5 2.0,5.9 3.1,6.7 4.3,6.7 4.7,6.3'],
-  s: [6.4, '5.4,5.5 4.6,6.5 3.4,6.8 2.2,6.6 1.3,5.9 1.2,4.9 1.9,4.0 4.5,3.2 5.4,2.4 5.5,1.2 4.7,0.3 3.4,0 2.0,0.2 1.0,1.0'],
-  t: [5.0, '2.2,9.4 2.2,1.2 2.7,0.2 3.7,0 4.4,0.3', '0.8,6.7 4.0,6.7'],
-  u: [7.0, '1.2,6.7 1.2,2.1 1.7,0.8 2.8,0.1 4.1,0.1 5.2,0.8 5.9,2.1', '5.9,6.7 5.9,0'],
-  v: [6.6, '0.8,6.7 3.3,0 5.8,6.7'],
-  w: [8.8, '0.7,6.7 2.4,0 4.4,4.9 6.4,0 8.1,6.7'],
-  x: [6.6, '0.9,6.7 5.7,0', '5.7,6.7 0.9,0'],
-  y: [6.8, '0.9,6.7 3.4,0.2', '5.9,6.7 2.5,-1.5 1.8,-2.5 0.9,-2.8'],
-  z: [6.4, '0.9,6.7 5.5,6.7 0.9,0 5.5,0'],
-  '{': [4.8, '3.6,10.6 2.8,10.2 2.5,9.3 2.5,6.2 2.0,5.3 1.2,5.0 2.0,4.7 2.5,3.8 2.5,0.7 2.8,-0.2 3.6,-0.6'],
-  '|': [3.4, '1.7,10.6 1.7,-0.6'],
-  '}': [4.8, '1.2,10.6 2.0,10.2 2.3,9.3 2.3,6.2 2.8,5.3 3.6,5.0 2.8,4.7 2.3,3.8 2.3,0.7 2.0,-0.2 1.2,-0.6'],
-  '~': [7.4, '0.9,4.7 1.6,5.8 2.6,6.1 3.7,5.2 4.7,4.2 5.8,4.5 6.5,5.6'],
-  '°': [4.6, '2.3,10 1.4,9.6 1.0,8.7 1.4,7.8 2.3,7.4 3.2,7.8 3.6,8.7 3.2,9.6 2.3,10'],
-  'µ': [7.2, '1.3,6.7 1.3,-2.8', '1.3,2.1 1.8,0.8 2.9,0.1 4.2,0.1 5.3,0.8 6.0,2.1', '6.0,6.7 6.0,0'],
-  'μ': [7.2, '1.3,6.7 1.3,-2.8', '1.3,2.1 1.8,0.8 2.9,0.1 4.2,0.1 5.3,0.8 6.0,2.1', '6.0,6.7 6.0,0'],
-  'Ω': [8.6, '0.9,0 3.0,0 2.0,2.4 1.2,4.4 1.1,6.6 1.9,8.6 3.2,9.7 4.3,10 5.4,9.7 6.7,8.6 7.5,6.6 7.4,4.4 6.6,2.4 5.6,0 7.7,0'],
+// KiCad native Newstroke vector stroke font (Hershey coordinate encoding).
+// Original author: Vladimir Uryvaev (http://vovanium.ru/sledy/newstroke/en).
+// License: CC0 1.0 Universal (Public Domain Dedication).
+//   https://creativecommons.org/publicdomain/zero/1.0/
+// Subset: Basic Latin (U+0020..U+007E), Latin-1 Supplement (U+00A0..U+00FF),
+// Greek (U+0391..U+03C9), and common EDA punctuation/arrows/math symbols.
+// Verified against fontobene/fontobene-fonts newstroke.bene (CC0-1.0);
+// no GPL wrapper code, no Source Han Sans CJK glyphs, and no proprietary
+// Autodesk EAGLE or Cadence Allegro font data are included.
+//
+// Decoding matches KiCad common/font/stroke_font.cpp (STROKE_FONT_SCALE = 1/21,
+// FONT_OFFSET = -8, ITALIC_TILT = 1/8), Y-flipped to xprobe Y-up coordinates.
+const NEWSTROKE_SCALE = 1 / 21;
+const NEWSTROKE_Y_OFFSET = -8;
+const NEWSTROKE_ITALIC_TILT = 1 / 8;
+const NEWSTROKE_INTER_CHAR = 0.2;
+const NEWSTROKE_SPACE_ADV = 16 * NEWSTROKE_SCALE;
+
+const NEWSTROKE_ASCII = Object.freeze([
+  "JZ", "MWRYSZR[QZRYR[ RRSQGRFSGRSRF", "JZNFNJ RVFVJ", "H]LM[M RRDL_ RS_YD RYVJV",
+  "H\\LZO[T[VZWYXWXUWSVRTQPPNOMNLLLJMHNGPFUFXG RRCR^", "F^J[ZF RMFOGPIOKMLKKJIKGMF RYZZXYVWUUVTXUZW[YZ", "E_[[Z[XZUWPQNNMKMINGPFQFSGTITJSLRMLQKRJTJWKYLZN[Q[SZTYWUXRXP", "MWSFQJ",
+  "KYVcUbS_R]QZPUPQQLRISGUDVC", "KYNcObQ_R]SZTUTQSLRIQGODNC", "JZMIRKWI ROORKUO RRFRK", "E_JSZS RR[RK",
+  "MWSZS[R]Q^", "E_JSZS", "MWRYSZR[QZRYR[", "G][EI`",
+  "H\\QFSFUGVHWJXNXSWWVYUZS[Q[OZNYMWLSLNMJNHOGQF", "H\\X[L[ RR[RFPINKLL", "H\\LHMGOFTFVGWHXJXLWOK[X[", "H\\KFXFQNTNVOWPXRXWWYVZT[N[LZKY",
+  "H\\VMV[ RQELTYT", "H\\WFMFLPMOONTNVOWPXRXWWYVZT[O[MZLY", "H\\VFRFPGOHMKLOLWMYNZP[T[VZWYXWXRWPVOTNPNNOMPLR", "H\\KFYFP[",
+  "H\\PONNMMLKLJMHNGPFTFVGWHXJXKWMVNTOPONPMQLSLWMYNZP[T[VZWYXWXSWQVPTO", "H\\N[R[TZUYWVXRXJWHVGTFPFNGMHLJLOMQNRPSTSVRWQXO", "MWRYSZR[QZRYR[ RRNSORPQORNRP", "MWSZS[R]Q^ RRNSORPQORNRP",
+  "E_ZMJSZY", "E_JPZP RZVJV", "E_JMZSJY", "I[QYRZQ[PZQYQ[ RMGOFTFVGWIWKVMUNSORPQRQS",
+  "D_VQUPSOQOOPNQMSMUNWOXQYSYUXVW RVOVWWXXXZW[U[PYMVKRJNKKMIPHTIXK[N]R^V]Y[", "I[MUWU RK[RFY[", "G\\SPVQWRXTXWWYVZT[L[LFSFUGVHWJWLVNUOSPLP", "F[WYVZS[Q[NZLXKVJRJOKKLINGQFSFVGWH",
+  "G\\L[LFQFTGVIWKXOXRWVVXTZQ[L[", "H[MPTP RW[M[MFWF", "HZTPMP RM[MFWF", "F[VGTFQFNGLIKKJOJRKVLXNZQ[S[VZWYWRSR",
+  "G]L[LF RLPXP RX[XF", "MWR[RF", "JZUFUUTXRZO[M[", "G\\L[LF RX[OO RXFLR",
+  "HYW[M[MF", "F^K[KFRUYFY[", "G]L[LFX[XF", "G]PFTFVGXIYMYTXXVZT[P[NZLXKTKMLINGPF",
+  "G\\L[LFTFVGWHXJXMWOVPTQLQ", "G]Z]X\\VZSWQVOV RP[NZLXKTKMLINGPFTFVGXIYMYTXXVZT[P[", "G\\X[QQ RL[LFTFVGWHXJXMWOVPTQLQ", "H\\LZO[T[VZWYXWXUWSVRTQPPNOMNLLLJMHNGPFUFXG",
+  "JZLFXF RR[RF", "G]LFLWMYNZP[T[VZWYXWXF", "I[KFR[YF", "F^IFN[RLV[[F",
+  "H\\KFY[ RYFK[", "I[RQR[ RKFRQYF", "H\\KFYFK[Y[", "KYVbQbQDVD",
+  "KYID[_", "KYNbSbSDND", "LXNHREVH", "JZJ]Z]",
+  "NVPESH", "I\\W[WPVNTMPMNN RWZU[P[NZMXMVNTPSUSWR", "H[M[MF RMNOMSMUNVOWQWWVYUZS[O[MZ", "HZVZT[P[NZMYLWLQMONNPMTMVN",
+  "I\\W[WF RWZU[Q[OZNYMWMQNOONQMUMWN", "I[VZT[P[NZMXMPNNPMTMVNWPWRMT", "MYOMWM RR[RISGUFWF", "I\\WMW^V`UaSbPbNa RWZU[Q[OZNYMWMQNOONQMUMWN",
+  "H[M[MF RV[VPUNSMPMNNMO", "MWR[RM RRFQGRHSGRFRH", "MWRMR_QaObNb RRFQGRHSGRFRH", "IZN[NF RPSV[ RVMNU",
+  "MXU[SZRXRF", "D`I[IM RIOJNLMOMQNRPR[ RRPSNUMXMZN[P[[", "I\\NMN[ RNOONQMTMVNWPW[", "H[P[NZMYLWLQMONNPMSMUNVOWQWWVYUZS[P[",
+  "H[MMMb RMNOMSMUNVOWQWWVYUZS[O[MZ", "I\\WMWb RWZU[Q[OZNYMWMQNOONQMUMWN", "KXP[PM RPQQORNTMVM", "J[NZP[T[VZWXWWVUTTQTOSNQNPONQMTMVN",
+  "MYOMWM RRFRXSZU[W[", "H[VMV[ RMMMXNZP[S[UZVY", "JZMMR[WM", "G]JMN[RQV[ZM",
+  "IZL[WM RLMW[", "JZMMR[ RWMR[P`OaMb", "IZLMWML[W[", "KYVcUcSbR`RVQTOSQRRPRFSDUCVC",
+  "H\\RbRD", "KYNcOcQbR`RVSTUSSRRPRFQDOCNC", "KZMSNRPQTSVRWQ",
+]);
+
+const NEWSTROKE_LATIN1 = Object.freeze([
+  "JZ", "MWROQNRMSNRORM RRUSaRbQaRURb", "HZVZT[P[NZMYLWLQMONNPMTMVN RRJR^", "H[LMTM RL[W[ RO[OIPGRFUFWG",
+  "H]LLOO RLYOV RVOYL RVVYY RVVTWQWOVNTNQOOQNTNVOWQWTVV", "F^JTZT RJMZM RRQR[ RKFRQYF", "MWRFRQ RRbRW", "I[N]P^S^U]V[UYOSNQNPONQM RVGTFQFOGNIOKUQVSVTUVSW",
+  "LXNFOGNHMGNFNH RVFWGVHUGVFVH", "@dRCMDHGELDQEVH[M^R_W^\\[_V`Q_L\\GWDRC RVKTJPJNKLMKOKSLUNWPXTXVW", "KZOEQDSDUEVGVN RVMTNQNOMNKOIQHVH", "H\\RMLSRY RXWTSXO",
+  "E_JQZQZV", "RR", "@dNXNJTJVKWMWOVQTRNR RRCMDHGELDQEVH[M^R_W^\\[_V`Q_L\\GWDRC RWXRR", "LXMGWG",
+  "JZRFPGOIPKRLTKUITGRF", "E_JOZO RRWRG RZ[J[", "JZNAP@S@UAVCVEUGNNVN", "JZN@V@RESEUFVHVKUMSNPNNM",
+  "NVTEQH", "H^MMMb RWXXZZ[ RMXNZP[T[VZWXWM", "F]VMV[ ROMOXNZL[ RZMMMKNJP", "JZRRQSRTSSRRRT",
+  "MWR\\T]U_TaRbOb", "JZVNNN RNCPBR@RN", "KYQNOMNKNGOEQDSDUEVGVKUMSNQN", "H\\RMXSRY RLWPSLO",
+  "G]KQYQ RVNNN RNCPBR@RN RUYUa RQSN]W]", "G]KQYQ RVNNN RNCPBR@RN RNTPSSSUTVVVXUZNaVa", "G]KQYQ RN@V@RESEUFVHVKUMSNPNNM RUYUa RQSN]W]", "I[SORNSMTNSOSM RWaUbPbNaM_M]N[OZQYRXSVSU",
+  "I[MUWU RK[RFY[ RP>SA", "I[MUWU RK[RFY[ RT>QA", "I[MUWU RK[RFY[ RNAR>VA", "I[MUWU RK[RFY[ RMAN@P?TAV@W?",
+  "I[MUWU RK[RFY[ RN?O@NAM@N?NA RV?W@VAU@V?VA", "I[MUWU RK[RFY[ RRFPEOCPAR@TAUCTERF", "F`JURU RRPYP RH[OF\\F RRFR[\\[", "F[WYVZS[Q[NZLXKVJRJOKKLINGQFSFVGWH RR\\T]U_TaRbOb",
+  "H[MPTP RW[M[MFWF RP>SA", "H[MPTP RW[M[MFWF RT>QA", "H[MPTP RW[M[MFWF RNAR>VA", "H[MPTP RW[M[MFWF RN?O@NAM@N?NA RV?W@VAU@V?VA",
+  "MWR[RF RP>SA", "MWR[RF RT>QA", "MWR[RF RNAR>VA", "MWR[RF RN?O@NAM@N?NA RV?W@VAU@V?VA",
+  "G\\L[LFQFTGVIWKXOXRWVVXTZQ[L[ RIPQP", "G]L[LFX[XF RMAN@P?TAV@W?", "G]PFTFVGXIYMYTXXVZT[P[NZLXKTKMLINGPF RP>SA", "G]PFTFVGXIYMYTXXVZT[P[NZLXKTKMLINGPF RT>QA",
+  "G]PFTFVGXIYMYTXXVZT[P[NZLXKTKMLINGPF RNAR>VA", "G]PFTFVGXIYMYTXXVZT[P[NZLXKTKMLINGPF RMAN@P?TAV@W?", "G]PFTFVGXIYMYTXXVZT[P[NZLXKTKMLINGPF RN?O@NAM@N?NA RV?W@VAU@V?VA", "E_LMXY RXMLY",
+  "G]ZFJ[ RP[NZLXKTKMLINGPFTFVGXIYMYTXXVZT[P[", "G]LFLWMYNZP[T[VZWYXWXF RP>SA", "G]LFLWMYNZP[T[VZWYXWXF RT>QA", "G]LFLWMYNZP[T[VZWYXWXF RNAR>VA",
+  "G]LFLWMYNZP[T[VZWYXWXF RN?O@NAM@N?NA RV?W@VAU@V?VA", "I[RQR[ RKFRQYF RT>QA", "G\\LFL[ RLKTKVLWMXOXRWTVUTVLV", "F]K[KJLHMGOFRFTGUHVJVMSMQNPPPQQSSTVTXUYWYXXZV[R[PZ",
+  "I\\W[WPVNTMPMNN RWZU[P[NZMXMVNTPSUSWR RPESH", "I\\W[WPVNTMPMNN RWZU[P[NZMXMVNTPSUSWR RTEQH", "I\\W[WPVNTMPMNN RWZU[P[NZMXMVNTPSUSWR RNHREVH", "I\\W[WPVNTMPMNN RWZU[P[NZMXMVNTPSUSWR RMHNGPFTHVGWF",
+  "I\\W[WPVNTMPMNN RWZU[P[NZMXMVNTPSUSWR RNFOGNHMGNFNH RVFWGVHUGVFVH", "I\\W[WPVNTMPMNN RWZU[P[NZMXMVNTPSUSWR RRHPGOEPCRBTCUETGRH", "D`INKMOMQNRP R[ZY[U[SZRXRPSNUMYM[N\\P\\RRSKSITHVHXIZK[O[QZRX", "HZVZT[P[NZMYLWLQMONNPMTMVN RR\\T]U_TaRbOb",
+  "I[VZT[P[NZMXMPNNPMTMVNWPWRMT RPESH", "I[VZT[P[NZMXMPNNPMTMVNWPWRMT RTEQH", "I[VZT[P[NZMXMPNNPMTMVNWPWRMT RNHREVH", "I[VZT[P[NZMXMPNNPMTMVNWPWRMT RNFOGNHMGNFNH RVFWGVHUGVFVH",
+  "MWR[RM RPESH", "MWR[RM RTEQH", "LXNHREVH RR[RM", "LXNFOGNHMGNFNH RVFWGVHUGVFVH RR[RM",
+  "I\\SCQI RWNUMQMONNOMQMXNZP[T[VZWXWLVITGRFNE", "I\\NMN[ RNOONQMTMVNWPW[ RMHNGPFTHVGWF", "H[P[NZMYLWLQMONNPMSMUNVOWQWWVYUZS[P[ RPESH", "H[P[NZMYLWLQMONNPMSMUNVOWQWWVYUZS[P[ RTEQH",
+  "H[P[NZMYLWLQMONNPMSMUNVOWQWWVYUZS[P[ RNHREVH", "H[P[NZMYLWLQMONNPMSMUNVOWQWWVYUZS[P[ RMHNGPFTHVGWF", "H[P[NZMYLWLQMONNPMSMUNVOWQWWVYUZS[P[ RNFOGNHMGNFNH RVFWGVHUGVFVH", "E_RLSMRNQMRLRN RRXSYRZQYRXRZ RZSJS",
+  "H[XMK[ RP[NZMYLWLQMONNPMSMUNVOWQWWVYUZS[P[", "H[VMV[ RMMMXNZP[S[UZVY RPESH", "H[VMV[ RMMMXNZP[S[UZVY RTEQH", "H[VMV[ RMMMXNZP[S[UZVY RNHREVH",
+  "H[VMV[ RMMMXNZP[S[UZVY RNFOGNHMGNFNH RVFWGVHUGVFVH", "JZMMR[ RWMR[P`OaMb RTEQH", "H[MFMb RMNOMSMUNVOWQWWVYUZS[O[MZ", "JZMMR[ RWMR[P`OaMb RNFOGNHMGNFNH RVFWGVHUGVFVH",
+]);
+
+const NEWSTROKE_EXT = Object.freeze({
+  913:"I[MUWU RK[RFY[", 914:"G\\SPVQWRXTXWWYVZT[L[LFSFUGVHWJWLVNUOSPLP", 915:"HZM[MFXF",
+  916:"I[K[RFY[K[", 917:"H[MPTP RW[M[MFWF", 918:"H\\KFYFK[Y[",
+  919:"G]L[LF RLPXP RX[XF", 920:"F^OPUP RPFTFVGXIYKZNZSYVXXVZT[P[NZLXKVJSJNKKLINGPF", 921:"MWR[RF",
+  922:"G\\L[LF RX[OO RXFLR", 923:"I[K[RFY[", 924:"F^K[KFRUYFY[",
+  925:"G]L[LFX[XF", 926:"H[L[W[ RLFWF RUPNP", 927:"G]PFTFVGXIYMYTXXVZT[P[NZLXKTKMLINGPF",
+  928:"G]L[LFXFX[", 929:"G\\L[LFTFVGWHXJXMWOVPTQLQ", 931:"H[W[L[SPLFWF",
+  932:"JZLFXF RR[RF", 933:"I[RQR[ RKFRQYF", 934:"G]R[RF RPITIWJYLZNZRYTWVTWPWMVKTJRJNKLMJPI",
+  935:"H\\KFY[ RYFK[", 936:"G]R[RF RHFJGKIKNLQMROSUSWRXQYNYIZG\\F", 937:"F^J[O[OWMVKTJQJLKIMGPFTFWGYIZLZQYTWVUWU[Z[",
+  938:"MWR[RF RN?O@NAM@N?NA RV?W@VAU@V?VA", 939:"I[RQR[ RKFRQYF RN?O@NAM@N?NA RV?W@VAU@V?VA", 940:"H]YMVWUYTZR[P[NZMYLVLRMONNPMRMTNUOVQWXXZZ[ RTEQH",
+  941:"IZPTNUMWMXNZP[T[VZ RRTPTNSMQMPNNPMTMVN RTEQH", 942:"I\\NMN[ RNOONQMTMVNWPWb RTEQH", 943:"MXRMRXSZU[ RTEQH",
+  944:"H[MMMXNZP[S[UZVYWWWPVNUM RNFOGNHMGNFNH RVFWGVHUGVFVH RT>QA", 945:"H]YMVWUYTZR[P[NZMYLVLRMONNPMRMTNUOVQWXXZZ[", 946:"H[SOUPVQWSWWVYUZS[P[NZMY RKbLaM_MINGPFSFUGVIVLUNSOQO",
+  947:"JZRYRb RLMMMNNRYWM", 948:"H[SMPMNNMOLQLWMYNZP[S[UZVYWWWQVOUNSMPLNKMINGPFTFVG", 949:"IZPTNUMWMXNZP[T[VZ RRTPTNSMQMPNNPMTMVN",
+  950:"HZMFWFPMNPMSMWNYOZQ[S[U\\V^V_UaSbRb", 951:"I\\NMN[ RNOONQMTMVNWPWb", 952:"H[LPWP RPFSFUGVHWKWVVYUZS[P[NZMYLVLKMHNGPF",
+  953:"MXRMRXSZU[", 954:"IZNMN[ RPSV[ RVMNU", 955:"JZRMM[ RMFOFPGRMW[",
+  956:"H^MMMb RWXXZZ[ RMXNZP[T[VZWXWM", 957:"J[MMR[WPWOVM", 958:"HZMFWF RQFOGNINLONQOUO RQOOPNQMSMWNYOZQ[S[U\\V^V_UaSbRb",
+  959:"H[P[NZMYLWLQMONNPMSMUNVOWQWWVYUZS[P[", 960:"F]VMV[ ROMOXNZL[ RZMMMKNJP", 961:"H\\MbMQNOONQMTMVNWOXQXWWYVZT[Q[OZMX",
+  962:"HZVNTMPMNNMOLQLWMYNZP[S[U\\V^V_UaSb", 963:"H\\YMPMNNMOLQLWMYNZP[S[UZVYWWWQVOUNSM", 964:"H\\LPMNOMXM RRMRXSZU[",
+  965:"H[MMMXNZP[S[UZVYWWWPVNUM", 966:"G]MMLNKPKVLXNZP[T[VZXXYVYPXNVMUMSNRPRb", 967:"IZWMLb RLMNNOPT_UaWb",
+  968:"G]RMRb RKMKVLXNZP[T[VZXXYVYM", 969:"G]RTRX RMMLNKPKXLZN[O[QZRXSZU[V[XZYXYPXNWM", 8211:"LXVTNT",
+  8212:"F^IT[T", 8216:"MWQGQFRDSC", 8217:"MWSFSGRIQJ",
+  8220:"JZUGUFVDWC RMGMFNDOC", 8221:"JZOFOGNIMJ RWFWGVIUJ", 8226:"E_PQPU RPQRPTQUSTURVPUOSPQ RPRRPTR RPTRVTT RQUQQ RRPRV RSUSQ RTQTU",
+  8230:"MkRYSZR[QZRYR[ R\\Y]Z\\[[Z\\Y\\[ RfYgZf[eZfYf[", 8364:"F[HSQS RHNTN RWYVZS[Q[NZLXKVJRJOKKLINGQFSFVGWH", 8592:"E_ZSJS RNWJSNO",
+  8593:"E_NORKVO RR[RK", 8594:"E_JSZS RVWZSVO", 8595:"E_VWR[NW RRKR[",
+  8596:"E_JSZS RVWZSVO RNOJSNW", 8709:"C`G[\\F ROFTFXHZJ\\N\\SZWXYT[O[KYIWGSGNIJKHOF", 8722:"E_JSZS",
+  8734:"E_TQVPXQYSXUVVTUPQNPLQKSLUNVPUTQ", 8730:"IbMTQSS[bB", 8776:"E_JPKONNQOSQVRYQZP RJVKUNTQUSWVXYWZV",
+  8800:"E_JPZP RTMPY RZVJV", 8804:"E_ZVJPZJ RZZJZ", 8805:"E_JVZPJJ RJZZZ",
 });
 
-const _NATIVE_GLYPH_CACHE = new Map();
-function _getNativeStrokeGlyph(ch) {
-  if (_NATIVE_GLYPH_CACHE.has(ch)) return _NATIVE_GLYPH_CACHE.get(ch);
-  const def = Object.prototype.hasOwnProperty.call(NATIVE_STROKE_FONT_DEF, ch)
-    ? NATIVE_STROKE_FONT_DEF[ch]
-    : (Object.prototype.hasOwnProperty.call(NATIVE_STROKE_FONT_DEF, ch.toUpperCase())
-      ? NATIVE_STROKE_FONT_DEF[ch.toUpperCase()]
-      : null);
-  if (!def) {
-    _NATIVE_GLYPH_CACHE.set(ch, null);
-    return null;
-  }
+const _NEWSTROKE_GLYPH_CACHE = new Map();
+function _decodeNewstrokeEntry(rawStr) {
+  if (!rawStr || rawStr.length < 2) return null;
+  const startX = (rawStr.charCodeAt(0) - 82) * NEWSTROKE_SCALE;
+  const endX = (rawStr.charCodeAt(1) - 82) * NEWSTROKE_SCALE;
+  const adv = Math.max(0, endX - startX);
   const segs = [];
-  for (let pi = 1; pi < def.length; pi++) {
-    const rawPts = def[pi].split(' ');
-    for (let i = 0; i + 1 < rawPts.length; i++) {
-      const a = rawPts[i].split(',');
-      const b = rawPts[i + 1].split(',');
-      segs.push([parseFloat(a[0]), parseFloat(a[1]), parseFloat(b[0]), parseFloat(b[1])]);
+  let hasPrev = false;
+  let px = 0, py = 0;
+  for (let i = 2; i + 1 < rawStr.length; i += 2) {
+    const c0 = rawStr.charCodeAt(i);
+    const c1 = rawStr.charCodeAt(i + 1);
+    if (c0 === 32 && c1 === 82) {
+      // " R" = pen up
+      hasPrev = false;
+      continue;
     }
+    const nx = (c0 - 82) * NEWSTROKE_SCALE - startX;
+    const ny = -(c1 - 82 + NEWSTROKE_Y_OFFSET) * NEWSTROKE_SCALE;
+    if (hasPrev) segs.push([px, py, nx, ny]);
+    px = nx;
+    py = ny;
+    hasPrev = true;
   }
-  const out = { adv: def[0], segs };
-  _NATIVE_GLYPH_CACHE.set(ch, out);
+  return { adv, segs };
+}
+
+function _getNewstrokeGlyph(ch) {
+  if (_NEWSTROKE_GLYPH_CACHE.has(ch)) return _NEWSTROKE_GLYPH_CACHE.get(ch);
+  let cp = ch.codePointAt(0);
+  if (cp === 0x2126) cp = 0x03A9; // OHM SIGN -> GREEK CAPITAL LETTER OMEGA
+  if (cp === 0x00A0) cp = 0x0020; // NBSP -> SPACE
+  let rawStr = null;
+  if (cp >= 0x20 && cp <= 0x7E) rawStr = NEWSTROKE_ASCII[cp - 0x20];
+  else if (cp >= 0xA0 && cp <= 0xFF) rawStr = NEWSTROKE_LATIN1[cp - 0xA0];
+  else if (Object.prototype.hasOwnProperty.call(NEWSTROKE_EXT, cp)) rawStr = NEWSTROKE_EXT[cp];
+  else rawStr = NEWSTROKE_ASCII[0x3F - 0x20]; // "?" fallback (matches KiCad stroke_font.cpp)
+  const out = _decodeNewstrokeEntry(rawStr);
+  _NEWSTROKE_GLYPH_CACHE.set(ch, out);
   return out;
 }
 
@@ -249,21 +260,20 @@ function renderStrokeTextSegments(text, x, y, opts = {}) {
   if (!raw) return [];
   const sx = Math.max(0.05, Number(opts.sizeX ?? opts.size ?? 1.2));
   const sy = Math.max(0.05, Number(opts.sizeY ?? opts.size ?? sx));
-  const thick = Math.max(0.02, Number(opts.thickness ?? Math.min(sx, sy) * 0.15));
+  const thick = Math.max(0.02, Number(opts.thickness ?? Math.min(sx, sy) * 0.125));
   const angleRad = ((Number(opts.angleDeg) || 0) * Math.PI) / 180;
   const mirror = Boolean(opts.mirror);
+  const italic = Boolean(opts.italic);
   const hAlign = opts.hAlign || 'center'; // 'left' | 'center' | 'right'
   const vAlign = opts.vAlign || 'center'; // 'top' | 'center' | 'bottom'
   const netIdx = opts.netIdx != null ? opts.netIdx : -1;
 
   const lines = raw.split(/\r?\n/);
-  // Calibrated horizontal factor so mixed/upper strings match KiCad Newstroke & EAGLE vector width
-  const gx = (sx / 10) * 1.18;
-  const gy = sy / 10;
-  // KiCad Newstroke default vertical pitch is ~1.62 * capHeight
-  const lineH = sy * (Number(opts.lineSpacing) || 1.62);
-  const totalH = (lines.length - 1) * lineH + sy;
-  const yStart = vAlign === 'top' ? -sy : vAlign === 'bottom' ? totalH - sy : totalH * 0.5 - sy;
+  const capH = sy * (20 / 21);
+  // KiCad default interline factor (~1.60 * sizeY)
+  const lineH = sy * (Number(opts.lineSpacing) || 1.60);
+  const totalH = (lines.length - 1) * lineH + capH;
+  const yStart = vAlign === 'top' ? -capH : vAlign === 'bottom' ? (lines.length - 1) * lineH : totalH * 0.5 - capH;
   const cos = Math.cos(angleRad), sin = Math.sin(angleRad);
   const segs = [];
 
@@ -271,30 +281,52 @@ function renderStrokeTextSegments(text, x, y, opts = {}) {
     const line = lines[li];
     const glyphs = [];
     let lineW = 0;
-    for (let ci = 0; ci < line.length; ci++) {
-      const ch = line[ci];
-      const g = _getNativeStrokeGlyph(ch);
+    let charCount = 0;
+    let lastWasDrawable = false;
+    for (const ch of line) {
+      if (ch === '\t') {
+        const nextCol = (Math.floor(charCount / 4) + 1) * 4;
+        lineW = Math.max(lineW, nextCol * sx);
+        charCount = nextCol;
+        lastWasDrawable = false;
+        continue;
+      }
+      if (ch === ' ' || ch === '\u00A0') {
+        lineW += NEWSTROKE_SPACE_ADV * sx;
+        charCount++;
+        lastWasDrawable = false;
+        continue;
+      }
+      const g = _getNewstrokeGlyph(ch);
       if (!g) {
-        if (ch === ' ') {
-          glyphs.push({ g: null, xOff: lineW });
-          lineW += 4.6 * gx;
-        }
+        charCount++;
+        lastWasDrawable = false;
         continue;
       }
       glyphs.push({ g, xOff: lineW });
-      lineW += g.adv * gx;
+      lineW += g.adv * sx;
+      charCount++;
+      lastWasDrawable = g.segs.length > 0;
+    }
+    if (lastWasDrawable && lineW > NEWSTROKE_INTER_CHAR * sx) {
+      lineW -= NEWSTROKE_INTER_CHAR * sx;
     }
     const xStart = hAlign === 'left' ? 0 : hAlign === 'right' ? -lineW : -lineW * 0.5;
     const lyOff = yStart - li * lineH;
     for (let ci = 0; ci < glyphs.length; ci++) {
       const item = glyphs[ci];
-      if (!item.g) continue;
       const lxOff = xStart + item.xOff;
       const gSegs = item.g.segs;
       for (let si = 0; si < gSegs.length; si++) {
         const s = gSegs[si];
-        let lx1 = lxOff + s[0] * gx, ly1 = lyOff + s[1] * gy;
-        let lx2 = lxOff + s[2] * gx, ly2 = lyOff + s[3] * gy;
+        let ox1 = s[0] * sx, oy1 = s[1] * sy;
+        let ox2 = s[2] * sx, oy2 = s[3] * sy;
+        if (italic) {
+          ox1 += oy1 * NEWSTROKE_ITALIC_TILT;
+          ox2 += oy2 * NEWSTROKE_ITALIC_TILT;
+        }
+        let lx1 = lxOff + ox1, ly1 = lyOff + oy1;
+        let lx2 = lxOff + ox2, ly2 = lyOff + oy2;
         if (mirror) { lx1 = -lx1; lx2 = -lx2; }
         const wx1 = roundNum(x + lx1 * cos - ly1 * sin);
         const wy1 = roundNum(y + lx1 * sin + ly1 * cos);

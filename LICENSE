@@ -200,16 +200,16 @@
    See the License for the specific language governing permissions and
    limitations under the License.
 
-First-Party Notices:
-
-- xprobe Native CAD Vector Font (source/vendor/native_cad/00_common.js, viewer/vendor/native_cad.js)
-  Copyright 2026 Viktar Hryhoryeu (contact@jackdojade.top).
-  xprobe includes a new internal vector font for native CAD silkscreen and assembly text.
-  It contains printable ASCII characters, lowercase letters with descenders, and symbols (deg, micro, ohm).
-  Licensed under the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0).
-  xprobe does not include third-party vector font files or GPL font data.
-
 Third-Party Notices:
+
+- Newstroke Vector Stroke Font (source/vendor/native_cad/00_common.js, viewer/vendor/native_cad.js)
+  Author: Vladimir Uryvaev (http://vovanium.ru/sledy/newstroke/en).
+  Public domain dedication: CC0 1.0 Universal (CC0-1.0) (https://creativecommons.org/publicdomain/zero/1.0/).
+  Included subset: Basic Latin (U+0020..U+007E), Latin-1 Supplement (U+00A0..U+00FF),
+  Greek (U+0391..U+03C9), and 22 EDA punctuation, arrow, and math symbols.
+  Compared with fontobene/fontobene-fonts newstroke.bene (CC0-1.0).
+  GPL wrapper code, Source Han Sans CJK glyphs, Autodesk EAGLE Vector Font data,
+  and Cadence Allegro ansifont.dat data are not included.
 
 - Mozilla PDF.js v4.10.38 (source/vendor/pdf.min.mjs, source/vendor/pdf.worker.min.mjs, viewer/vendor/pdf.min.mjs, viewer/vendor/pdf.worker.min.mjs)
   Copyright Mozilla Foundation.

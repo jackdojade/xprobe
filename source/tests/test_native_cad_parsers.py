@@ -800,12 +800,74 @@ class NativeCadParserRegistryTests(unittest.TestCase):
         for ext in (".kicad_sch", ".kicad_pcb", ".sch", ".lib", ".brd", ".mcm", ".dra", ".esch", ".epcb", ".dsn", ".DSN"):
             self.assertIn(ext, ui_src, f"Missing {ext} in viewer_ui.py")
         self.assertIn("Native CAD pair", ui_src)
-        self.assertIn("Native CAD Vector Font", ui_src)
+        self.assertIn("Newstroke Vector Stroke Font", ui_src)
+        self.assertIn("CC0 1.0 Universal", ui_src)
+        self.assertNotIn("Native CAD Vector Font", ui_src)
         self.assertIn("sniffNativeCadFormat", ui_src)
+
+        common_src = (REPO_ROOT / "source" / "vendor" / "native_cad" / "00_common.js").read_text(encoding="utf-8")
+        self.assertIn("NEWSTROKE_ASCII", common_src)
+        self.assertIn("CC0 1.0 Universal", common_src)
+        self.assertNotIn("NATIVE_STROKE_FONT_DEF", common_src)
 
         readme = README_MD.read_text(encoding="utf-8")
         for tok in (".kicad_sch", ".kicad_pcb", ".sch", ".lib", ".brd", ".mcm", ".dra", ".esch", ".epcb", ".dsn", ".DSN"):
             self.assertIn(tok, readme, f"Missing {tok} in README.md")
+
+    def test_newstroke_font_renders_ascii_latin1_greek_and_italic(self) -> None:
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is required for JS font rendering tests")
+        script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const assert = require('assert');
+const code = fs.readFileSync(process.argv[1], 'utf8');
+const sb = {
+  console, Math, Number, String, Array, Object, Map, Set, Boolean, Error,
+  __XPROBE_NATIVE_CAD__: { helpers: {}, registerParser: () => {} },
+};
+sb.global = sb;
+vm.createContext(sb);
+vm.runInContext(code, sb, { filename: '00_common.js' });
+
+const segsA = sb.renderStrokeTextSegments('A', 0, 0, { size: 10, hAlign: 'left', vAlign: 'bottom' });
+assert(segsA.length >= 2, 'Expected segments for A');
+const ysA = segsA.flatMap((s) => [s[1], s[3]]);
+assert(Math.max(...ysA) > 9.0 && Math.max(...ysA) <= 10.1, `Unexpected cap height for A: ${Math.max(...ysA)}`);
+assert(Math.min(...ysA) >= -0.6 && Math.min(...ysA) <= 0.1, `Unexpected baseline for A: ${Math.min(...ysA)}`);
+
+// Italic leans upper vertices to the right (+x)
+const segsI = sb.renderStrokeTextSegments('I', 0, 0, { size: 10, hAlign: 'left', vAlign: 'bottom', italic: true });
+const topPt = segsI.flatMap((s) => [[s[0], s[1]], [s[2], s[3]]]).sort((a, b) => b[1] - a[1])[0];
+const botPt = segsI.flatMap((s) => [[s[0], s[1]], [s[2], s[3]]]).sort((a, b) => a[1] - b[1])[0];
+assert(topPt[0] > botPt[0] + 0.8, `Expected italic slant right, got top=${topPt} bot=${botPt}`);
+
+// Symbols: degree, micro/mu, Ohm/OHM SIGN, Latin-1, arrows
+for (const ch of ['g', '°', 'µ', 'μ', 'Ω', 'Ω', 'ä', '±', '→']) {
+  const s = sb.renderStrokeTextSegments(ch, 0, 0, { size: 2 });
+  assert(s.length > 0, `Missing Newstroke glyph segments for ${ch}`);
+}
+// Lowercase descender dips below baseline
+const segsG = sb.renderStrokeTextSegments('g', 0, 0, { size: 10, hAlign: 'left', vAlign: 'bottom' });
+const minYG = Math.min(...segsG.flatMap((s) => [s[1], s[3]]));
+assert(minYG < -3.0, `Expected descender for g below -3.0, got ${minYG}`);
+
+// Unknown CJK char falls back to '?' (same segment count as '?')
+const segsQ = sb.renderStrokeTextSegments('?', 0, 0, { size: 2 });
+const segsU = sb.renderStrokeTextSegments('漢', 0, 0, { size: 2 });
+assert.strictEqual(segsU.length, segsQ.length, 'Expected unknown glyph to fall back to ?');
+
+// Multiline ordering: line 1 above line 2
+const segsML = sb.renderStrokeTextSegments('H\nH', 0, 0, { size: 10, vAlign: 'center' });
+const midYs = segsML.map((s) => (s[1] + s[3]) * 0.5);
+assert(Math.max(...midYs) - Math.min(...midYs) > 12, 'Expected vertical separation across lines');
+
+console.log(JSON.stringify({ ok: true }));
+"""
+        common_js = REPO_ROOT / "source" / "vendor" / "native_cad" / "00_common.js"
+        proc = subprocess.run([node, "-e", script, str(common_js)], capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, f"stderr:\n{proc.stderr}\nstdout:\n{proc.stdout}")
 
 
 if __name__ == "__main__":

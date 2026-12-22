@@ -994,6 +994,8 @@ function parseEaglePcbText(text, fileName) {
     }
     const sz = Math.max(0.15, size || 1.27);
     const thick = Math.max(0.04, sz * ((ratio || 10) / 100));
+    // Autodesk EAGLE's built-in Vector Font is proprietary (not bundled).
+    // Render text using KiCad's CC0-1.0 Newstroke single-stroke font fallback.
     const segs = renderStrokeTextSegments(text, x, y, {
       size: sz,
       thickness: thick,

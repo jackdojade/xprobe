@@ -248,16 +248,17 @@ License, Version 2.0 grant (Section 6).
 
 
 ================================================================================
-First-Party Asset Note: xprobe Native CAD Vector Font — Apache License, Version 2.0
+8. Newstroke Vector Stroke Font — CC0 1.0 Universal (CC0-1.0)
 ================================================================================
 
-Files:
-  - source/vendor/native_cad/00_common.js
-  - viewer/vendor/native_cad.js
+Files: source/vendor/native_cad/00_common.js, viewer/vendor/native_cad.js
+Author: Vladimir Uryvaev (http://vovanium.ru/sledy/newstroke/en)
+Reference: https://github.com/fontobene/fontobene-fonts/blob/master/newstroke.bene
+License: CC0 1.0 Universal (https://creativecommons.org/publicdomain/zero/1.0/)
 
-Copyright 2026 Viktar Hryhoryeu (contact@jackdojade.top).
-xprobe includes a new internal vector font for native CAD silkscreen and
-assembly text. It contains printable ASCII characters, lowercase letters with
-descenders, and symbols (deg, micro, ohm). The Apache License, Version 2.0
-applies to this vector font (see the accompanying LICENSE file).
-xprobe does not include third-party vector font files or GPL font data.
+This font is in the public domain. You can make copies of this font, change it,
+and supply it with no restriction (for commercial purposes also). Subset: Basic
+Latin, Latin-1 Supplement, Greek (U+0391..U+03C9), and 22 EDA symbols. Source
+Han Sans CJK glyphs are not included. Proprietary Autodesk EAGLE Vector Font
+and Cadence Allegro ansifont.dat are not included. Non-embedded text uses
+Newstroke.
