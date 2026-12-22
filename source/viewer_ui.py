@@ -4518,6 +4518,79 @@ window.initAccessibleTablist = initAccessibleTablist;
         gridInsert(lyr._padGrid, lyr._largePads, pi, p[0] - hw, p[1] - hw, p[0] + hw, p[1] + hw, 16);
       }
       lyr._maxPadR = maxPadR;
+
+      // Ordered polarity steps metadata (only populated when layer has negative/clear steps)
+      if (lyr.polarity_steps && lyr.polarity_steps.length) {
+        let darkPolyCursor = 0;
+        for (let si = 0; si < lyr.polarity_steps.length; si++) {
+          const step = lyr.polarity_steps[si];
+          const isClear = step.polarity === 'N';
+          let sMinX = Infinity, sMinY = Infinity, sMaxX = -Infinity, sMaxY = -Infinity;
+          const expandStep = (x0, y0, x1, y1) => {
+            if (x0 < sMinX) sMinX = x0;
+            if (y0 < sMinY) sMinY = y0;
+            if (x1 > sMaxX) sMaxX = x1;
+            if (y1 > sMaxY) sMaxY = y1;
+          };
+          if (step.polys && step.polys.length) {
+            for (let pi = 0; pi < step.polys.length; pi++) {
+              const poly = step.polys[pi];
+              let px0 = Infinity, py0 = Infinity, px1 = -Infinity, py1 = -Infinity;
+              for (const contour of poly.c || []) {
+                const pts = contour.pts;
+                if (!pts) continue;
+                for (let k = 0; k < pts.length; k++) {
+                  const x = pts[k][0], y = pts[k][1];
+                  if (x < px0) px0 = x;
+                  if (x > px1) px1 = x;
+                  if (y < py0) py0 = y;
+                  if (y > py1) py1 = y;
+                }
+              }
+              if (!isFinite(px0)) { px0 = 0; py0 = 0; px1 = 0; py1 = 0; }
+              poly._bbox = [px0, py0, px1, py1];
+              poly._bw = px1 - px0;
+              poly._bh = py1 - py0;
+              poly._path = null;
+              if (!isClear) {
+                poly._stepIdx = si;
+                if (darkPolyCursor < polys.length) polys[darkPolyCursor]._stepIdx = si;
+                darkPolyCursor++;
+              } else {
+                expandStep(px0, py0, px1, py1);
+              }
+            }
+          }
+          if (step.arcs && step.arcs.length) {
+            step._arcMeta = new Array(step.arcs.length);
+            for (let ai = 0; ai < step.arcs.length; ai++) {
+              const arc = step.arcs[ai];
+              const [xs, ys, xe, ye, xc, yc, cw, width] = arc;
+              const r = Math.hypot(xs - xc, ys - yc);
+              const hw = (width || 0.1) * 0.5;
+              const fullCircle = Math.hypot(xs - xe, ys - ye) < 1e-6;
+              const sa = fullCircle ? 0 : Math.atan2(ys - yc, xs - xc);
+              const ea = fullCircle ? Math.PI * 2 : Math.atan2(ye - yc, xe - xc);
+              const x0 = xc - r - hw, y0 = yc - r - hw, x1 = xc + r + hw, y1 = yc + r + hw;
+              step._arcMeta[ai] = { r, sa, ea, acw: cw !== 0, x0, y0, x1, y1 };
+              if (isClear) expandStep(x0, y0, x1, y1);
+            }
+          }
+          if (isClear) {
+            for (let pi = 0; pi < (step.pads ? step.pads.length : 0); pi++) {
+              const p = step.pads[pi];
+              const hw = Math.max(p[3], p[4]) * 0.5;
+              expandStep(p[0] - hw, p[1] - hw, p[0] + hw, p[1] + hw);
+            }
+            for (let li = 0; li < (step.lines ? step.lines.length : 0); li++) {
+              const seg = step.lines[li];
+              const hw = (seg[4] || 0.1) * 0.5;
+              expandStep(Math.min(seg[0], seg[2]) - hw, Math.min(seg[1], seg[3]) - hw, Math.max(seg[0], seg[2]) + hw, Math.max(seg[1], seg[3]) + hw);
+            }
+            step._bbox = isFinite(sMinX) ? [sMinX, sMinY, sMaxX, sMaxY] : null;
+          }
+        }
+      }
     }
 
     // Compute full-board overview bitmap geometry and reset caches
@@ -7164,6 +7237,227 @@ window.initAccessibleTablist = initAccessibleTablist;
   const pcbHiResCanvas = document.createElement('canvas');
   const pcbHiResStaging = document.createElement('canvas');
   const pcbHiResStagingCtx = pcbHiResStaging.getContext('2d', { alpha: false });
+  let pcbHiResScratch = null;
+  let pcbHiResScratchCtx = null;
+
+  function getPcbHiResScratch(w, h) {
+    if (!pcbHiResScratch) {
+      pcbHiResScratch = document.createElement('canvas');
+      pcbHiResScratchCtx = pcbHiResScratch.getContext('2d');
+    }
+    if (pcbHiResScratch.width !== w) pcbHiResScratch.width = w;
+    if (pcbHiResScratch.height !== h) pcbHiResScratch.height = h;
+    return { canvas: pcbHiResScratch, ctx: pcbHiResScratchCtx };
+  }
+
+  function layerHasPolarityComposite(lyr) {
+    return Boolean(lyr && (lyr.polarity === 'N' || (lyr.polarity_steps && lyr.polarity_steps.length > 0)));
+  }
+
+  function fillBoardProfileWorld(ctx) {
+    const prof = CP_DATA?.pcb?.profile;
+    if (prof && prof.length) {
+      ctx.beginPath();
+      let hasPts = false;
+      for (let i = 0; i < prof.length; i++) {
+        const pts = prof[i]?.pts;
+        if (!pts || pts.length < 3) continue;
+        ctx.moveTo(pts[0][0], pts[0][1]);
+        for (let k = 1; k < pts.length; k++) ctx.lineTo(pts[k][0], pts[k][1]);
+        ctx.closePath();
+        hasPts = true;
+      }
+      if (hasPts) {
+        ctx.fill('evenodd');
+        return;
+      }
+    }
+    const bb = CP_DATA?.pcb?.bbox;
+    if (bb && bb.length >= 4) {
+      ctx.fillRect(bb[0], bb[1], bb[2] - bb[0], bb[3] - bb[1]);
+    }
+  }
+
+  function drawStepArcsWorld(ctx, step, opts, isClear) {
+    const arcs = step.arcs;
+    if (!arcs || !arcs.length) return;
+    const metas = step._arcMeta;
+    const scale = opts.scale;
+    const minLineWorld = opts.minLineWorld;
+    const hasCull = opts.wxMin !== undefined;
+    const skipSelSet = (!isClear && opts.skipSelSet && opts.skipSelSet.size > 0) ? opts.skipSelSet : null;
+    ctx.strokeStyle = isClear ? '#000000' : opts.primColor;
+    ctx.globalAlpha = isClear ? 1.0 : opts.trackAlpha;
+    ctx.lineCap = 'round';
+    for (let ai = 0; ai < arcs.length; ai++) {
+      const arc = arcs[ai];
+      if (!isClear) {
+        const nidx = arc[8];
+        if (!opts.ignoreNetFilter && !isNetVisibleFast(nidx)) continue;
+        if (skipSelSet && skipSelSet.has(nidx)) continue;
+      }
+      let m = metas ? metas[ai] : null;
+      if (!m) {
+        const [xs, ys, xe, ye, xc, yc, cw, width] = arc;
+        const r = Math.hypot(xs - xc, ys - yc);
+        const hw = (width || 0.1) * 0.5;
+        const fullCircle = Math.hypot(xs - xe, ys - ye) < 1e-6;
+        m = {
+          r,
+          sa: fullCircle ? 0 : Math.atan2(ys - yc, xs - xc),
+          ea: fullCircle ? Math.PI * 2 : Math.atan2(ye - yc, xe - xc),
+          acw: cw !== 0,
+          x0: xc - r - hw, y0: yc - r - hw, x1: xc + r + hw, y1: yc + r + hw,
+        };
+      }
+      if (m.r * scale < 0.2) continue;
+      if (hasCull && (m.x1 < opts.wxMin || m.x0 > opts.wxMax || m.y1 < opts.wyMin || m.y0 > opts.wyMax)) continue;
+      ctx.lineWidth = arc[7] > minLineWorld ? arc[7] : minLineWorld;
+      ctx.beginPath();
+      ctx.arc(arc[4], arc[5], m.r, m.sa, m.ea, m.acw);
+      ctx.stroke();
+    }
+  }
+
+  function drawClearStepPrimitives(ctx, step, scale, minLineWorld, wxMin, wyMin, wxMax, wyMax) {
+    const hasCull = wxMin !== undefined;
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.globalAlpha = 1.0;
+    ctx.fillStyle = '#000000';
+    ctx.strokeStyle = '#000000';
+    ctx.lineCap = 'round';
+    if (step.polys && step.polys.length) {
+      for (let pi = 0; pi < step.polys.length; pi++) {
+        const poly = step.polys[pi];
+        const bb = poly._bbox;
+        if (hasCull && bb && (bb[2] < wxMin || bb[0] > wxMax || bb[3] < wyMin || bb[1] > wyMax)) continue;
+        fillWorldPoly(ctx, poly);
+      }
+    }
+    if (step.lines && step.lines.length) {
+      for (let li = 0; li < step.lines.length; li++) {
+        const seg = step.lines[li];
+        const hw = (seg[4] || 0.1) * 0.5;
+        if (hasCull && (Math.max(seg[0], seg[2]) + hw < wxMin || Math.min(seg[0], seg[2]) - hw > wxMax ||
+            Math.max(seg[1], seg[3]) + hw < wyMin || Math.min(seg[1], seg[3]) - hw > wyMax)) continue;
+        ctx.lineWidth = seg[4] > minLineWorld ? seg[4] : minLineWorld;
+        ctx.beginPath();
+        ctx.moveTo(seg[0], seg[1]);
+        ctx.lineTo(seg[2], seg[3]);
+        ctx.stroke();
+      }
+    }
+    if (step.arcs && step.arcs.length) {
+      drawStepArcsWorld(ctx, step, { scale, minLineWorld, wxMin, wyMin, wxMax, wyMax }, true);
+    }
+    if (step.pads && step.pads.length) {
+      drawWorldPadsRange(ctx, step.pads, 0, step.pads.length, scale, false, false, wxMin, wyMin, wxMax, wyMax, null, true);
+    }
+  }
+
+  function renderCompositeLayerSteps(ctx, lyr, opts) {
+    const hasCull = opts.wxMin !== undefined;
+    const subPxPoly = opts.subPxPoly || 0;
+    const subPxLine = opts.subPxLine || 0;
+    const minLineWorld = opts.minLineWorld;
+    const skipSelSet = (opts.skipSelSet && opts.skipSelSet.size > 0) ? opts.skipSelSet : null;
+
+    if (lyr.polarity === 'N' && (opts.ignoreObjectFilters || state.objects.zones)) {
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.globalAlpha = opts.zoneAlpha;
+      ctx.fillStyle = opts.zoneFillColor;
+      fillBoardProfileWorld(ctx);
+    }
+
+    const steps = (lyr.polarity_steps && lyr.polarity_steps.length)
+      ? lyr.polarity_steps
+      : [{ polarity: 'P', pads: lyr.pads || [], lines: lyr.lines || [], arcs: lyr.arcs || [], polys: lyr.polys || [] }];
+
+    for (let si = 0; si < steps.length; si++) {
+      const step = steps[si];
+      if (step.polarity === 'N') {
+        drawClearStepPrimitives(ctx, step, opts.scale, minLineWorld, opts.wxMin, opts.wyMin, opts.wxMax, opts.wyMax);
+        continue;
+      }
+
+      ctx.globalCompositeOperation = 'source-over';
+
+      if ((opts.ignoreObjectFilters || state.objects.zones) && step.polys && step.polys.length) {
+        ctx.fillStyle = opts.zoneFillColor;
+        ctx.globalAlpha = opts.zoneAlpha;
+        for (let pi = 0; pi < step.polys.length; pi++) {
+          const poly = step.polys[pi];
+          if (!opts.ignoreNetFilter && !isNetVisibleFast(poly.n)) continue;
+          if (skipSelSet && skipSelSet.has(poly.n)) continue;
+          const bb = poly._bbox;
+          if (hasCull && bb && (bb[2] < opts.wxMin || bb[0] > opts.wxMax || bb[3] < opts.wyMin || bb[1] > opts.wyMax)) continue;
+          if (subPxPoly > 0 && poly._bw < subPxPoly && poly._bh < subPxPoly) continue;
+          fillWorldPoly(ctx, poly);
+        }
+      }
+
+      if ((opts.ignoreObjectFilters || state.objects.tracks) && step.lines && step.lines.length) {
+        ctx.strokeStyle = opts.primColor;
+        ctx.globalAlpha = opts.trackAlpha;
+        ctx.lineCap = 'round';
+        for (let li = 0; li < step.lines.length; li++) {
+          const seg = step.lines[li];
+          const nidx = seg[5];
+          if (!opts.ignoreNetFilter && !isNetVisibleFast(nidx)) continue;
+          if (skipSelSet && skipSelSet.has(nidx)) continue;
+          const hw = seg[4] * 0.5;
+          const x0 = seg[0] < seg[2] ? seg[0] : seg[2];
+          const x1 = seg[0] > seg[2] ? seg[0] : seg[2];
+          const y0 = seg[1] < seg[3] ? seg[1] : seg[3];
+          const y1 = seg[1] > seg[3] ? seg[1] : seg[3];
+          if (hasCull && (x1 + hw < opts.wxMin || x0 - hw > opts.wxMax || y1 + hw < opts.wyMin || y0 - hw > opts.wyMax)) continue;
+          if (subPxLine > 0 && (x1 - x0) < subPxLine && (y1 - y0) < subPxLine && seg[4] < subPxLine) continue;
+          ctx.lineWidth = seg[4] > minLineWorld ? seg[4] : minLineWorld;
+          ctx.beginPath();
+          ctx.moveTo(seg[0], seg[1]);
+          ctx.lineTo(seg[2], seg[3]);
+          ctx.stroke();
+        }
+      }
+
+      if ((opts.ignoreObjectFilters || state.objects.tracks) && step.arcs && step.arcs.length) {
+        drawStepArcsWorld(ctx, step, opts, false);
+      }
+
+      if (step.pads && step.pads.length) {
+        ctx.fillStyle = opts.primColor;
+        if (opts.isDrill) {
+          if (opts.ignoreObjectFilters || state.objects.vias) {
+            ctx.globalAlpha = opts.viaAlpha;
+            drawWorldPadsRange(ctx, step.pads, 0, step.pads.length, opts.scale, true, true, opts.wxMin, opts.wyMin, opts.wxMax, opts.wyMax, skipSelSet, opts.ignoreNetFilter);
+          }
+        } else {
+          const showPads = opts.ignoreObjectFilters || state.objects.pads;
+          const showVias = opts.ignoreObjectFilters || state.objects.vias;
+          if (showPads || showVias) {
+            const nonVias = showPads ? [] : null;
+            const vias = showVias ? [] : null;
+            for (let pi = 0; pi < step.pads.length; pi++) {
+              const p = step.pads[pi];
+              if (p[7] === 1) { if (vias) vias.push(p); }
+              else { if (nonVias) nonVias.push(p); }
+            }
+            if (nonVias && nonVias.length) {
+              ctx.globalAlpha = opts.padAlpha;
+              drawWorldPadsRange(ctx, nonVias, 0, nonVias.length, opts.scale, false, false, opts.wxMin, opts.wyMin, opts.wxMax, opts.wyMax, skipSelSet, opts.ignoreNetFilter);
+            }
+            if (vias && vias.length) {
+              ctx.globalAlpha = opts.viaAlpha;
+              drawWorldPadsRange(ctx, vias, 0, vias.length, opts.scale, false, true, opts.wxMin, opts.wyMin, opts.wxMax, opts.wyMax, skipSelSet, opts.ignoreNetFilter);
+            }
+          }
+        }
+      }
+    }
+
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1.0;
+  }
   const PCB_CACHE_OVERSCAN = 1.35;
   const PCB_CACHE_MAX_PX = 2560;
   const pcbCacheState = {
@@ -7215,6 +7509,12 @@ window.initAccessibleTablist = initAccessibleTablist;
     pcbHiResCanvas.height = 0;
     pcbHiResStaging.width = 0;
     pcbHiResStaging.height = 0;
+    if (pcbHiResScratch) {
+      pcbHiResScratch.width = 0;
+      pcbHiResScratch.height = 0;
+      pcbHiResScratch = null;
+      pcbHiResScratchCtx = null;
+    }
     pcbCacheState.valid = false;
   }
 
@@ -7264,14 +7564,14 @@ window.initAccessibleTablist = initAccessibleTablist;
     ].join('|');
   }
 
-  function drawWorldPadsRange(ctx, pads, startIdx, endIdx, scale, isDrill, isViaBatch, wxMin, wyMin, wxMax, wyMax, skipSelSet) {
+  function drawWorldPadsRange(ctx, pads, startIdx, endIdx, scale, isDrill, isViaBatch, wxMin, wyMin, wxMax, wyMax, skipSelSet, ignoreNetFilter = false) {
     if (!pads || startIdx >= endIdx) return endIdx;
     const minWorld = 1.0 / scale;
     const subPxWorld = 0.35 / scale;
     const simplePx = 1.8 / scale;
     const oblongRectPx = 3.5 / scale;
     const hasCull = wxMin !== undefined;
-    const hasFilter = skipSelSet && skipSelSet.size > 0;
+    const hasFilter = !ignoreNetFilter && skipSelSet && skipSelSet.size > 0;
     const DEG2RAD = Math.PI / 180;
 
     let hasCircles = false, hasRotRects = false, hasRings = false, hasDrillHoles = false;
@@ -7280,7 +7580,7 @@ window.initAccessibleTablist = initAccessibleTablist;
     for (let i = startIdx; i < endIdx; i++) {
       const p = pads[i];
       const nidx = p[6];
-      if (!isNetVisibleFast(nidx)) continue;
+      if (!ignoreNetFilter && !isNetVisibleFast(nidx)) continue;
       if (hasFilter && skipSelSet.has(nidx)) continue;
       const px = p[0], py = p[1], st = p[2], pw = p[3], ph = p[4], rotDeg = p[5];
       if (hasCull) {
@@ -7418,6 +7718,25 @@ window.initAccessibleTablist = initAccessibleTablist;
 
     ctx.save();
     setBoardOverviewTransform(ctx, ovGeom);
+
+    if (layerHasPolarityComposite(lyr)) {
+      renderCompositeLayerSteps(ctx, lyr, {
+        zoneFillColor: lyr.color,
+        primColor: lyr.color,
+        zoneAlpha: Math.min(1, 0.55 * state.objects.zonesAlpha),
+        trackAlpha: state.objects.tracksAlpha,
+        padAlpha: state.objects.padsAlpha,
+        viaAlpha: state.objects.viasAlpha,
+        scale,
+        minLineWorld,
+        subPxPoly,
+        subPxLine,
+        isDrill,
+      });
+      ctx.restore();
+      lyr._ovDone = true;
+      return true;
+    }
 
     // Phase 0: Simple polygons (batched 512 per fill)
     if (cur.phase === 0) {
@@ -7751,7 +8070,7 @@ window.initAccessibleTablist = initAccessibleTablist;
         for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
         ctx.closePath();
       }
-      if (state.objects.filledShapes) ctx.fill();
+      if (state.objects.filledShapes) ctx.fill('evenodd');
       ctx.stroke();
       ctx.restore();
     }
@@ -7936,7 +8255,7 @@ window.initAccessibleTablist = initAccessibleTablist;
         for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
         ctx.closePath();
       }
-      if (state.objects.filledShapes) ctx.fill();
+      if (state.objects.filledShapes) ctx.fill('evenodd');
       ctx.stroke();
     }
     ctx.restore();
@@ -8039,6 +8358,50 @@ window.initAccessibleTablist = initAccessibleTablist;
       const layerPolyCol = (state.netColorMode === 'highlighted')
         ? hexToGray(lyr.color, pAlpha * 0.7)
         : (isGray ? hexToGray(lyr.color, pAlpha) : hexToRgba(lyr.color, pAlpha));
+
+      if (job.phase === 0 && layerHasPolarityComposite(lyr)) {
+        const scratch = getPcbHiResScratch(pcbHiResStaging.width, pcbHiResStaging.height);
+        const sctx = scratch.ctx;
+        sctx.save();
+        sctx.setTransform(1, 0, 0, 1, 0, 0);
+        sctx.globalCompositeOperation = 'source-over';
+        sctx.globalAlpha = 1.0;
+        sctx.clearRect(0, 0, scratch.canvas.width, scratch.canvas.height);
+        sctx.setTransform(job.aMat, 0, 0, job.dMat, job.eMat, job.fMat);
+        renderCompositeLayerSteps(sctx, lyr, {
+          zoneFillColor: layerPolyCol,
+          primColor: layerCol,
+          zoneAlpha: 1.0,
+          trackAlpha: state.objects.tracksAlpha,
+          padAlpha: state.objects.padsAlpha,
+          viaAlpha: state.objects.viasAlpha,
+          scale,
+          minLineWorld,
+          subPxPoly,
+          subPxLine,
+          isDrill,
+          wxMin: job.wxMin,
+          wyMin: job.wyMin,
+          wxMax: job.wxMax,
+          wyMax: job.wyMax,
+          skipSelSet: job.hasNetSel ? job.selNetSet : null,
+        });
+        sctx.restore();
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.globalAlpha = 1.0;
+        ctx.drawImage(scratch.canvas, 0, 0);
+        ctx.restore();
+        job.layerIdx++;
+        job.phase = 0;
+        if (job.layerIdx < job.drawLayers.length && performance.now() - tStart >= budgetMs) {
+          ctx.restore();
+          hiResRafId = requestAnimationFrame(pumpHiResBuild);
+          return;
+        }
+        continue;
+      }
 
       if (job.phase === 0) {
         if (state.objects.zones && lyr.polys && lyr.polys.length) {
@@ -8496,17 +8859,66 @@ window.initAccessibleTablist = initAccessibleTablist;
         const hiStroke = (state.dimMode === 'dim' && !isActive) ? 'rgba(255, 255, 255, 0.95)' : '#FFFFFF';
 
         if (state.objects.zones && lyr._byNetPolys) {
-          pcbCtx.fillStyle = hiPolyColor;
-          for (const nidx of selNetSet) {
-            if (!isNetVisibleFast(nidx)) continue;
-            const polys = lyr._byNetPolys.get(nidx);
-            if (!polys) continue;
-            for (let pi = 0; pi < polys.length; pi++) {
-              if ((pi & 15) === 0 && performance.now() - hiStart > HI_BUDGET_MS) break;
-              const poly = polys[pi];
-              const bb = poly._bbox;
-              if (bb && (bb[2] < wxMin || bb[0] > wxMax || bb[3] < wyMin || bb[1] > wyMax)) continue;
-              fillWorldPoly(pcbCtx, poly);
+          if (lyr.polarity_steps && lyr.polarity_steps.length) {
+            const hiPolys = [];
+            for (const nidx of selNetSet) {
+              if (!isNetVisibleFast(nidx)) continue;
+              const polys = lyr._byNetPolys.get(nidx);
+              if (!polys) continue;
+              for (let pi = 0; pi < polys.length; pi++) {
+                const poly = polys[pi];
+                const bb = poly._bbox;
+                if (bb && (bb[2] < wxMin || bb[0] > wxMax || bb[3] < wyMin || bb[1] > wyMax)) continue;
+                hiPolys.push(poly);
+              }
+            }
+            if (hiPolys.length) {
+              const scratch = getPcbHiResScratch(pcbCanvas.width, pcbCanvas.height);
+              const sctx = scratch.ctx;
+              sctx.save();
+              sctx.setTransform(1, 0, 0, 1, 0, 0);
+              sctx.globalCompositeOperation = 'source-over';
+              sctx.globalAlpha = 1.0;
+              sctx.clearRect(0, 0, scratch.canvas.width, scratch.canvas.height);
+              sctx.setTransform(aMat, 0, 0, dMat, eMat, fMat);
+              for (let si = 0; si < lyr.polarity_steps.length; si++) {
+                const step = lyr.polarity_steps[si];
+                if (step.polarity === 'N') {
+                  drawClearStepPrimitives(sctx, step, scale, minHiLine, wxMin, wyMin, wxMax, wyMax);
+                } else if (step.polys && step.polys.length) {
+                  sctx.globalCompositeOperation = 'source-over';
+                  sctx.globalAlpha = 1.0;
+                  sctx.fillStyle = hiPolyColor;
+                  for (let pi = 0; pi < step.polys.length; pi++) {
+                    const poly = step.polys[pi];
+                    if (!selNetSet.has(poly.n) || !isNetVisibleFast(poly.n)) continue;
+                    const bb = poly._bbox;
+                    if (bb && (bb[2] < wxMin || bb[0] > wxMax || bb[3] < wyMin || bb[1] > wyMax)) continue;
+                    fillWorldPoly(sctx, poly);
+                  }
+                }
+              }
+              sctx.restore();
+              pcbCtx.save();
+              pcbCtx.setTransform(1, 0, 0, 1, 0, 0);
+              pcbCtx.globalCompositeOperation = 'source-over';
+              pcbCtx.globalAlpha = 1.0;
+              pcbCtx.drawImage(scratch.canvas, 0, 0);
+              pcbCtx.restore();
+            }
+          } else {
+            pcbCtx.fillStyle = hiPolyColor;
+            for (const nidx of selNetSet) {
+              if (!isNetVisibleFast(nidx)) continue;
+              const polys = lyr._byNetPolys.get(nidx);
+              if (!polys) continue;
+              for (let pi = 0; pi < polys.length; pi++) {
+                if ((pi & 15) === 0 && performance.now() - hiStart > HI_BUDGET_MS) break;
+                const poly = polys[pi];
+                const bb = poly._bbox;
+                if (bb && (bb[2] < wxMin || bb[0] > wxMax || bb[3] < wyMin || bb[1] > wyMax)) continue;
+                fillWorldPoly(pcbCtx, poly);
+              }
             }
           }
         }
@@ -9326,15 +9738,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       const checkPoly = (poly) => {
         const nidx = poly.n;
         if (!nidx || !nets[nidx] || nets[nidx] === '$NONE$' || !isNetVisibleFast(nidx)) return false;
-        const bb = poly._bbox;
-        if (bb && (px < bb[0] || px > bb[2] || py < bb[1] || py > bb[3])) return false;
-        let inside = false;
-        for (const contour of poly.c) {
-          if (contour.pts && contour.pts.length >= 3 && pointInPolygon(px, py, contour.pts)) {
-            inside = contour.i === 1 ? !inside : false;
-          }
-        }
-        return inside;
+        return isPointInLayerPoly(activeLyr, poly, px, py);
       };
       if (activeLyr._polyGrid && activeLyr._polyStamp) {
         const [cx, cy] = getCellRange(px, py, px, py);
@@ -9363,6 +9767,113 @@ window.initAccessibleTablist = initAccessibleTablist;
     }
 
     return null;
+  }
+
+  function pointInPadWorld(px, py, pad) {
+    const cx = pad[0], cy = pad[1], st = pad[2], w = pad[3], h = pad[4], rotDeg = pad[5] || 0;
+    let dx = px - cx, dy = py - cy;
+    const maxR = Math.max(w, h) * 0.5;
+    if (dx < -maxR || dx > maxR || dy < -maxR || dy > maxR) return false;
+    if (rotDeg) {
+      const rad = (rotDeg * Math.PI) / 180;
+      const c = Math.cos(rad), s = Math.sin(rad);
+      const rx = dx * c - dy * s;
+      const ry = dx * s + dy * c;
+      dx = rx; dy = ry;
+    }
+    const hw = w * 0.5, hh = h * 0.5;
+    if (st === 0) return dx * dx + dy * dy <= hw * hw;
+    if (st === 1) return Math.abs(dx) <= hw && Math.abs(dy) <= hh;
+    if (st === 3) {
+      const r2 = dx * dx + dy * dy;
+      return r2 <= hw * hw && r2 >= hh * hh;
+    }
+    if (w >= h) {
+      const halfSeg = (w - h) * 0.5;
+      const ex = dx - Math.max(-halfSeg, Math.min(halfSeg, dx));
+      return ex * ex + dy * dy <= hh * hh;
+    }
+    const halfSeg = (h - w) * 0.5;
+    const ey = dy - Math.max(-halfSeg, Math.min(halfSeg, dy));
+    return dx * dx + ey * ey <= hw * hw;
+  }
+
+  function pointNearArcWorld(px, py, arc) {
+    const xs = arc[0], ys = arc[1], xe = arc[2], ye = arc[3], xc = arc[4], yc = arc[5], cw = arc[6], w = arc[7];
+    const hw = (w || 0.1) * 0.5;
+    const r = Math.hypot(xs - xc, ys - yc);
+    const d = Math.hypot(px - xc, py - yc);
+    if (Math.abs(d - r) > hw) return false;
+    if (Math.hypot(xs - xe, ys - ye) < 1e-6) return true;
+    const twoPi = Math.PI * 2;
+    const norm = (a) => ((a % twoPi) + twoPi) % twoPi;
+    const sa = norm(Math.atan2(ys - yc, xs - xc));
+    const ea = norm(Math.atan2(ye - yc, xe - xc));
+    const pa = norm(Math.atan2(py - yc, px - xc));
+    const inSweep = cw
+      ? (sa >= ea ? (pa <= sa && pa >= ea) : (pa <= sa || pa >= ea))
+      : (ea >= sa ? (pa >= sa && pa <= ea) : (pa >= sa || pa <= ea));
+    if (inSweep) return true;
+    return Math.hypot(px - xs, py - ys) <= hw || Math.hypot(px - xe, py - ye) <= hw;
+  }
+
+  function isPointClearedAfterStep(lyr, px, py, afterStepIdx) {
+    const steps = lyr && lyr.polarity_steps;
+    if (!steps || !steps.length) return false;
+    for (let si = afterStepIdx + 1; si < steps.length; si++) {
+      const step = steps[si];
+      if (step.polarity !== 'N') continue;
+      const sbb = step._bbox;
+      if (sbb && (px < sbb[0] || px > sbb[2] || py < sbb[1] || py > sbb[3])) continue;
+      if (step.polys && step.polys.length) {
+        for (let pi = 0; pi < step.polys.length; pi++) {
+          const cp = step.polys[pi];
+          const bb = cp._bbox;
+          if (bb && (px < bb[0] || px > bb[2] || py < bb[1] || py > bb[3])) continue;
+          let inside = false;
+          for (const contour of cp.c || []) {
+            if (contour.pts && contour.pts.length >= 3 && pointInPolygon(px, py, contour.pts)) {
+              inside = contour.i === 1 ? !inside : false;
+            }
+          }
+          if (inside) return true;
+        }
+      }
+      if (step.pads && step.pads.length) {
+        for (let pi = 0; pi < step.pads.length; pi++) {
+          if (pointInPadWorld(px, py, step.pads[pi])) return true;
+        }
+      }
+      if (step.lines && step.lines.length) {
+        for (let li = 0; li < step.lines.length; li++) {
+          const seg = step.lines[li];
+          if (pointToSegDist(px, py, seg[0], seg[1], seg[2], seg[3]) <= (seg[4] || 0.1) * 0.5) return true;
+        }
+      }
+      if (step.arcs && step.arcs.length) {
+        for (let ai = 0; ai < step.arcs.length; ai++) {
+          if (pointNearArcWorld(px, py, step.arcs[ai])) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function isPointInLayerPoly(lyr, poly, px, py) {
+    const bb = poly._bbox;
+    if (bb && (px < bb[0] || px > bb[2] || py < bb[1] || py > bb[3])) return false;
+    let inside = false;
+    for (const contour of poly.c || []) {
+      if (contour.pts && contour.pts.length >= 3 && pointInPolygon(px, py, contour.pts)) {
+        inside = contour.i === 1 ? !inside : false;
+      }
+    }
+    if (!inside) return false;
+    if (lyr && lyr.polarity_steps && lyr.polarity_steps.length) {
+      const afterIdx = poly._stepIdx !== undefined ? poly._stepIdx : -1;
+      if (isPointClearedAfterStep(lyr, px, py, afterIdx)) return false;
+    }
+    return true;
   }
 
   function pointToSegDist(px, py, x1, y1, x2, y2) {
@@ -11698,6 +12209,26 @@ window.initAccessibleTablist = initAccessibleTablist;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
 
+    if (layerHasPolarityComposite(lyr)) {
+      renderCompositeLayerSteps(ctx, lyr, {
+        zoneFillColor: '#ffffff',
+        primColor: '#ffffff',
+        zoneAlpha: 1.0,
+        trackAlpha: 1.0,
+        padAlpha: 1.0,
+        viaAlpha: 1.0,
+        scale,
+        minLineWorld: minLineW,
+        subPxPoly: 0,
+        subPxLine: 0,
+        isDrill,
+        ignoreNetFilter: true,
+        ignoreObjectFilters: true,
+      });
+      ctx.restore();
+      return cv;
+    }
+
     // Polygons / Copper pours
     const sPolys = lyr._simplePolys;
     if (sPolys && sPolys.length) {
@@ -11881,6 +12412,33 @@ window.initAccessibleTablist = initAccessibleTablist;
     }
   }
 
+  function resolvePcb3dDrillSpan(lyr, drillStack) {
+    const topIdx = drillStack ? drillStack.topIdx : 0;
+    const botIdx = drillStack ? drillStack.botIdx : 1;
+    const zBot = drillStack ? drillStack.zBot : -0.8;
+    const zTop = drillStack ? drillStack.zTop : 0.8;
+    const fallback = { startIdx: topIdx, endIdx: botIdx, zStart: zBot, zEnd: zTop, isThrough: true };
+    if (!lyr || !drillStack || !drillStack.copperStackByName) return fallback;
+    const sName = String(lyr.start_layer || '').trim();
+    const eName = String(lyr.end_layer || '').trim();
+    if (!sName || !eName) return fallback;
+    const map = drillStack.copperStackByName;
+    const sEntry = map.get(sName) || map.get(sName.toLowerCase());
+    const eEntry = map.get(eName) || map.get(eName.toLowerCase());
+    if (!sEntry || !eEntry) return fallback;
+    const startIdx = Math.min(sEntry.idx, eEntry.idx);
+    const endIdx = Math.max(sEntry.idx, eEntry.idx);
+    const zStart = Math.min(sEntry.z, eEntry.z);
+    const zEnd = Math.max(sEntry.z, eEntry.z);
+    return {
+      startIdx,
+      endIdx,
+      zStart,
+      zEnd,
+      isThrough: startIdx === topIdx && endIdx === botIdx,
+    };
+  }
+
   function composePcb3dSideCanvas(side, sc) {
     const { texW, texH, boardBbox, maskCanvases, scratch1, scratch2 } = sc;
     let col = sc.compositeCanvas;
@@ -11900,13 +12458,20 @@ window.initAccessibleTablist = initAccessibleTablist;
     c1.clearRect(0, 0, texW, texH);
     const layers = CP_DATA?.pcb?.layers || [];
     const wantPrefix = side === 'top' ? 'top-' : 'bot-';
+    const surfaceIdx = sc.drillStack
+      ? (side === 'top' ? sc.drillStack.topIdx : sc.drillStack.botIdx)
+      : (side === 'top' ? 0 : 1);
 
     const findRole = (suffix) => layers.filter(l => get3dLayerRole(l) === (wantPrefix + suffix));
     const cuLyrs = findRole('copper').filter(l => is3dLayerVis(l.name) && maskCanvases.has(l.name));
     const maskLyrs = findRole('mask').filter(l => is3dLayerVis(l.name) && maskCanvases.has(l.name));
     const pasteLyrs = findRole('paste').filter(l => is3dLayerVis(l.name) && maskCanvases.has(l.name));
     const silkLyrs = findRole('silk').filter(l => is3dLayerVis(l.name) && maskCanvases.has(l.name));
-    const drillLyrs = layers.filter(l => l.group === 'drill' && is3dLayerVis(l.name) && maskCanvases.has(l.name));
+    const drillLyrs = layers.filter(l => {
+      if (l.group !== 'drill' || !is3dLayerVis(l.name) || !maskCanvases.has(l.name)) return false;
+      const span = resolvePcb3dDrillSpan(l, sc.drillStack);
+      return surfaceIdx >= span.startIdx && surfaceIdx <= span.endIdx;
+    });
 
     const clipped = v3dApplyProfileClip(c1, texW, texH, boardBbox);
 
@@ -12002,9 +12567,16 @@ window.initAccessibleTablist = initAccessibleTablist;
     c1.drawImage(v3dTintMask(mask, get3dLayerColor(lyr.name, V3D_VG_COLORS.innerPalette[0]), scratch1), 0, 0);
     if (clipped) c1.restore();
     const layers = CP_DATA?.pcb?.layers || [];
+    const innerEntry = sc.drillStack && sc.drillStack.copperStackByName
+      ? (sc.drillStack.copperStackByName.get(lyr.name) || sc.drillStack.copperStackByName.get(String(lyr.name || '').toLowerCase()))
+      : null;
+    const surfaceIdx = innerEntry ? innerEntry.idx : -1;
     for (const dl of layers) {
       if (dl.group === 'drill' && is3dLayerVis(dl.name) && maskCanvases.has(dl.name)) {
-        v3dClipCanvas(col, maskCanvases.get(dl.name), 'destination-out');
+        const span = resolvePcb3dDrillSpan(dl, sc.drillStack);
+        if (surfaceIdx < 0 || (surfaceIdx >= span.startIdx && surfaceIdx <= span.endIdx)) {
+          v3dClipCanvas(col, maskCanvases.get(dl.name), 'destination-out');
+        }
       }
     }
     return col;
@@ -12092,8 +12664,8 @@ window.initAccessibleTablist = initAccessibleTablist;
     const thick = Math.max(0.2, zTop - zBot);
     const mapXY = (x, y) => [x + align.offX, y * align.yFlip + align.offY];
 
-    // Cap default 3D PCB texture resolution to 2048px (respecting safeTexCap and gl.MAX_TEXTURE_SIZE)
-    const capLimit = v3d.safeTexCap > 0 ? Math.min(2048, v3d.safeTexCap) : 2048;
+    // Full 4096px texture resolution by default (respecting safeTexCap and gl.MAX_TEXTURE_SIZE)
+    const capLimit = v3d.safeTexCap > 0 ? Math.min(4096, v3d.safeTexCap) : 4096;
     const maxTex = Math.min(capLimit, gl.getParameter(gl.MAX_TEXTURE_SIZE) || capLimit);
     let texW, texH;
     if (bw >= bh) {
@@ -12169,6 +12741,22 @@ window.initAccessibleTablist = initAccessibleTablist;
       edgeMesh = { posBuf, normBuf, count: edgePos.length / 3, color: [0.48, 0.43, 0.29, 1.0] };
     }
 
+    // Copper stackup index/Z lookup for span-aware blind/buried via punching and barrel extrusion
+    const topCuLyrs = layers.filter(l => get3dLayerRole(l) === 'top-copper');
+    const botCuLyrs = layers.filter(l => get3dLayerRole(l) === 'bot-copper');
+    const botIdx = innerSheets.length + 1;
+    const copperStackByName = new Map();
+    const registerStackEntry = (name, idx, z) => {
+      if (!name) return;
+      const entry = { idx, z };
+      copperStackByName.set(name, entry);
+      copperStackByName.set(String(name).toLowerCase(), entry);
+    };
+    for (const tl of topCuLyrs) registerStackEntry(tl.name, 0, zTop);
+    for (let i = 0; i < innerSheets.length; i++) registerStackEntry(innerSheets[i].name, i + 1, innerSheets[i].z);
+    for (const bl of botCuLyrs) registerStackEntry(bl.name, botIdx, zBot);
+    const drillStack = { copperStackByName, topIdx: 0, botIdx, zTop, zBot };
+
     // Plated drill barrels (capped at 4000 unique holes for smooth 60fps WebGL)
     const barrelPos = [];
     const barrelNorm = [];
@@ -12178,11 +12766,16 @@ window.initAccessibleTablist = initAccessibleTablist;
     let barrelCount = 0;
     for (const lyr of layers) {
       if (lyr.group !== 'drill' || !lyr.pads) continue;
+      const span = resolvePcb3dDrillSpan(lyr, drillStack);
+      const bz0 = span.zStart;
+      const bz1 = span.zEnd;
+      if (Math.abs(bz1 - bz0) < 1e-4) continue;
+      const zKey = `${Math.round(bz0 * 1000)},${Math.round(bz1 * 1000)}`;
       for (let i = 0; i < lyr.pads.length && barrelCount < MAX_BARRELS; i++) {
         const p = lyr.pads[i];
         const d = Math.max(p[3] || 0, p[4] || 0);
         if (d < 0.08) continue;
-        const hk = `${Math.round(p[0] * 20)},${Math.round(p[1] * 20)}`;
+        const hk = `${Math.round(p[0] * 20)},${Math.round(p[1] * 20)},${zKey}`;
         if (seenHoles.has(hk)) continue;
         seenHoles.add(hk);
         const [hx, hy] = mapXY(p[0], p[1]);
@@ -12195,8 +12788,8 @@ window.initAccessibleTablist = initAccessibleTablist;
           const x0 = hx + c0 * r, y0 = hy + s0 * r;
           const x1 = hx + c1 * r, y1 = hy + s1 * r;
           barrelPos.push(
-            x0, y0, zBot,  x1, y1, zBot,  x1, y1, zTop,
-            x0, y0, zBot,  x1, y1, zTop,  x0, y0, zTop
+            x0, y0, bz0,  x1, y1, bz0,  x1, y1, bz1,
+            x0, y0, bz0,  x1, y1, bz1,  x0, y0, bz1
           );
           barrelNorm.push(
             -c0, -s0, 0,  -c1, -s1, 0,  -c1, -s1, 0,
@@ -12246,6 +12839,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       topVbo,
       botVbo,
       innerSheets,
+      drillStack,
       edgeMesh,
       barrelMesh,
       barrelCount,
@@ -12961,11 +13555,14 @@ window.initAccessibleTablist = initAccessibleTablist;
     const [xmin, ymin, xmax, ymax] = bbox;
     const bw = Math.max(1e-3, xmax - xmin);
     const bh = Math.max(1e-3, ymax - ymin);
-    const glMaxTex = gl ? (gl.getParameter(gl.MAX_TEXTURE_SIZE) || 1024) : 1024;
-    const safeOvCap = v3d.safeTexCap > 0 ? Math.min(1024, v3d.safeTexCap) : 1024;
+    const glMaxTex = gl ? (gl.getParameter(gl.MAX_TEXTURE_SIZE) || 4096) : 4096;
+    const safeOvCap = v3d.safeTexCap > 0 ? Math.min(4096, v3d.safeTexCap) : 4096;
     const maxOvDim = Math.min(safeOvCap, glMaxTex);
     let texW, texH;
-    if (bw >= bh) {
+    if (sc && v3d.safeTexCap === 0 && sc.texW <= glMaxTex && sc.texH <= glMaxTex) {
+      texW = sc.texW;
+      texH = sc.texH;
+    } else if (bw >= bh) {
       texW = maxOvDim;
       texH = Math.max(64, Math.min(maxOvDim, Math.round(maxOvDim * (bh / bw))));
     } else {
@@ -13100,20 +13697,51 @@ window.initAccessibleTablist = initAccessibleTablist;
           b.ctx.fillStyle = hiPolyColor;
           b.ctx.strokeStyle = hiColor;
           b.ctx.lineWidth = Math.max(0.12, 1.2 / scale);
-          for (let pi = 0; pi < matchedPolys.length; pi++) {
-            if ((pi & 15) === 0 && performance.now() - ovStart > OV_BUDGET_MS) break;
-            const poly = matchedPolys[pi];
-            fillWorldPoly(b.ctx, poly);
-            const cList = poly.c ? poly.c.map(c => c.pts) : (poly.o ? [poly.o] : []);
-            b.ctx.beginPath();
-            for (const pts of cList) {
-              if (!pts || pts.length < 3) continue;
-              b.ctx.moveTo(pts[0][0], pts[0][1]);
-              for (let k = 1; k < pts.length; k++) b.ctx.lineTo(pts[k][0], pts[k][1]);
-              b.ctx.closePath();
+          if (lyr.polarity_steps && lyr.polarity_steps.length) {
+            const minClearLine = Math.max(0.12, 1.0 / scale);
+            for (let si = 0; si < lyr.polarity_steps.length; si++) {
+              const step = lyr.polarity_steps[si];
+              if (step.polarity === 'N') {
+                drawClearStepPrimitives(b.ctx, step, scale, minClearLine);
+              } else if (step.polys && step.polys.length) {
+                b.ctx.globalCompositeOperation = 'source-over';
+                b.ctx.globalAlpha = 1.0;
+                b.ctx.fillStyle = hiPolyColor;
+                b.ctx.strokeStyle = hiColor;
+                b.ctx.lineWidth = Math.max(0.12, 1.2 / scale);
+                for (let pi = 0; pi < step.polys.length; pi++) {
+                  const poly = step.polys[pi];
+                  if (!netIdxSet.has(poly.n)) continue;
+                  fillWorldPoly(b.ctx, poly);
+                  const cList = poly.c ? poly.c.map(c => c.pts) : (poly.o ? [poly.o] : []);
+                  b.ctx.beginPath();
+                  for (const pts of cList) {
+                    if (!pts || pts.length < 3) continue;
+                    b.ctx.moveTo(pts[0][0], pts[0][1]);
+                    for (let k = 1; k < pts.length; k++) b.ctx.lineTo(pts[k][0], pts[k][1]);
+                    b.ctx.closePath();
+                  }
+                  b.ctx.stroke();
+                  zoneCnt++;
+                }
+              }
             }
-            b.ctx.stroke();
-            zoneCnt++;
+          } else {
+            for (let pi = 0; pi < matchedPolys.length; pi++) {
+              if ((pi & 15) === 0 && performance.now() - ovStart > OV_BUDGET_MS) break;
+              const poly = matchedPolys[pi];
+              fillWorldPoly(b.ctx, poly);
+              const cList = poly.c ? poly.c.map(c => c.pts) : (poly.o ? [poly.o] : []);
+              b.ctx.beginPath();
+              for (const pts of cList) {
+                if (!pts || pts.length < 3) continue;
+                b.ctx.moveTo(pts[0][0], pts[0][1]);
+                for (let k = 1; k < pts.length; k++) b.ctx.lineTo(pts[k][0], pts[k][1]);
+                b.ctx.closePath();
+              }
+              b.ctx.stroke();
+              zoneCnt++;
+            }
           }
           b.ctx.restore();
           b.dirty = true;
@@ -13302,7 +13930,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       addPt(wx, wy, isBot ? zBot : zTop);
     }
 
-    // Upload textured highlight quads to GPU (pooled textures, texSubImage2D on matching dims, no mipmaps)
+    // Upload textured highlight quads to GPU (pooled textures, texSubImage2D on matching dims)
     if (gl && v3d.texProg && !v3d.contextLost) {
       for (const b of overlayBuckets.values()) {
         if (!b.dirty) continue;
@@ -13316,7 +13944,7 @@ window.initAccessibleTablist = initAccessibleTablist;
           entry.gl = gl;
         }
         const canSubImage = Boolean(entry.tex && entry.texW === texW && entry.texH === texH);
-        entry.tex = v3dUploadCanvasTex(gl, entry.tex, entry.canvas, false, canSubImage);
+        entry.tex = v3dUploadCanvasTex(gl, entry.tex, entry.canvas, true, canSubImage);
         entry.texW = texW;
         entry.texH = texH;
         const vboKey = `${xmin},${ymin},${xmax},${ymax}|${align.offX},${align.offY},${align.yFlip}|${b.z}|${b.nz}`;
@@ -14671,15 +15299,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       const checkPoly = (poly) => {
         const nidx = poly.n;
         if (!nidx || !nets[nidx] || nets[nidx] === '$NONE$') return false;
-        const bb = poly._bbox;
-        if (bb && (px < bb[0] || px > bb[2] || py < bb[1] || py > bb[3])) return false;
-        let inside = false;
-        for (const contour of poly.c || []) {
-          if (contour.pts && contour.pts.length >= 3 && pointInPolygon(px, py, contour.pts)) {
-            inside = contour.i === 1 ? !inside : false;
-          }
-        }
-        return inside;
+        return isPointInLayerPoly(faceCu, poly, px, py);
       };
       const cell = faceCu._polyGrid[cy * PCB_GRID_N + cx];
       if (cell) {
@@ -17645,15 +18265,7 @@ window.initAccessibleTablist = initAccessibleTablist;
         const checkPoly = (poly) => {
           const nidx = poly.n;
           if (!nidx || !nets[nidx] || nets[nidx] === '$NONE$') return false;
-          const bb = poly._bbox;
-          if (bb && (px < bb[0] || px > bb[2] || py < bb[1] || py > bb[3])) return false;
-          let inside = false;
-          for (const contour of poly.c || []) {
-            if (contour.pts && contour.pts.length >= 3 && pointInPolygon(px, py, contour.pts)) {
-              inside = contour.i === 1 ? !inside : false;
-            }
-          }
-          return inside;
+          return isPointInLayerPoly(lyr, poly, px, py);
         };
         const cell = lyr._polyGrid[cy * PCB_GRID_N + cx];
         if (cell) {
@@ -22015,8 +22627,8 @@ __CROSSPROBE_PANEL_HTML__
     </div>
     <div class="gem-modal-body">
       <div class="gem-add-files-section">
-        <span class="gem-field-lbl" id="gem-files-lbl">Design files (VisECAD CCZ, SCH, PCB, BOM, Netlist, or 3D model)</span>
-        <div class="gem-dropzone" id="gem-dropzone" role="button" tabindex="0" aria-describedby="gem-files-lbl" title="Drag and drop VisECAD (.ccz), Generic (SCH PDF, PCB output, BOM, Netlist), or optional 3D model files here, or click to select files">
+        <span class="gem-field-lbl" id="gem-files-lbl">Design files (KiCad, EAGLE, EasyEDA, Specctra, VisECAD CCZ, PDF, Fab, BOM, Netlist, or 3D)</span>
+        <div class="gem-dropzone" id="gem-dropzone" role="button" tabindex="0" aria-describedby="gem-files-lbl" title="Drag and drop native open EDA (KiCad, EAGLE XML, EasyEDA, Specctra), VisECAD (.ccz), Generic (SCH PDF, PCB output, BOM, Netlist), or optional 3D model files here, or click to select files">
           <span class="gem-dropzone-badge" id="gem-dropzone-badge" aria-hidden="true">
             <svg id="gem-dropzone-icon-upload" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
               <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
@@ -22030,13 +22642,14 @@ __CROSSPROBE_PANEL_HTML__
           </span>
           <div class="gem-dropzone-copy">
             <div class="gem-dropzone-title" id="gem-dropzone-title">Drag and drop design files here, or click to select files</div>
-            <div class="gem-dropzone-sub" id="gem-dropzone-sub">Full cross-probe or single mode: SCH, PCB, or 3D (.ccz, PDF, PCB output, optional 3D model)</div>
+            <div class="gem-dropzone-sub" id="gem-dropzone-sub">Full cross-probe or single mode: KiCad, EAGLE XML, EasyEDA, Specctra, VisECAD .ccz, PDF, PCB fab, or 3D</div>
           </div>
-          <input type="file" id="gem-files-input" multiple accept=".ccz,.cc,.cce,.pdf,.tgz,.gz,.tar,.odb,.zip,.xml,.cvg,.cad,.gcd,.gbr,.ger,.gtl,.gbl,.gts,.gbs,.gto,.gbo,.gtp,.gbp,.gko,.gml,.gm1,.gm2,.gm3,.g1,.g2,.g3,.g4,.drl,.xln,.exc,.pos,.cpl,.csv,.xlsx,.edn,.edf,.net,.frp,.asc,.txt,.tel,.d356,.356,.ipc,.glb,.gltf,.step,.stp,.stpz,.stl,.ply,.wrl,.vrml,.brep,.brp,.xao,.emn,.emp,.u3d" hidden />
+          <input type="file" id="gem-files-input" multiple accept=".kicad_sch,.kicad_pcb,.sch,.brd,.esch,.epcb,.dsn,.ccz,.cc,.cce,.pdf,.tgz,.gz,.tar,.odb,.zip,.xml,.cvg,.cad,.gcd,.gbr,.ger,.gtl,.gbl,.gts,.gbs,.gto,.gbo,.gtp,.gbp,.gko,.gml,.gm1,.gm2,.gm3,.g1,.g2,.g3,.g4,.drl,.xln,.exc,.pos,.cpl,.csv,.tsv,.xlsx,.edn,.edf,.net,.frp,.asc,.txt,.tel,.d356,.356,.ipc,.glb,.gltf,.step,.stp,.stpz,.stl,.ply,.wrl,.vrml,.brep,.brp,.xao,.emn,.emp,.u3d" hidden />
         </div>
         <div class="gem-folder-status" id="gem-folder-status">
           <strong>Compatible file sets</strong> (add together or one after the other):
           <div class="gem-hint-modes">
+            <div>&bull; <strong>Native Open EDA:</strong> KiCad (<code>.kicad_sch</code> + <code>.kicad_pcb</code>), EAGLE/Fusion XML (<code>.sch</code> + <code>.brd</code>), EasyEDA (<code>.esch</code> + <code>.epcb</code>), or standalone Specctra <code>.dsn</code> <em>(BOM, netlist &amp; 3D optional)</em>.</div>
             <div>&bull; <strong>VisECAD:</strong> <code>*_SCH.ccz</code> + <code>*_PCB.ccz</code> for Cross-probe, or one <code>*.ccz</code> file <em>(3D model is optional)</em>.</div>
             <div>&bull; <strong>Generic:</strong> Schematic <code>.pdf</code> + PCB output file for Cross-probe <em>(BOM, netlist, and 3D model are optional)</em>, or SCH or PCB only.</div>
             <div>&bull; <strong>3D model <em>(optional)</em>:</strong> <code>.glb</code>, <code>.gltf</code>, <code>.step</code>, <code>.stpz</code>, <code>.u3d</code>, <code>3D .pdf</code>, <code>.wrl</code>, <code>.ply</code>, <code>.stl</code>, <code>.brep</code>, <code>.xao</code>, <code>.emn/.emp</code> (alone or with SCH/PCB).</div>
@@ -22376,7 +22989,7 @@ __CROSSPROBE_PANEL_HTML__
                   <span class="howto-mode-title">Schematic</span>
                   <span class="howto-mode-tag">SCH</span>
                 </div>
-                <p>Shows schematic sheets from VisECAD (<code>*_SCH.ccz</code>) or PDF files. Includes the Properties panel, hierarchical sheet tree, and Selection filter (Symbols and Wires). Press <code>⇧&larr;</code>/<code>&rarr;</code> or <code>PgUp</code>/<code>PgDn</code> to change sheets.</p>
+                <p>Shows schematic sheets from native open EDA files (KiCad <code>.kicad_sch</code>, EAGLE/Fusion XML <code>.sch</code>, EasyEDA <code>.esch</code>), VisECAD (<code>*_SCH.ccz</code>), or PDF files. Includes the Properties panel, hierarchical sheet tree, and Selection filter (Symbols and Wires). Press <code>⇧&larr;</code>/<code>&rarr;</code> or <code>PgUp</code>/<code>PgDn</code> to change sheets.</p>
               </div>
             </div>
             <div class="howto-mode-card">
@@ -22388,7 +23001,7 @@ __CROSSPROBE_PANEL_HTML__
                   <span class="howto-mode-title">PCB layout</span>
                   <span class="howto-mode-tag">PCB</span>
                 </div>
-                <p>Shows 2D copper, silkscreen, soldermask, and drill layers from VisECAD (<code>*_PCB.ccz</code>), ODB++, IPC-2581, GenCAD, or Gerber/Excellon files. It includes the Appearance panel (Layers, Objects, Nets, Props), layer presets, board flip (<code class="howto-single-key" data-single-key="V">V</code>), saved viewports, and Selection filter. Press <code>⇧&uarr;</code>/<code>&darr;</code> or <code>PgUp</code>/<code>PgDn</code> to step through layers. Press <code class="howto-single-key" data-single-key="H">H</code> to cycle not-active layer visibility (Normal, Dim, Hide).</p>
+                <p>Shows 2D copper, silkscreen, soldermask, and drill layers from native open EDA boards (KiCad <code>.kicad_pcb</code>, EAGLE/Fusion XML <code>.brd</code>, EasyEDA <code>.epcb</code>, Specctra <code>.dsn</code>), VisECAD (<code>*_PCB.ccz</code>), ODB++, IPC-2581, GenCAD, or Gerber/Excellon files. It includes the Appearance panel (Layers, Objects, Nets, Props), layer presets, board flip (<code class="howto-single-key" data-single-key="V">V</code>), saved viewports, and Selection filter. Press <code>⇧&uarr;</code>/<code>&darr;</code> or <code>PgUp</code>/<code>PgDn</code> to step through layers. Press <code class="howto-single-key" data-single-key="H">H</code> to cycle not-active layer visibility (Normal, Dim, Hide).</p>
               </div>
             </div>
             <div class="howto-mode-card">
@@ -22437,6 +23050,18 @@ __CROSSPROBE_PANEL_HTML__
               </tr>
             </thead>
             <tbody>
+              <tr>
+                <td><strong>Native Open EDA pair</strong><br />KiCad (<code>.kicad_sch</code> + <code>.kicad_pcb</code>), EAGLE XML (<code>.sch</code> + <code>.brd</code>), or EasyEDA (<code>.esch</code> + <code>.epcb</code>)</td>
+                <td>Cross-probe, SCH, PCB, 3D, AR</td>
+                <td>Zero-export native loading with full vector schematics, clickable components, pins, nets, and 2D/3D/AR cross-probing.</td>
+                <td>Cannot cross-probe SCH and PCB if one file is missing. Proprietary binary <code>.sch</code>/<code>.brd</code>/<code>.dsn</code> files require ODB++, IPC-2581, or EDIF export.</td>
+              </tr>
+              <tr>
+                <td><strong>Native PCB / Specctra</strong><br /><code>.kicad_pcb</code>, EAGLE <code>.brd</code>, EasyEDA <code>.epcb</code>, or Specctra <code>.dsn</code></td>
+                <td>PCB, 3D, AR</td>
+                <td>Inspect board outline, copper layers, pads, traces, components, and nets directly without exporting Gerber or ODB++.</td>
+                <td>No schematic view until paired with a schematic file.</td>
+              </tr>
               <tr>
                 <td><strong>VisECAD pair</strong><br /><code>*_SCH.ccz</code> + <code>*_PCB.ccz</code></td>
                 <td>Cross-probe, SCH, PCB, 3D, AR</td>
@@ -24323,8 +24948,8 @@ GEMINI_SHELL_JS = r"""
 
   // ── DESIGN FILE LOADER & OFFLINE PROCESSOR ─────────────────────────
   const ORIGINAL_SLOTS = [
-    { key: 'sch', label: 'SCH PDF', desc: 'SCH PDF (*.pdf)' },
-    { key: 'odb', label: 'Fabrication', desc: 'Fabrication output file' },
+    { key: 'sch', label: 'Schematic', desc: 'Schematic (KiCad / EAGLE XML / EasyEDA / PDF)' },
+    { key: 'odb', label: 'PCB / Fab', desc: 'PCB / Fabrication (KiCad / EAGLE XML / EasyEDA / Specctra / ODB++ / IPC-2581 / GenCAD / Gerber)' },
     { key: 'bom', label: 'BOM', desc: 'BOM (*.xlsx)' },
     { key: 'netlist', label: 'Netlist', desc: 'Netlist file' },
     { key: 'model3d', label: '3D Model', desc: '3D Model (optional)', optional: true },
@@ -24337,6 +24962,7 @@ GEMINI_SHELL_JS = r"""
   const DEFAULT_DROP_HINT =
     '<strong>Supported file sets</strong> (add together or one by one):' +
     '<div class="gem-hint-modes">' +
+    '<div>&bull; <strong>Native Open EDA:</strong> KiCad (<code>.kicad_sch</code> + <code>.kicad_pcb</code>), EAGLE/Fusion XML (<code>.sch</code> + <code>.brd</code>), EasyEDA (<code>.esch</code> + <code>.epcb</code>), or Specctra <code>.dsn</code> <em>(BOM, netlist &amp; 3D optional)</em></div>' +
     '<div>&bull; <strong>VisECAD:</strong> <code>*_SCH.ccz</code> + <code>*_PCB.ccz</code> for Cross-Probe, or <strong>either standalone <code>*.ccz</code> file</strong> <em>(3D model optional)</em></div>' +
     '<div>&bull; <strong>Generic:</strong> <code>*_SCH .pdf</code> + <code>Fabrication output file</code> for Cross-Probe <em>(BOM, netlist &amp; 3D model optional)</em>, or standalone SCH / PCB</div>' +
     '<div>&bull; <strong>3D Model <em>(optional)</em>:</strong> <code>.glb/.gltf</code>, <code>.step/.stpz</code>, <code>.u3d</code>, <code>3D .pdf</code>, <code>.wrl</code>, <code>.ply</code>, <code>.stl</code>, <code>.brep</code>, <code>.xao</code>, <code>.emn/.emp</code> — standalone or cross-probed with SCH / PCB</div>' +
@@ -24388,14 +25014,16 @@ GEMINI_SHELL_JS = r"""
         missingLabels.push(s.label);
       }
     }
-    const fullReady = mode !== 'empty' && count === reqSlots.length;
+    const isNativeSchFile = Boolean(filesObj && filesObj.sch && /\.(kicad_sch|esch|sch|xml)$/i.test(filesObj.sch.name || ''));
+    const isNativePcbFile = Boolean(filesObj && filesObj.odb && /\.(kicad_pcb|epcb|brd|dsn|xml)$/i.test(filesObj.odb.name || ''));
+    const fullReady = (mode !== 'empty' && count === reqSlots.length) || (mode === 'original' && isNativeSchFile && isNativePcbFile);
     let singleReady = null;
     if (!fullReady && mode === 'visecad') {
       if (filesObj.schCcz && !filesObj.pcbCcz) singleReady = 'visecad-sch';
       else if (filesObj.pcbCcz && !filesObj.schCcz) singleReady = 'visecad-pcb';
     } else if (!fullReady && mode === 'original') {
       if (filesObj.sch && filesObj.odb) singleReady = 'original-partial-cross';
-      else if (filesObj.sch && !filesObj.odb) singleReady = filesObj.netlist ? 'original-sch' : 'original-sch-visual';
+      else if (filesObj.sch && !filesObj.odb) singleReady = (isNativeSchFile || filesObj.netlist) ? 'original-sch' : 'original-sch-visual';
       else if (filesObj.odb && !filesObj.sch) singleReady = 'original-pcb';
       else if (filesObj.model3d && !filesObj.sch && !filesObj.odb) singleReady = 'model-3d';
     }
@@ -24797,8 +25425,38 @@ GEMINI_SHELL_JS = r"""
     const found = proc.discoverDesignFiles(allFiles);
     const allSlotKeys = ['sch', 'odb', 'bom', 'netlist', 'schCcz', 'pcbCcz', 'model3d', 'model3dLib'];
     let addedCount = 0;
+    const rejectedBinaryMsgs = [];
+    const rejectedBinarySet = new Set();
+
+    // Sniff native CAD & XML files upfront to disambiguate EAGLE XML vs IPC-2581 and reject binary proprietary CAD files
+    if (typeof proc.sniffNativeCadFormat === 'function') {
+      for (const cf of allFiles) {
+        if (!cf || !/\.(kicad_sch|kicad_pcb|sch|brd|esch|epcb|dsn|xml)$/i.test(cf.name || '')) continue;
+        try {
+          const sniff = await proc.sniffNativeCadFormat(cf);
+          if (sniff && sniff.kind === 'unsupported-binary') {
+            rejectedBinarySet.add(cf);
+            rejectedBinaryMsgs.push(sniff.message);
+          } else if (sniff && sniff.kind === 'native') {
+            if (sniff.role === 'sch') {
+              found.files.sch = cf;
+              if (found.files.odb === cf) found.files.odb = null;
+            } else if (sniff.role === 'pcb') {
+              found.files.odb = cf;
+              if (found.files.sch === cf) found.files.sch = null;
+            }
+          }
+        } catch (err) {
+          if (proc.isUnsupportedBinaryCadError?.(err)) {
+            rejectedBinarySet.add(cf);
+            rejectedBinaryMsgs.push(err.message);
+          }
+        }
+      }
+    }
+
     for (const key of allSlotKeys) {
-      if (found.files[key]) {
+      if (found.files[key] && !rejectedBinarySet.has(found.files[key])) {
         stagedFiles[key] = found.files[key];
         addedCount++;
       }
@@ -24866,18 +25524,23 @@ GEMINI_SHELL_JS = r"""
 
     const cceWarnHtml = buildCceWarningHtml(found.cceFiles);
     const cceWarnText = buildCceWarningText(found.cceFiles);
+    const binaryErrHtml = rejectedBinaryMsgs.length
+      ? rejectedBinaryMsgs.map((m) => `<div class="gem-alert-err"><strong>Unsupported binary CAD file:</strong> ${esc(m)}</div>`).join('')
+      : '';
+    const binaryErrText = rejectedBinaryMsgs.join(' ');
+    const extraAlertsHtml = binaryErrHtml + cceWarnHtml;
 
     if (addedCount === 0) {
-      if (cceWarnHtml) {
-        renderStagedStatus(cceWarnHtml, { skipAnnounce: true });
-        window.announceStatus?.(cceWarnText, { politeness: 'assertive', dedupeKey: 'add-files-cce-warn' });
+      if (extraAlertsHtml) {
+        renderStagedStatus(extraAlertsHtml, { skipAnnounce: true });
+        window.announceStatus?.(binaryErrText || cceWarnText, { politeness: 'assertive', dedupeKey: 'add-files-error' });
       } else {
         renderStagedStatus(
-          `<div class="gem-alert-err">No recognized design file (VisECAD <code>.ccz</code>, SCH PDF, Fabrication output file, BOM <code>.xlsx</code>, or Netlist) found in the selected/dropped file(s).</div>`,
+          `<div class="gem-alert-err">No recognized design file (KiCad, EAGLE XML, EasyEDA, Specctra, VisECAD <code>.ccz</code>, SCH PDF, Fabrication output, BOM <code>.xlsx</code>, or Netlist) found in the selected/dropped file(s).</div>`,
           { skipAnnounce: true }
         );
         window.announceStatus?.(
-          'No recognized design file (VisECAD .ccz, SCH PDF, Fabrication output file, BOM .xlsx, or Netlist) found in the selected or dropped files.',
+          'No recognized design file (KiCad, EAGLE XML, EasyEDA, Specctra, VisECAD .ccz, SCH PDF, Fabrication output, BOM .xlsx, or Netlist) found in the selected or dropped files.',
           { politeness: 'assertive', dedupeKey: 'add-files-error' }
         );
       }
@@ -24886,15 +25549,15 @@ GEMINI_SHELL_JS = r"""
 
     const summary = getStagedSummary(stagedFiles);
     if (!summary.fullReady) {
-      renderStagedStatus(cceWarnHtml);
-      if (cceWarnText) {
-        window.announceStatus?.(cceWarnText, { politeness: 'assertive', dedupeKey: 'add-files-cce-warn' });
+      renderStagedStatus(extraAlertsHtml);
+      if (binaryErrText || cceWarnText) {
+        window.announceStatus?.(binaryErrText || cceWarnText, { politeness: 'assertive', dedupeKey: 'add-files-cce-warn' });
       }
       return;
     }
 
-    if (cceWarnText) {
-      window.announceStatus?.(cceWarnText, { politeness: 'assertive', dedupeKey: 'add-files-cce-warn' });
+    if (binaryErrText || cceWarnText) {
+      window.announceStatus?.(binaryErrText || cceWarnText, { politeness: 'assertive', dedupeKey: 'add-files-cce-warn' });
     }
     await processStagedFiles(summary);
   }
@@ -25041,6 +25704,7 @@ GEMINI_SHELL_JS = r"""
   let activeResultIdx = -1;
   let currentMatches = [];
   let renderedMatchCount = 0;
+  let markedActiveIndices = new Set();
   const SEARCH_RENDER_CHUNK = 150;
   const SEARCH_INPUT_DEBOUNCE_MS = 120;
   let searchDebounceTimer = null;
@@ -25239,17 +25903,23 @@ GEMINI_SHELL_JS = r"""
 
   function syncSearchActiveOption(prevIdx, scrollIntoView = false) {
     if (prevIdx !== activeResultIdx && prevIdx >= 0) {
-      const prevEl = document.getElementById(`gem-search-opt-${prevIdx}`);
+      markedActiveIndices.add(prevIdx);
+    }
+    for (const idx of markedActiveIndices) {
+      if (idx === activeResultIdx) continue;
+      const prevEl = document.getElementById(`gem-search-opt-${idx}`);
       if (prevEl) {
         prevEl.classList.remove('active');
         prevEl.setAttribute('aria-selected', 'false');
       }
+      markedActiveIndices.delete(idx);
     }
     if (activeResultIdx >= 0) {
       const nextEl = document.getElementById(`gem-search-opt-${activeResultIdx}`);
       if (nextEl) {
         nextEl.classList.add('active');
         nextEl.setAttribute('aria-selected', 'true');
+        markedActiveIndices.add(activeResultIdx);
         if (scrollIntoView) nextEl.scrollIntoView({ block: 'nearest' });
       }
     }
@@ -25257,12 +25927,14 @@ GEMINI_SHELL_JS = r"""
   }
 
   function syncSearchSelectionHighlight() {
+    markedActiveIndices.clear();
     searchResults.querySelectorAll('[data-sr-idx]').forEach(el => {
       const idx = Number(el.dataset.srIdx);
       const m = currentMatches[idx];
       const on = m ? isMatchSelected(m) : false;
       el.classList.toggle('active', on);
       el.setAttribute('aria-selected', on ? 'true' : 'false');
+      if (on) markedActiveIndices.add(idx);
     });
     syncSearchActiveDescendant();
   }
@@ -25286,6 +25958,7 @@ GEMINI_SHELL_JS = r"""
     const { items: allItems, compCnt, netCnt } = getSearchIndex();
     const isOpen = Boolean(searchModal && searchModal.classList.contains('open'));
     renderedMatchCount = 0;
+    markedActiveIndices.clear();
     searchResults.scrollTop = 0;
 
     if (!q) {
@@ -25355,6 +26028,7 @@ GEMINI_SHELL_JS = r"""
     const typeCls = m.type === 'comp' ? 'gem-badge-comp' : 'gem-badge-net';
     const typeTxt = m.type === 'comp' ? 'COMP' : 'NET';
     const isSel = isMatchSelected(m) || (activeResultIdx >= 0 && idx === activeResultIdx && !(window.__CP_API__?.getSelection?.() || []).length);
+    if (isSel) markedActiveIndices.add(idx);
     const actCls = isSel ? ' active' : '';
     return `
       <button type="button" id="gem-search-opt-${idx}" class="gem-search-item${actCls}" data-sr-idx="${idx}" role="option" aria-selected="${isSel ? 'true' : 'false'}">
@@ -25403,22 +26077,22 @@ GEMINI_SHELL_JS = r"""
       }
       return;
     }
-    if (!currentMatches.length) return;
-    if (e.key === 'ArrowDown') {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      flushPendingSearchRender();
+      if (!currentMatches.length) return;
       e.preventDefault();
       const prevIdx = activeResultIdx;
-      activeResultIdx = (activeResultIdx + 1) % currentMatches.length;
-      while (renderedMatchCount <= activeResultIdx && renderedMatchCount < currentMatches.length) {
-        appendSearchChunk();
-      }
-      syncSearchActiveOption(prevIdx, true);
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      const prevIdx = activeResultIdx;
-      if (activeResultIdx <= 0) {
-        activeResultIdx = renderedMatchCount >= currentMatches.length ? currentMatches.length - 1 : 0;
+      if (e.key === 'ArrowDown') {
+        activeResultIdx = (activeResultIdx + 1) % currentMatches.length;
+        while (renderedMatchCount <= activeResultIdx && renderedMatchCount < currentMatches.length) {
+          appendSearchChunk();
+        }
       } else {
-        activeResultIdx = activeResultIdx - 1;
+        if (activeResultIdx <= 0) {
+          activeResultIdx = renderedMatchCount >= currentMatches.length ? currentMatches.length - 1 : 0;
+        } else {
+          activeResultIdx = activeResultIdx - 1;
+        }
       }
       syncSearchActiveOption(prevIdx, true);
     }

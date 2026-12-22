@@ -227,6 +227,7 @@ function createSearchEnv(initialData) {{
     getQuerySelectorAllCalls: () => querySelectorAllCalls,
     resetQuerySelectorAllCalls: () => {{ querySelectorAllCalls = 0; }},
     setData: (d) => {{ currentData = d; }},
+    setSelection: (s) => {{ selection = s; }},
     fireInput: (val) => {{
       searchInput.value = val;
       for (const fn of listeners.input) fn({{ target: searchInput }});
@@ -574,6 +575,115 @@ return {
         self.assertTrue(res["smallLastActive"])
         self.assertEqual(res["smallActiveDesc"], "gem-search-opt-39")
         self.assertEqual(res["smallQsaCalls"], 0)
+
+    def test_arrow_nav_clears_preselected_active_rows_without_qsa(self) -> None:
+        res = self._run_node_harness(
+            """
+const ds = {
+  pcb: {
+    components: [
+      { refdes: 'R1', part: 'RES' },
+      { refdes: 'R2', part: 'RES' },
+      { refdes: 'R3', part: 'RES' },
+    ],
+    nets: [],
+  },
+  bom: {},
+  edif_nets: {},
+  schematic: { comp_pages: {}, net_pages: {} },
+};
+
+const env = createSearchEnv(ds);
+env.setSelection([{ type: 'comp', id: 'R3' }]);
+env.api.renderSearchResults();
+const beforeEmpty = env.renderedRows.filter(r => r.getAttribute('aria-selected') === 'true').map(r => r.id);
+env.resetQuerySelectorAllCalls();
+env.fireKeydown('ArrowDown');
+const afterEmptyDown = env.renderedRows.filter(r => r.getAttribute('aria-selected') === 'true').map(r => r.id);
+const afterEmptyDownClasses = env.renderedRows.filter(r => r.classList.contains('active')).map(r => r.id);
+const qsaEmpty = env.getQuerySelectorAllCalls();
+
+// Also verify non-empty query where pre-selected R3 is not at index 0
+env.searchInput.value = 'R';
+env.api.renderSearchResults();
+env.resetQuerySelectorAllCalls();
+env.fireKeydown('ArrowDown');
+const afterQueryDown = env.renderedRows.filter(r => r.getAttribute('aria-selected') === 'true').map(r => r.id);
+const afterQueryDownClasses = env.renderedRows.filter(r => r.classList.contains('active')).map(r => r.id);
+const qsaQuery = env.getQuerySelectorAllCalls();
+
+return {
+  beforeEmpty,
+  afterEmptyDown,
+  afterEmptyDownClasses,
+  qsaEmpty,
+  afterQueryDown,
+  afterQueryDownClasses,
+  qsaQuery,
+};
+"""
+        )
+        self.assertEqual(res["beforeEmpty"], ["gem-search-opt-2"])
+        self.assertEqual(res["afterEmptyDown"], ["gem-search-opt-0"])
+        self.assertEqual(res["afterEmptyDownClasses"], ["gem-search-opt-0"])
+        self.assertEqual(res["qsaEmpty"], 0)
+        self.assertEqual(res["afterQueryDown"], ["gem-search-opt-1"])
+        self.assertEqual(res["afterQueryDownClasses"], ["gem-search-opt-1"])
+        self.assertEqual(res["qsaQuery"], 0)
+
+    def test_arrow_keys_flush_pending_debounce_before_navigation(self) -> None:
+        res = self._run_node_harness(
+            """
+const ds = {
+  pcb: {
+    components: [
+      { refdes: 'R1', part: 'RES' },
+      { refdes: 'R2', part: 'RES' },
+      { refdes: 'R3', part: 'RES' },
+    ],
+    nets: [],
+  },
+  bom: {},
+  edif_nets: {},
+  schematic: { comp_pages: {}, net_pages: {} },
+};
+
+const env = createSearchEnv(ds);
+env.api.renderSearchResults();
+
+// Single-match query + immediate ArrowDown stays on R2 and clears debounce timer
+env.fireInput('R2');
+env.fireKeydown('ArrowDown');
+const r2Timers = env.timers.size;
+const r2Matches = env.api.getState().currentMatches.map(m => m.id);
+const r2Active = env.api.getState().activeResultIdx;
+
+// Multi-match query + immediate ArrowDown moves to index 1 (R2) immediately
+env.fireInput('R');
+env.fireKeydown('ArrowDown');
+const rTimers = env.timers.size;
+const rMatches = env.api.getState().currentMatches.map(m => m.id);
+const rActive = env.api.getState().activeResultIdx;
+
+// No-match query + immediate ArrowUp flushes to empty without stale navigation
+env.fireInput('ZZZ');
+env.fireKeydown('ArrowUp');
+const zTimers = env.timers.size;
+const zMatches = env.api.getState().currentMatches.length;
+const zActive = env.api.getState().activeResultIdx;
+
+return { r2Timers, r2Matches, r2Active, rTimers, rMatches, rActive, zTimers, zMatches, zActive };
+"""
+        )
+        self.assertEqual(res["r2Timers"], 0)
+        self.assertEqual(res["r2Matches"], ["R2"])
+        self.assertEqual(res["r2Active"], 0)
+        self.assertEqual(res["rTimers"], 0)
+        self.assertEqual(res["rMatches"], ["R1", "R2", "R3"])
+        self.assertEqual(res["rActive"], 1)
+        self.assertEqual(res["zTimers"], 0)
+        self.assertEqual(res["zMatches"], 0)
+        self.assertEqual(res["zActive"], -1)
 
 
 if __name__ == "__main__":

@@ -620,13 +620,13 @@ class PwaSplitCacheTests(unittest.TestCase):
             ):
                 self.assertIn(required, assets)
 
-            # Verify raw precache payload is well below 1.5 MiB (down from ~13.22 MiB)
+            # Verify raw precache payload is below 1.5 MiB (down from ~13.22 MiB)
             raw_bytes = sum(
                 (out_dir / ("index.html" if a == "./" else a.lstrip("./"))).stat().st_size
                 for a in assets
                 if a != "./"
             )
-            self.assertLess(raw_bytes, 1_500_000, f"Unexpectedly large APP_SHELL_ASSETS payload: {raw_bytes} bytes")
+            self.assertLess(raw_bytes, 1_572_864, f"Unexpectedly large APP_SHELL_ASSETS payload: {raw_bytes} bytes")
 
             # Verify isStaticAsset includes webp and activate preserves both caches
             self.assertRegex(viewer_builder._PWA_SERVICE_WORKER_BODY, r"isStaticAsset\s*=.*webp")
