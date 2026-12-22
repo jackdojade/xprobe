@@ -10975,25 +10975,65 @@ async function parsePcbCczFile(file, onProgress) {
     layersOut.push(obj);
   });
 
-  if (drillLayerNum !== null) {
-    const lyr = layers.get(drillLayerNum);
-    const obj = {
-      name: lyr.name,
-      label: `${lyr.name} (Drill)`,
-      type: 'DRILL',
-      group: 'drill',
-      side: 'both',
-      color: DRILL_COLORS[0],
-      start_layer: topCopperName,
-      end_layer: botCopperName,
-      pads: [],
-      lines: [],
-      arcs: [],
-      polys: [],
-    };
-    layerBuckets.set(drillLayerNum, obj);
-    layersOut.push(obj);
+  const drillInsertIdx = layersOut.length;
+  const drillBaseLayer = drillLayerNum !== null ? layers.get(drillLayerNum) : null;
+  const drillBaseName = drillBaseLayer ? drillBaseLayer.name : 'DRILLHOLE';
+  const stackupToCopperName = new Map();
+  for (const lyr of copperLayers) {
+    if (lyr.electricStackup > 0) stackupToCopperName.set(lyr.electricStackup, lyr.name);
   }
+  const topStackNum = copperLayers[0]?.electricStackup || 0;
+  const botStackNum = copperLayers.length >= 2 ? (copperLayers[copperLayers.length - 1].electricStackup || 0) : topStackNum;
+  const drillSpanBuckets = new Map(); // "sStack|eStack" -> { startStack, endStack, bucket }
+  const getDrillBucket = (padGeom) => {
+    if (drillLayerNum === null) return null;
+    let minS = Infinity;
+    let maxS = -Infinity;
+    if (padGeom && padGeom.getAttribute('geomType') !== '20') {
+      const ds = padGeom.querySelector(':scope > Datas');
+      if (ds) {
+        for (let c = ds.firstElementChild; c; c = c.nextElementSibling) {
+          if (c.tagName !== 'Insert') continue;
+          let ln = c.getAttribute('layer') || '';
+          if (padLayerToCopperNum.has(ln)) ln = padLayerToCopperNum.get(ln);
+          const li = layers.get(ln);
+          if (li && li.electricStackup > 0 && (li.layerType === 1 || li.layerType === 2 || li.layerType === 3)) {
+            if (li.electricStackup < minS) minS = li.electricStackup;
+            if (li.electricStackup > maxS) maxS = li.electricStackup;
+          }
+        }
+      }
+    }
+    const isValidSpan = Number.isFinite(minS) && Number.isFinite(maxS) && minS < maxS;
+    const sStack = isValidSpan ? minS : topStackNum;
+    const eStack = isValidSpan ? maxS : botStackNum;
+    const spanKey = `${sStack}|${eStack}`;
+    let entry = drillSpanBuckets.get(spanKey);
+    if (!entry) {
+      const isThru = !isValidSpan || (sStack === topStackNum && eStack === botStackNum);
+      const startName = stackupToCopperName.get(sStack) || topCopperName;
+      const endName = stackupToCopperName.get(eStack) || botCopperName;
+      const layerName = isThru ? drillBaseName : `${drillBaseName}_${sStack}_${eStack}`;
+      const spanLabel = startName && endName && startName !== endName ? ` ${startName}–${endName}` : '';
+      const bucket = {
+        name: layerName,
+        label: `${layerName} (Drill${spanLabel})`,
+        type: 'DRILL',
+        group: 'drill',
+        side: 'both',
+        color: DRILL_COLORS[drillSpanBuckets.size % DRILL_COLORS.length],
+        start_layer: startName,
+        end_layer: endName,
+        pads: [],
+        lines: [],
+        arcs: [],
+        polys: [],
+      };
+      entry = { startStack: sStack, endStack: eStack, bucket };
+      drillSpanBuckets.set(spanKey, entry);
+    }
+    return entry.bucket;
+  };
 
   const miscSpecs = [
     [maskTopNum, 'SOLDER_MASK', 'solder_mask', 'top', '#74B816', 'Solder Mask'],
@@ -11021,17 +11061,33 @@ async function parsePcbCczFile(file, onProgress) {
     layerBuckets.set(lNum, obj);
     layersOut.push(obj);
   }
-  // Alias CAMCAD auxiliary solder-mask layers (SOLDER_MASK_BASIC_1/2, layerType=60) into TOP/BOT mask buckets.
-  // Data audit across VisECAD CCZ boards shows SOLDER_MASK_BASIC_1 is board-side TOP and _2 is board-side BOT.
+  // Alias CAMCAD fabrication solder-mask layers (layerType=60 named SOLDERMASK_TOP/BOT) into TOP/BOT mask buckets.
+  // Only fall back to library-level SOLDER_MASK_BASIC_1/2 when no dedicated fabrication mask layer exists,
+  // because BASIC_1/2 can be stale and cross-assigned to opposite-side footprints.
   const maskTopBucket = maskTopNum !== null ? layerBuckets.get(maskTopNum) : null;
   const maskBotBucket = maskBotNum !== null ? layerBuckets.get(maskBotNum) : null;
+  let hasAuxMaskTop = false;
+  let hasAuxMaskBot = false;
   for (const lyr of layers.values()) {
     if (layerBuckets.has(lyr.num)) continue;
     const up = (lyr.name || '').toUpperCase();
-    if (maskTopBucket && (up === 'SOLDER_MASK_BASIC_1' || (lyr.layerType === 60 && up === 'SOLDERMASK_TOP'))) {
+    if (maskTopBucket && lyr.layerType === 60 && up === 'SOLDERMASK_TOP') {
       layerBuckets.set(lyr.num, maskTopBucket);
-    } else if (maskBotBucket && (up === 'SOLDER_MASK_BASIC_2' || (lyr.layerType === 60 && up === 'SOLDERMASK_BOT'))) {
+      hasAuxMaskTop = true;
+    } else if (maskBotBucket && lyr.layerType === 60 && up === 'SOLDERMASK_BOT') {
       layerBuckets.set(lyr.num, maskBotBucket);
+      hasAuxMaskBot = true;
+    }
+  }
+  if (!hasAuxMaskTop || !hasAuxMaskBot) {
+    for (const lyr of layers.values()) {
+      if (layerBuckets.has(lyr.num)) continue;
+      const up = (lyr.name || '').toUpperCase();
+      if (!hasAuxMaskTop && maskTopBucket && up === 'SOLDER_MASK_BASIC_1') {
+        layerBuckets.set(lyr.num, maskTopBucket);
+      } else if (!hasAuxMaskBot && maskBotBucket && up === 'SOLDER_MASK_BASIC_2') {
+        layerBuckets.set(lyr.num, maskBotBucket);
+      }
     }
   }
 
@@ -11046,7 +11102,7 @@ async function parsePcbCczFile(file, onProgress) {
   };
 
   // Helper to emit a PolyStruct into a bucket
-  const emitPolyStructToBucket = (psEl, bucket, netIdx, cx = 0, cy = 0, ang = 0, mirror = 0) => {
+  const emitPolyStructToBucket = (psEl, bucket, netIdx, cx = 0, cy = 0, ang = 0, mirror = 0, skipUnfilledLines = false) => {
     if (!bucket) return;
     const polyContours = [];
     for (let c = psEl.firstElementChild; c; c = c.nextElementSibling) {
@@ -11063,10 +11119,19 @@ async function parsePcbCczFile(file, onProgress) {
         return [roundNum(tx), roundNum(ty)];
       });
       if (filled && expanded.length >= 3) {
+        // Normalize winding (outer=CCW, hole=CW) to avoid nonzero cancellation in batched canvas fills
+        let area2 = 0;
+        for (let k = 0; k < expanded.length - 1; k++) {
+          area2 += expanded[k][0] * expanded[k + 1][1] - expanded[k + 1][0] * expanded[k][1];
+        }
+        const wantPositive = !isVoid;
+        if ((wantPositive && area2 < 0) || (!wantPositive && area2 > 0)) {
+          expanded.reverse();
+        }
         polyContours.push({ i: isVoid ? 0 : 1, pts: expanded });
-      } else if (isVoid || (closed && wVal <= 0.005)) {
-        // Skip duplicate unfilled void cutouts and zero-width closed plane outlines
-        // (CAMCAD emits zero-width outline copies alongside filled plane polygons).
+      } else if (isVoid || (closed && wVal <= 0.005) || (skipUnfilledLines && wVal <= 0.005)) {
+        // Skip duplicate unfilled void cutouts, zero-width closed plane outlines,
+        // and unfilled zero-width helper strokes inside custom apertures.
         continue;
       } else {
         const strokeW = roundNum(wVal > 0.005 ? wVal : 0.1);
@@ -11087,7 +11152,7 @@ async function parsePcbCczFile(file, onProgress) {
   const emitPadstack = (padGeom, wx, wy, totalAngRad, mirrorToBottom, netIdx, isVia, parentMirror = 0) => {
     if (!padGeom) return;
     if (padGeom.getAttribute('geomType') === '20') {
-      const drillBucket = drillLayerNum !== null ? layerBuckets.get(drillLayerNum) : null;
+      const drillBucket = getDrillBucket(padGeom);
       if (drillBucket) {
         const d = parseFloat(padGeom.getAttribute('toolSize') || '0.2');
         const sz = roundNum(d > 0 ? d : 0.2);
@@ -11106,6 +11171,7 @@ async function parsePcbCczFile(file, onProgress) {
         break;
       }
     }
+    const padDrillBucket = hasDrill ? getDrillBucket(padGeom) : null;
     const rotDeg = roundNum((-totalAngRad * 180.0) / Math.PI, 1);
     for (let c = datas.firstElementChild; c; c = c.nextElementSibling) {
       if (c.tagName !== 'Insert') continue;
@@ -11114,11 +11180,10 @@ async function parsePcbCczFile(file, onProgress) {
       const childG = geoms.get(c.getAttribute('geomNum') || '');
       if (!childG) continue;
       if (itype === '13' || childG.getAttribute('geomType') === '20') {
-        const drillBucket = drillLayerNum !== null ? layerBuckets.get(drillLayerNum) : null;
-        if (drillBucket) {
+        if (padDrillBucket) {
           const d = parseFloat(childG.getAttribute('toolSize') || '0.2');
           const sz = roundNum(d > 0 ? d : 0.2);
-          drillBucket.pads.push([roundNum(wx), roundNum(wy), 0, sz, sz, 0, netIdx, isVia ? 1 : 0]);
+          padDrillBucket.pads.push([roundNum(wx), roundNum(wy), 0, sz, sz, 0, netIdx, isVia ? 1 : 0]);
         }
       } else if (childG.getAttribute('geomType') === '0') {
         const bucket = resolveBucket(lNum, mirrorToBottom);
@@ -11150,7 +11215,7 @@ async function parsePcbCczFile(file, onProgress) {
             let emittedCustom = false;
             for (let ps = customDatas.firstElementChild; ps; ps = ps.nextElementSibling) {
               if (ps.tagName === 'PolyStruct') {
-                emitPolyStructToBucket(ps, bucket, netIdx, px, py, totalAngRad + childAng, parentMirror);
+                emitPolyStructToBucket(ps, bucket, netIdx, px, py, totalAngRad + childAng, parentMirror, true);
                 emittedCustom = true;
               }
             }
@@ -11453,6 +11518,17 @@ async function parsePcbCczFile(file, onProgress) {
         }
       }
     }
+  }
+
+  // 4c. Insert collected per-span drill layers right after copper layers
+  if (drillSpanBuckets.size) {
+    const orderedDrills = Array.from(drillSpanBuckets.values())
+      .sort((a, b) => a.startStack - b.startStack || a.endStack - b.endStack)
+      .map((entry, idx) => {
+        entry.bucket.color = DRILL_COLORS[idx % DRILL_COLORS.length];
+        return entry.bucket;
+      });
+    layersOut.splice(drillInsertIdx, 0, ...orderedDrills);
   }
 
   // 5. Compute overall board bbox

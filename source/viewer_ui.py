@@ -12281,18 +12281,34 @@ window.initAccessibleTablist = initAccessibleTablist;
     // Polygons / Copper pours
     const sPolys = lyr._simplePolys;
     if (sPolys && sPolys.length) {
-      for (let i = 0; i < sPolys.length; i += 512) {
-        ctx.beginPath();
-        const end = Math.min(sPolys.length, i + 512);
-        for (let k = i; k < end; k++) {
-          const pts = sPolys[k].c?.[0]?.pts;
-          if (!pts || pts.length < 3) continue;
-          ctx.moveTo(pts[0][0], pts[0][1]);
-          for (let j = 1; j < pts.length; j++) ctx.lineTo(pts[j][0], pts[j][1]);
-          ctx.closePath();
+      // Mixed CW/CCW contours cancel under nonzero, so split into CCW and CW batches
+      // to preserve fast batched draws with zero holes.
+      const ccwBatch = [];
+      const cwBatch = [];
+      for (let k = 0; k < sPolys.length; k++) {
+        const pts = sPolys[k].c?.[0]?.pts;
+        if (!pts || pts.length < 3) continue;
+        let area2 = 0;
+        for (let j = 0; j < pts.length - 1; j++) {
+          area2 += pts[j][0] * pts[j + 1][1] - pts[j + 1][0] * pts[j][1];
         }
-        ctx.fill();
+        (area2 >= 0 ? ccwBatch : cwBatch).push(pts);
       }
+      const flushBatch = (list) => {
+        for (let i = 0; i < list.length; i += 512) {
+          ctx.beginPath();
+          const end = Math.min(list.length, i + 512);
+          for (let k = i; k < end; k++) {
+            const pts = list[k];
+            ctx.moveTo(pts[0][0], pts[0][1]);
+            for (let j = 1; j < pts.length; j++) ctx.lineTo(pts[j][0], pts[j][1]);
+            ctx.closePath();
+          }
+          ctx.fill();
+        }
+      };
+      if (ccwBatch.length) flushBatch(ccwBatch);
+      if (cwBatch.length) flushBatch(cwBatch);
     }
     const vPolys = lyr._voidPolys;
     if (vPolys && vPolys.length) {

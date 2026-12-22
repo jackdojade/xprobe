@@ -369,6 +369,236 @@ class VisEcadPcbCczFixesTests(unittest.TestCase):
         self.assertAlmostEqual(rp[3], 5.3, places=2)
         self.assertAlmostEqual(rp[4], 3.5, places=2)
 
+    def test_aux_mask_precedence_drill_spans_winding_and_helper_strokes(self) -> None:
+        node = _require_node()
+        xml = textwrap.dedent(
+            """\
+            <?xml version="1.0" encoding="UTF-8"?>
+            <CCDoc version="7.1">
+              <Keywords><Keyword index="0" CCKeyword="NETNAME"/></Keywords>
+              <Layers>
+                <Layer num="1" name="SOLDERMASK_TOP" layerType="13" mirror="25"/>
+                <Layer num="2" name="SIGNAL_1" layerType="1" electricStackup="1" mirror="23"/>
+                <Layer num="3" name="PadLayer_SIGNAL_1" layerType="6" electricStackup="1" mirror="24"/>
+                <Layer num="5" name="GND_2" layerType="3" electricStackup="2" mirror="20"/>
+                <Layer num="6" name="PadLayer_GND_2" layerType="8" electricStackup="2" mirror="21"/>
+                <Layer num="20" name="GND_3" layerType="3" electricStackup="3" mirror="5"/>
+                <Layer num="21" name="PadLayer_GND_3" layerType="8" electricStackup="3" mirror="6"/>
+                <Layer num="23" name="SIGNAL_4" layerType="2" electricStackup="4" mirror="2"/>
+                <Layer num="24" name="PadLayer_SIGNAL_4" layerType="7" electricStackup="4" mirror="3"/>
+                <Layer num="25" name="SOLDERMASK_BOT" layerType="14" mirror="1"/>
+                <Layer num="41" name="SOLDERMASK_BOT" layerType="60"/>
+                <Layer num="42" name="SOLDERMASK_TOP" layerType="60"/>
+                <Layer num="55" name="DRILLHOLE" layerType="24"/>
+                <Layer num="56" name="SOLDERPASTE_TOP" layerType="11" mirror="57"/>
+                <Layer num="57" name="SOLDERPASTE_BOT" layerType="12" mirror="56"/>
+                <Layer num="59" name="SOLDER_MASK_BASIC_1" layerType="60"/>
+                <Layer num="60" name="SOLDER_MASK_BASIC_2" layerType="60"/>
+              </Layers>
+              <WidthTable>
+                <Width index="0" geomNum="1"/>
+                <Width index="1" geomNum="2"/>
+              </WidthTable>
+              <Geometries>
+                <Geometry num="1" geomType="0" shape="1" sizeA="0"/>
+                <Geometry num="2" geomType="0" shape="1" sizeA="0.2"/>
+                <Geometry num="10" geomType="0" shape="1" sizeA="0.5"/>
+                <Geometry num="11" geomType="0" shape="6" sizeA="40"/>
+                <Geometry num="12" geomType="0" shape="2" sizeA="1.2"/>
+                <Geometry num="20" geomType="20" toolSize="0.1" plated="1"/>
+                <Geometry num="21" geomType="20" toolSize="0.2" plated="1"/>
+                <Geometry num="30" name="via_1_2" geomType="4">
+                  <Datas>
+                    <Insert layer="3" insertType="0" geomNum="10"/>
+                    <Insert layer="6" insertType="0" geomNum="10"/>
+                    <Insert layer="55" insertType="13" geomNum="20"/>
+                  </Datas>
+                </Geometry>
+                <Geometry num="31" name="via_2_3" geomType="4">
+                  <Datas>
+                    <Insert layer="6" insertType="0" geomNum="10"/>
+                    <Insert layer="21" insertType="0" geomNum="10"/>
+                    <Insert layer="55" insertType="13" geomNum="20"/>
+                  </Datas>
+                </Geometry>
+                <Geometry num="32" name="via_thru" geomType="4">
+                  <Datas>
+                    <Insert layer="3" insertType="0" geomNum="10"/>
+                    <Insert layer="6" insertType="0" geomNum="10"/>
+                    <Insert layer="21" insertType="0" geomNum="10"/>
+                    <Insert layer="24" insertType="0" geomNum="10"/>
+                    <Insert layer="55" insertType="13" geomNum="21"/>
+                  </Datas>
+                </Geometry>
+                <Geometry num="33" name="pad_cross_mask" geomType="4">
+                  <Datas>
+                    <Insert layer="3" insertType="0" geomNum="10"/>
+                    <Insert layer="56" insertType="0" geomNum="11"/>
+                    <Insert layer="60" insertType="0" geomNum="12"/>
+                  </Datas>
+                </Geometry>
+                <Geometry num="40" name="cust_with_helper" geomType="6">
+                  <Datas>
+                    <PolyStruct layer="0">
+                      <Poly widthIndex="0"><Pnt x="0" y="0"/><Pnt x="0" y="0.2"/></Poly>
+                      <Poly widthIndex="0" closed="1" filled="1">
+                        <Pnt x="-0.5" y="0.5"/><Pnt x="0.5" y="0.5"/><Pnt x="0.5" y="-0.5"/><Pnt x="-0.5" y="-0.5"/>
+                      </Poly>
+                    </PolyStruct>
+                  </Datas>
+                </Geometry>
+                <Geometry num="50" name="C1_fp" geomType="5">
+                  <Datas>
+                    <Insert insertType="2" refName="1" geomNum="33" x="0" y="0" angle="0" mirror="0"/>
+                    <PolyStruct layer="59">
+                      <Poly widthIndex="0" closed="1" filled="1">
+                        <Pnt x="-1" y="1"/><Pnt x="1" y="1"/><Pnt x="1" y="-1"/><Pnt x="-1" y="-1"/>
+                      </Poly>
+                    </PolyStruct>
+                  </Datas>
+                </Geometry>
+                <Geometry num="100" name="BOARD" geomType="1">
+                  <Datas>
+                    <Insert insertType="1" geomNum="30" x="5" y="5" angle="0" mirror="0"/>
+                    <Insert insertType="1" geomNum="31" x="10" y="5" angle="0" mirror="0"/>
+                    <Insert insertType="1" geomNum="32" x="15" y="5" angle="0" mirror="0"/>
+                    <Insert insertType="3" refName="C1" geomNum="50" x="20" y="10" angle="0" mirror="0" placeBottom="0"/>
+                    <PolyStruct layer="42">
+                      <Poly widthIndex="0" closed="1" filled="1">
+                        <Pnt x="2" y="4"/><Pnt x="4" y="4"/><Pnt x="4" y="2"/><Pnt x="2" y="2"/>
+                      </Poly>
+                    </PolyStruct>
+                    <PolyStruct layer="41">
+                      <Poly widthIndex="0" closed="1" filled="1">
+                        <Pnt x="2" y="2"/><Pnt x="4" y="2"/><Pnt x="4" y="4"/><Pnt x="2" y="4"/>
+                      </Poly>
+                    </PolyStruct>
+                  </Datas>
+                </Geometry>
+              </Geometries>
+              <Files><File name="SPAN_TEST" geomNum="100" geomType="1"/></Files>
+            </CCDoc>
+            """
+        )
+        driver = textwrap.dedent(
+            """\
+            const fs = require('fs');
+            const xmlText = fs.readFileSync(process.argv[2], 'utf8');
+            const procCode = fs.readFileSync(process.argv[3], 'utf8');
+            globalThis.window = globalThis;
+            globalThis.self = globalThis;
+            function parseXml(str) {
+              const stack = [{ tagName: '__ROOT__', attrs: {}, children: [], firstElementChild: null, nextElementSibling: null }];
+              const tagRe = /<(\\/?)([A-Za-z0-9_:.-]+)([^>]*?)(\\/?)>/g;
+              const attrRe = /([A-Za-z0-9_:.-]+)="([^"]*)"/g;
+              let m;
+              while ((m = tagRe.exec(str))) {
+                const raw = str.slice(m.index, m.index + m[0].length);
+                if (raw.startsWith('<?') || raw.startsWith('<!--')) continue;
+                if (m[1]) { if (stack.length > 1) stack.pop(); }
+                else {
+                  const attrs = {};
+                  let am;
+                  attrRe.lastIndex = 0;
+                  while ((am = attrRe.exec(m[3]))) attrs[am[1]] = am[2];
+                  const el = {
+                    tagName: m[2], attrs, children: [], firstElementChild: null, nextElementSibling: null,
+                    getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
+                    querySelector(sel) {
+                      const parts = sel.replace(/^:scope\s*>\s*/, '').split(/\s*>\s*/);
+                      if (parts.length === 1 && sel.startsWith(':scope >')) return this.children.find(c => c.tagName === parts[0]) || null;
+                      const matchPath = (node, idx) => {
+                        for (const ch of node.children) {
+                          if (ch.tagName === parts[idx]) {
+                            if (idx === parts.length - 1) return ch;
+                            const found = matchPath(ch, idx + 1);
+                            if (found) return found;
+                          }
+                        }
+                        return null;
+                      };
+                      return matchPath(this, 0);
+                    },
+                    getElementsByTagName(name) {
+                      const out = [];
+                      const walk = (n) => { for (const ch of n.children) { if (ch.tagName === name) out.push(ch); walk(ch); } };
+                      walk(this);
+                      return out;
+                    },
+                  };
+                  const parent = stack[stack.length - 1];
+                  if (parent.children.length) parent.children[parent.children.length - 1].nextElementSibling = el;
+                  else parent.firstElementChild = el;
+                  parent.children.push(el);
+                  if (!m[4]) stack.push(el);
+                }
+              }
+              return { documentElement: root = stack[0].firstElementChild, querySelector() { return null; } };
+            }
+            globalThis.DOMParser = class DOMParser { parseFromString(s) { return parseXml(s); } };
+            new Function(procCode)();
+            const proc = globalThis.__XPROBE_PROCESSOR__;
+            (async () => {
+              const bytes = Buffer.from(xmlText, 'utf8');
+              const ds = await proc.processDesignFilesOffline({
+                pcbCcz: {
+                  name: 'SPAN_TEST.ccz',
+                  size: bytes.length,
+                  async arrayBuffer() { return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength); },
+                  async text() { return xmlText; },
+                },
+              });
+              console.log(JSON.stringify(ds.pcb));
+            })().catch(e => { console.error(e); process.exit(1); });
+            """
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            xml_path = tmp / "span.xml"
+            driver_path = tmp / "driver.js"
+            xml_path.write_text(xml, encoding="utf-8")
+            driver_path.write_text(driver, encoding="utf-8")
+            proc = subprocess.run(
+                [node, str(driver_path), str(xml_path), str(PROCESSOR_JS)],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(proc.returncode, 0, f"stderr: {proc.stderr}")
+            pcb = json.loads(proc.stdout.strip().splitlines()[-1])
+
+        layers = {l["name"]: l for l in pcb["layers"]}
+
+        # 1. Dedicated layerType=60 SOLDERMASK_TOP/BOT suppress SOLDER_MASK_BASIC_1/2
+        self.assertEqual(len(layers["SOLDERMASK_TOP"]["polys"]), 1, "SOLDER_MASK_BASIC_1 must not leak when layer 42 exists")
+        self.assertEqual(len(layers["SOLDERMASK_BOT"]["pads"]), 0, "SOLDER_MASK_BASIC_2 pad must not leak onto bot mask")
+        self.assertEqual(len(layers["SOLDERMASK_BOT"]["polys"]), 1)
+
+        # 2. All outer contours are normalized to positive signed area (CCW)
+        def signed_area2(pts):
+            return sum(pts[i][0] * pts[i + 1][1] - pts[i + 1][0] * pts[i][1] for i in range(len(pts) - 1))
+
+        self.assertGreater(signed_area2(layers["SOLDERMASK_TOP"]["polys"][0]["c"][0]["pts"]), 0)
+        self.assertGreater(signed_area2(layers["SOLDERMASK_BOT"]["polys"][0]["c"][0]["pts"]), 0)
+        self.assertGreater(signed_area2(layers["SOLDERPASTE_TOP"]["polys"][0]["c"][0]["pts"]), 0)
+
+        # 3. Unfilled zero-width helper stroke inside shape=6 custom aperture is skipped
+        self.assertEqual(len(layers["SOLDERPASTE_TOP"]["lines"]), 0)
+        self.assertEqual(len(layers["SOLDERPASTE_TOP"]["polys"]), 1)
+
+        # 4. Blind/buried vias split into separate span-aware drill layers
+        drill_layers = [l for l in pcb["layers"] if l["group"] == "drill"]
+        spans = sorted((l["start_layer"], l["end_layer"], len(l["pads"])) for l in drill_layers)
+        self.assertEqual(
+            spans,
+            [
+                ("GND_2", "GND_3", 1),
+                ("SIGNAL_1", "GND_2", 1),
+                ("SIGNAL_1", "SIGNAL_4", 1),
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
