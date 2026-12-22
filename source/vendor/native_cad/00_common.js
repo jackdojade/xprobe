@@ -841,5 +841,9 @@ function solveSchematicConnectivity(wireSegs, labels, pins, tol = 0.15) {
   return { wireNetNames, pinNetNames };
 }
 
+if (__ncHost && typeof __ncHost === 'object') {
+  __ncHost.renderStrokeTextSegments = renderStrokeTextSegments;
+}
+
 // Native CAD parser implementations live in source/vendor/native_cad/*.js
 // and are lazily loaded from ./vendor/native_cad.js via loadNativeCadModule().

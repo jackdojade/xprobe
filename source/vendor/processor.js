@@ -10951,6 +10951,19 @@ async function parsePcbCczFile(file, onProgress) {
     layerBuckets.set(lNum, obj);
     layersOut.push(obj);
   }
+  // Alias CAMCAD auxiliary solder-mask layers (SOLDER_MASK_BASIC_1/2, layerType=60) into TOP/BOT mask buckets.
+  // Data audit across VisECAD CCZ boards shows SOLDER_MASK_BASIC_1 is board-side TOP and _2 is board-side BOT.
+  const maskTopBucket = maskTopNum !== null ? layerBuckets.get(maskTopNum) : null;
+  const maskBotBucket = maskBotNum !== null ? layerBuckets.get(maskBotNum) : null;
+  for (const lyr of layers.values()) {
+    if (layerBuckets.has(lyr.num)) continue;
+    const up = (lyr.name || '').toUpperCase();
+    if (maskTopBucket && (up === 'SOLDER_MASK_BASIC_1' || (lyr.layerType === 60 && up === 'SOLDERMASK_TOP'))) {
+      layerBuckets.set(lyr.num, maskTopBucket);
+    } else if (maskBotBucket && (up === 'SOLDER_MASK_BASIC_2' || (lyr.layerType === 60 && up === 'SOLDERMASK_BOT'))) {
+      layerBuckets.set(lyr.num, maskBotBucket);
+    }
+  }
 
   const resolveBucket = (rawLayerNum, mirrorToBottom = false) => {
     let lNum = String(rawLayerNum || '');
@@ -10979,8 +10992,12 @@ async function parsePcbCczFile(file, onProgress) {
         const [tx, ty] = cczTransformPt(px, py, cx, cy, ang, mirror);
         return [roundNum(tx), roundNum(ty)];
       });
-      if ((filled || isVoid) && expanded.length >= 3) {
+      if (filled && expanded.length >= 3) {
         polyContours.push({ i: isVoid ? 0 : 1, pts: expanded });
+      } else if (isVoid || (closed && wVal <= 0.005)) {
+        // Skip duplicate unfilled void cutouts and zero-width closed plane outlines
+        // (CAMCAD emits zero-width outline copies alongside filled plane polygons).
+        continue;
       } else {
         const strokeW = roundNum(wVal > 0.005 ? wVal : 0.1);
         for (let k = 0; k < expanded.length - 1; k++) {
@@ -10996,11 +11013,29 @@ async function parsePcbCczFile(file, onProgress) {
     }
   };
 
-  // Helper to emit padstack geometry (vias or component pins)
-  const emitPadstack = (padGeom, wx, wy, totalAngRad, mirrorToBottom, netIdx, isVia) => {
+  // Helper to emit padstack geometry (vias, component pins, or NPTH mounting holes)
+  const emitPadstack = (padGeom, wx, wy, totalAngRad, mirrorToBottom, netIdx, isVia, parentMirror = 0) => {
     if (!padGeom) return;
+    if (padGeom.getAttribute('geomType') === '20') {
+      const drillBucket = drillLayerNum !== null ? layerBuckets.get(drillLayerNum) : null;
+      if (drillBucket) {
+        const d = parseFloat(padGeom.getAttribute('toolSize') || '0.2');
+        const sz = roundNum(d > 0 ? d : 0.2);
+        drillBucket.pads.push([roundNum(wx), roundNum(wy), 0, sz, sz, 0, netIdx, isVia ? 1 : 0]);
+      }
+      return;
+    }
     const datas = padGeom.querySelector(':scope > Datas');
     if (!datas) return;
+    let hasDrill = false;
+    for (let c = datas.firstElementChild; c; c = c.nextElementSibling) {
+      if (c.tagName !== 'Insert') continue;
+      const cg = geoms.get(c.getAttribute('geomNum') || '');
+      if (c.getAttribute('insertType') === '13' || (cg && cg.getAttribute('geomType') === '20')) {
+        hasDrill = true;
+        break;
+      }
+    }
     const rotDeg = roundNum((-totalAngRad * 180.0) / Math.PI, 1);
     for (let c = datas.firstElementChild; c; c = c.nextElementSibling) {
       if (c.tagName !== 'Insert') continue;
@@ -11013,15 +11048,49 @@ async function parsePcbCczFile(file, onProgress) {
         if (drillBucket) {
           const d = parseFloat(childG.getAttribute('toolSize') || '0.2');
           const sz = roundNum(d > 0 ? d : 0.2);
-          drillBucket.pads.push([roundNum(wx), roundNum(wy), 0, sz, sz, 0, netIdx, 1]);
+          drillBucket.pads.push([roundNum(wx), roundNum(wy), 0, sz, sz, 0, netIdx, isVia ? 1 : 0]);
         }
       } else if (childG.getAttribute('geomType') === '0') {
         const bucket = resolveBucket(lNum, mirrorToBottom);
         if (!bucket) continue;
-        const ap = getCczApertureShape(childG, geoms);
         const childAng = parseFloat(c.getAttribute('angle') || '0');
+        const ox = parseFloat(childG.getAttribute('xOffset') || '0');
+        const oy = parseFloat(childG.getAttribute('yOffset') || '0');
+        let px = wx;
+        let py = wy;
+        if ((Number.isFinite(ox) && Math.abs(ox) > 1e-6) || (Number.isFinite(oy) && Math.abs(oy) > 1e-6)) {
+          const [dx, dy] = cczTransformPt(ox || 0, oy || 0, 0, 0, totalAngRad + childAng, parentMirror);
+          px = wx + dx;
+          py = wy + dy;
+        }
+        const shape = parseInt(childG.getAttribute('shape') || '1', 10);
+        if (shape === 7) {
+          const outerD = parseFloat(childG.getAttribute('sizeA') || '0');
+          const innerD = parseFloat(childG.getAttribute('sizeB') || '0');
+          if (outerD > 0 && innerD > 0 && innerD < outerD) {
+            bucket.pads.push([roundNum(px), roundNum(py), 3, roundNum(outerD), roundNum(innerD), 0, netIdx, isVia ? 1 : 0]);
+            continue;
+          }
+        }
+        if (shape === 6) {
+          // Custom polygon aperture: expand child PolyStructs directly (e.g., thermal paste petals, L-pads, rounded fingers)
+          const customG = geoms.get(String(Math.round(parseFloat(childG.getAttribute('sizeA') || '0'))));
+          const customDatas = customG ? customG.querySelector(':scope > Datas') : null;
+          if (customDatas) {
+            let emittedCustom = false;
+            for (let ps = customDatas.firstElementChild; ps; ps = ps.nextElementSibling) {
+              if (ps.tagName === 'PolyStruct') {
+                emitPolyStructToBucket(ps, bucket, netIdx, px, py, totalAngRad + childAng, parentMirror);
+                emittedCustom = true;
+              }
+            }
+            if (emittedCustom) continue;
+          }
+        }
+        const ap = getCczApertureShape(childG, geoms);
         const deg = roundNum((-(totalAngRad + childAng) * 180.0) / Math.PI, 1);
-        bucket.pads.push([roundNum(wx), roundNum(wy), ap.st, ap.w, ap.h, deg || rotDeg, netIdx, isVia ? 1 : 0]);
+        const maskHoleFlag = hasDrill && bucket.group === 'solder_mask';
+        bucket.pads.push([roundNum(px), roundNum(py), ap.st, ap.w, ap.h, deg || rotDeg, netIdx, (isVia || maskHoleFlag) ? 1 : 0]);
       }
     }
   };
@@ -11030,6 +11099,7 @@ async function parsePcbCczFile(file, onProgress) {
   const profileContours = [];
   const components = [];
   const cczBom = {};
+  const pendingTexts = [];
   const topDatas = topGeom.querySelector(':scope > Datas');
 
   if (topDatas) {
@@ -11051,6 +11121,26 @@ async function parsePcbCczFile(file, onProgress) {
         const attrs = readCczAttribs(el, kwMap);
         const netIdx = netNameToIdx.get(attrs.NETNAME || '') || 0;
         emitPolyStructToBucket(el, bucket, netIdx);
+      } else if (el.tagName === 'Text') {
+        const textVal = decodeCczText(el.getAttribute('text') || '').trim();
+        if (!textVal) continue;
+        const mirror = parseInt(el.getAttribute('mirror') || '0', 10);
+        const placeBottom = el.getAttribute('placeBottom') === '1' || mirror === 1;
+        const bucket = resolveBucket(el.getAttribute('layer') || '', false);
+        if (!bucket) continue;
+        pendingTexts.push({
+          text: textVal,
+          bucket,
+          x: parseFloat(el.getAttribute('x') || '0'),
+          y: parseFloat(el.getAttribute('y') || '0'),
+          height: parseFloat(el.getAttribute('height') || '1'),
+          width: parseFloat(el.getAttribute('width') || '1'),
+          angleDeg: (parseFloat(el.getAttribute('angle') || '0') * 180.0) / Math.PI,
+          mirror: mirror === 1 || mirror === 3 || placeBottom && bucket.side === 'bot',
+          penWidth: widths.get(el.getAttribute('penWidthIndex') || '') || 0,
+          tAlign: parseInt(el.getAttribute('textAlignment') || '0', 10),
+          lAlign: parseInt(el.getAttribute('lineAlignment') || '2', 10),
+        });
       } else if (el.tagName === 'Insert') {
         const itype = el.getAttribute('insertType') || '';
         const cx = parseFloat(el.getAttribute('x') || '0');
@@ -11064,7 +11154,64 @@ async function parsePcbCczFile(file, onProgress) {
           // Via
           const attrs = readCczAttribs(el, kwMap);
           const netIdx = netNameToIdx.get(attrs.NETNAME || '') || 0;
-          emitPadstack(g, cx, cy, ang, false, netIdx, true);
+          emitPadstack(g, cx, cy, ang, false, netIdx, true, mirror);
+        } else if (itype === '14' || itype === '13') {
+          // Standalone NPTH mounting / alignment hole (or direct drill insert)
+          emitPadstack(g, cx, cy, ang, placeBottom, 0, false, mirror);
+        } else if (itype === '4') {
+          // Non-electrical mechanical/fiducial/fixture sub-geometry: extract embedded NPTH holes, fiducial padstacks (7), and copper/mask/paste PolyStructs
+          const mDatas = g ? g.querySelector(':scope > Datas') : null;
+          if (mDatas) {
+            const mAttrs = readCczAttribs(el, kwMap);
+            const mNetIdx = netNameToIdx.get(mAttrs.NETNAME || '') || 0;
+            for (let c = mDatas.firstElementChild; c; c = c.nextElementSibling) {
+              if (c.tagName === 'Insert') {
+                const cit = c.getAttribute('insertType') || '';
+                if (cit === '14' || cit === '13' || cit === '7') {
+                  const lx = parseFloat(c.getAttribute('x') || '0');
+                  const ly = parseFloat(c.getAttribute('y') || '0');
+                  const cAng = parseFloat(c.getAttribute('angle') || '0');
+                  const [wx, wy] = cczTransformPt(lx, ly, cx, cy, ang, mirror);
+                  const subG = geoms.get(c.getAttribute('geomNum') || '');
+                  emitPadstack(subG, wx, wy, ang + cAng, placeBottom, cit === '7' ? mNetIdx : 0, false, mirror);
+                }
+              } else if (c.tagName === 'PolyStruct') {
+                const bucket = resolveBucket(c.getAttribute('layer') || '', placeBottom);
+                if (bucket) {
+                  emitPolyStructToBucket(c, bucket, mNetIdx, cx, cy, ang, mirror);
+                }
+              }
+            }
+          }
+        } else if (itype === '41') {
+          // Multi-Via Object (MVO): expand nested fanout traces and vias
+          const mvoDatas = g ? g.querySelector(':scope > Datas') : null;
+          if (mvoDatas) {
+            const mvoAttrs = readCczAttribs(el, kwMap);
+            const mvoNetIdx = netNameToIdx.get(mvoAttrs.NETNAME || '') || 0;
+            for (let c = mvoDatas.firstElementChild; c; c = c.nextElementSibling) {
+              if (c.tagName === 'PolyStruct') {
+                const bucket = resolveBucket(c.getAttribute('layer') || '', placeBottom);
+                if (!bucket) continue;
+                const cAttrs = readCczAttribs(c, kwMap);
+                const cNetIdx = netNameToIdx.get(cAttrs.NETNAME || '') || mvoNetIdx;
+                emitPolyStructToBucket(c, bucket, cNetIdx, cx, cy, ang, mirror);
+              } else if (c.tagName === 'Insert') {
+                const cit = c.getAttribute('insertType') || '';
+                if (cit === '1' || cit === '14' || cit === '13') {
+                  const lx = parseFloat(c.getAttribute('x') || '0');
+                  const ly = parseFloat(c.getAttribute('y') || '0');
+                  const cAng = parseFloat(c.getAttribute('angle') || '0');
+                  const cMir = parseInt(c.getAttribute('mirror') || '0', 10) || mirror;
+                  const [wx, wy] = cczTransformPt(lx, ly, cx, cy, ang, mirror);
+                  const cg = geoms.get(c.getAttribute('geomNum') || '');
+                  const cAttrs = readCczAttribs(c, kwMap);
+                  const cNetIdx = cit === '1' ? (netNameToIdx.get(cAttrs.NETNAME || '') || mvoNetIdx) : 0;
+                  emitPadstack(cg, wx, wy, ang + cAng, placeBottom, cNetIdx, cit === '1', cMir);
+                }
+              }
+            }
+          }
         } else if (itype === '3' || itype === '9') {
           // Component (3) or Test Point (9)
           const refdes = (el.getAttribute('refName') || '').trim();
@@ -11088,18 +11235,36 @@ async function parsePcbCczFile(file, onProgress) {
                   const netIdx = netNameToIdx.get(netName) || 0;
                   pins.push({ pin: pinName, x: roundNum(wx), y: roundNum(wy), net: netName });
                   const padG = geoms.get(c.getAttribute('geomNum') || '');
-                  emitPadstack(padG, wx, wy, ang + pAng, placeBottom, netIdx, false);
+                  emitPadstack(padG, wx, wy, ang + pAng, placeBottom, netIdx, false, mirror);
+                } else if (c.tagName === 'Insert' && (c.getAttribute('insertType') === '14' || c.getAttribute('insertType') === '13')) {
+                  // Component-embedded NPTH mounting / alignment hole
+                  const lx = parseFloat(c.getAttribute('x') || '0');
+                  const ly = parseFloat(c.getAttribute('y') || '0');
+                  const hAng = parseFloat(c.getAttribute('angle') || '0');
+                  const [wx, wy] = cczTransformPt(lx, ly, cx, cy, ang, mirror);
+                  const holeG = geoms.get(c.getAttribute('geomNum') || '');
+                  emitPadstack(holeG, wx, wy, ang + hAng, placeBottom, 0, false, mirror);
                 } else if (c.tagName === 'PolyStruct') {
                   const clNum = c.getAttribute('layer') || '';
                   const clInfo = layers.get(clNum);
                   const clType = clInfo ? clInfo.layerType : 0;
                   const clName = clInfo ? clInfo.name.toUpperCase() : '';
+                  // Emit component copper / mask / paste / drill PolyStructs into their board layers
+                  const targetBucket = resolveBucket(clNum, placeBottom);
+                  if (targetBucket) {
+                    const cAttrs = readCczAttribs(c, kwMap);
+                    const cNetIdx = netNameToIdx.get(cAttrs.NETNAME || '') || 0;
+                    emitPolyStructToBucket(c, targetBucket, cNetIdx, cx, cy, ang, mirror);
+                  }
                   // Collect body outline from placement/assembly outline layers
                   if (clType === 33 || clType === 57 || clType === 25 || clType === 26 || clName.includes('OUTLINE')) {
                     for (let p = c.firstElementChild; p; p = p.nextElementSibling) {
                       if (p.tagName !== 'Poly') continue;
-                      for (const pt of readCczPolyPoints(p)) {
-                        outlinePts.push(cczTransformPt(pt.x, pt.y, cx, cy, ang, mirror));
+                      const rawPnts = readCczPolyPoints(p);
+                      if (!rawPnts.length) continue;
+                      const closed = p.getAttribute('closed') === '1';
+                      for (const [ox, oy] of expandCczBulgePoints(rawPnts, closed, 15.0)) {
+                        outlinePts.push(cczTransformPt(ox, oy, cx, cy, ang, mirror));
                       }
                     }
                   }
@@ -11184,6 +11349,37 @@ async function parsePcbCczFile(file, onProgress) {
             in_ccz: true,
             pin_count: pins.length,
           };
+        }
+      }
+    }
+  }
+
+  // 4b. Render SOLDERMASK / copper <Text> labels using the shared CC0-1.0 Newstroke vector font (if available)
+  if (pendingTexts.length) {
+    if (typeof NATIVE_CAD_HOST.renderStrokeTextSegments !== 'function') {
+      await loadNativeCadModule().catch(() => null);
+    }
+    const renderStroke = NATIVE_CAD_HOST.renderStrokeTextSegments;
+    if (typeof renderStroke === 'function') {
+      for (let i = 0; i < pendingTexts.length; i++) {
+        const t = pendingTexts[i];
+        const sizeY = Number.isFinite(t.height) && t.height > 0.05 ? t.height : 1.0;
+        const sizeX = Number.isFinite(t.width) && t.width > 0.05 ? t.width : sizeY;
+        const thickness = t.penWidth > 0.02 ? t.penWidth : Math.min(sizeX, sizeY) * 0.14;
+        const hAlign = t.tAlign === 1 ? 'center' : t.tAlign === 2 ? 'right' : 'left';
+        const vAlign = t.lAlign === 0 ? 'bottom' : t.lAlign === 1 ? 'center' : 'top';
+        const segs = renderStroke(t.text, t.x, t.y, {
+          sizeX,
+          sizeY,
+          thickness,
+          angleDeg: t.angleDeg,
+          mirror: t.mirror,
+          hAlign,
+          vAlign,
+          netIdx: 0,
+        });
+        for (let si = 0; si < segs.length; si++) {
+          t.bucket.lines.push(segs[si]);
         }
       }
     }

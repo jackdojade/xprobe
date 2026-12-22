@@ -7981,13 +7981,27 @@ window.initAccessibleTablist = initAccessibleTablist;
   function getOrderedVisibleLayers() {
     const allLayers = CP_DATA?.pcb?.layers || [];
     const drawLayers = [];
+    const drillLayers = [];
     for (const l of allLayers) {
       if (state.layerVis[l.name] === false) continue;
       if (state.dimMode === 'hide' && l.name !== state.activeLayer) continue;
-      if (l.name !== state.activeLayer) drawLayers.push(l);
+      if (l.name !== state.activeLayer) {
+        if (l.group === 'drill') drillLayers.push(l);
+        else drawLayers.push(l);
+      }
     }
     const activeObj = layerByName[state.activeLayer];
-    if (activeObj && state.layerVis[activeObj.name] !== false) drawLayers.push(activeObj);
+    if (activeObj && state.layerVis[activeObj.name] !== false) {
+      if (activeObj.group === 'drill') {
+        for (let i = 0; i < drillLayers.length; i++) drawLayers.push(drillLayers[i]);
+        drawLayers.push(activeObj);
+      } else {
+        drawLayers.push(activeObj);
+        for (let i = 0; i < drillLayers.length; i++) drawLayers.push(drillLayers[i]);
+      }
+    } else {
+      for (let i = 0; i < drillLayers.length; i++) drawLayers.push(drillLayers[i]);
+    }
     return drawLayers;
   }
 
