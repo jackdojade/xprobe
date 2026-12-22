@@ -120,6 +120,9 @@ class StandalonePdfRejectionAndOverlaysTests(unittest.TestCase):
             globalThis.window = {
               announceStatus(msg) { announcements.push(msg); },
             };
+            globalThis.document = {
+              getElementById: () => null,
+            };
 
             const fn = new Function(
               'folderStatus', 'dropzone', 'dropzoneIconUpload', 'dropzoneIconReady', 'dropzoneTitle', 'esc',
@@ -188,7 +191,20 @@ class StandalonePdfRejectionAndOverlaysTests(unittest.TestCase):
             api.renderStagedStatus();
             const model3dOnly = { summary: api.getStagedSummary(), actionable, hasLoadBtn: folderInnerHtml.includes('gem-load-staged-btn'), hasWarn: folderInnerHtml.includes('gem-alert-warn') };
 
-            console.log(JSON.stringify({ bareState, withNetlist, withOdb, visecadSch, pcbOnly, model3dOnly }));
+            api.setStaged({ sch: { name: 'sch_bbb_spectra.DSN' } });
+            api.renderStagedStatus();
+            const nativeDsn = {
+              summary: api.getStagedSummary(),
+              actionable,
+              dropReady,
+              dropTitle,
+              hasLoadBtn: folderInnerHtml.includes('gem-load-staged-btn'),
+              hasWarn: folderInnerHtml.includes('gem-alert-warn'),
+              optOdb: api.isOptionalSlot('odb'),
+              optNetlist: api.isOptionalSlot('netlist'),
+            };
+
+            console.log(JSON.stringify({ bareState, withNetlist, withOdb, visecadSch, pcbOnly, model3dOnly, nativeDsn }));
             """
         )
 
@@ -248,6 +264,16 @@ class StandalonePdfRejectionAndOverlaysTests(unittest.TestCase):
         self.assertEqual(data["model3dOnly"]["summary"]["singleReady"], "model-3d")
         self.assertTrue(data["model3dOnly"]["hasLoadBtn"])
         self.assertFalse(data["model3dOnly"]["hasWarn"])
+
+        native_dsn = data["nativeDsn"]
+        self.assertEqual(native_dsn["summary"]["singleReady"], "original-sch")
+        self.assertTrue(native_dsn["actionable"])
+        self.assertTrue(native_dsn["dropReady"])
+        self.assertTrue(native_dsn["hasLoadBtn"])
+        self.assertFalse(native_dsn["hasWarn"], "Native .dsn schematic must not trigger standalone PDF warning")
+        self.assertTrue(native_dsn["optOdb"], "Fabrication slot must remain optional for .dsn schematic")
+        self.assertTrue(native_dsn["optNetlist"], "Netlist slot must remain optional for .dsn schematic")
+        self.assertIn("Native Schematic ready", native_dsn["dropTitle"])
 
     def test_processor_rejects_bare_pdf_and_aligns_rotated_cropped_diagonal_schematic(self) -> None:
         node = _require_node()
@@ -481,6 +507,103 @@ class StandalonePdfRejectionAndOverlaysTests(unittest.TestCase):
                 for s in clk_segs
             )
             self.assertTrue(matched, f"Expected rotated/cropped CLK vertex ({ex:.4f}, {ey:.4f}) in {clk_segs}")
+
+
+    def test_construct_path_line_to_without_move_to_and_diode_triangle_filtered(self) -> None:
+        node = _require_node()
+        driver = textwrap.dedent(
+            """
+            const fs = require('fs');
+            const code = fs.readFileSync(process.argv[2], 'utf8');
+            // Inject an accessor right before the IIFE closes so we can call analyzeSchematicPage directly
+            const patched = code.replace(
+              'function extractSchematicVectorGeometry(',
+              'globalThis.__TEST_ANALYZE_SCH__ = analyzeSchematicPage; function extractSchematicVectorGeometry('
+            );
+            new Function(patched)();
+            const analyzeSchematicPage = globalThis.__TEST_ANALYZE_SCH__;
+            const OPS = {
+              save: 10, restore: 11, transform: 12,
+              moveTo: 13, lineTo: 14, curveTo: 15, curveTo2: 16, curveTo3: 17,
+              closePath: 18, rectangle: 19,
+              stroke: 20, closeStroke: 21, fill: 22, eoFill: 23,
+              fillStroke: 24, eoFillStroke: 25, closeFillStroke: 26, closeEOFillStroke: 27,
+              constructPath: 91,
+            };
+            const opList = {
+              fnArray: [
+                // 1) Malformed constructPath starting with lineTo (no moveTo)
+                OPS.constructPath, OPS.eoFillStroke,
+                // 2) Signal wire GPIO3 (horizontal at y=200) -> vertical drop to diode cathode y=180
+                OPS.constructPath, OPS.stroke,
+                OPS.constructPath, OPS.stroke,
+                // 3) Diode triangle (2 diagonals + horizontal base y=160) between GPIO3 and GND
+                OPS.constructPath, OPS.stroke,
+                OPS.constructPath, OPS.stroke,
+                OPS.constructPath, OPS.stroke,
+                // 4) GND wire at y=160 -> y=140
+                OPS.constructPath, OPS.stroke,
+                // 5) Real open 45-degree diagonal wire on CLK (len ~42pt)
+                OPS.constructPath, OPS.stroke,
+                OPS.constructPath, OPS.stroke,
+              ],
+              argsArray: [
+                [[OPS.lineTo, OPS.lineTo], [200, 150, 200, 140]], [],
+                [[OPS.moveTo, OPS.lineTo], [60, 200, 140, 200]], [],
+                [[OPS.moveTo, OPS.lineTo], [100, 200, 100, 180]], [],
+                [[OPS.moveTo, OPS.lineTo], [89.2, 160, 100, 178.7]], [],
+                [[OPS.moveTo, OPS.lineTo], [100, 178.7, 110.8, 160]], [],
+                [[OPS.moveTo, OPS.lineTo], [89.2, 160, 110.8, 160]], [],
+                [[OPS.moveTo, OPS.lineTo], [100, 160, 100, 130]], [],
+                [[OPS.moveTo, OPS.lineTo], [240, 200, 270, 230]], [],
+                [[OPS.moveTo, OPS.lineTo], [270, 230, 340, 230]], [],
+              ],
+            };
+            const textContent = {
+              items: [
+                { str: 'GPIO3', transform: [1, 0, 0, 1, 65, 204], width: 28, height: 10 },
+                { str: 'GND', transform: [1, 0, 0, 1, 104, 132], width: 20, height: 10 },
+                { str: 'CLK', transform: [1, 0, 0, 1, 280, 234], width: 18, height: 10 },
+              ],
+            };
+            const vpTransform = [1, 0, 0, -1, 0, 300];
+            const res = analyzeSchematicPage(
+              opList, OPS, textContent, 400, 300,
+              new Map(), new Map(),
+              new Map([['GPIO3', 'GPIO3'], ['GND', 'GND'], ['CLK', 'CLK']]),
+              new Map([['GPIO3', 'GPIO3'], ['GND', 'GND'], ['CLK', 'CLK']]),
+              new Map([['GPIO3', 'GPIO3'], ['GND', 'GND'], ['CLK', 'CLK']]),
+              new Set(['GPIO3', 'GND', 'CLK']), null, vpTransform
+            );
+            console.log(JSON.stringify(res));
+            """
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            driver_path = Path(tmpdir) / "driver.js"
+            driver_path.write_text(driver, encoding="utf-8")
+            proc = subprocess.run(
+                [node, str(driver_path), str(PROCESSOR_JS)],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(proc.returncode, 0, f"stderr: {proc.stderr}")
+            res = json.loads(proc.stdout.strip().splitlines()[-1])
+        wires_by_net = {w["net"]: w["segs"] for w in res.get("wires", [])}
+        # No phantom (0, 1) origin diagonal anywhere
+        for net, segs in wires_by_net.items():
+            for s in segs:
+                self.assertFalse(
+                    (abs(s[0]) < 0.01 and abs(s[1] - 1.0) < 0.01) or (abs(s[2]) < 0.01 and abs(s[3] - 1.0) < 0.01),
+                    f"Phantom origin diagonal leaked into {net}: {s}",
+                )
+        # Diode triangle must not short GPIO3 to GND
+        self.assertIn("GPIO3", wires_by_net, f"GPIO3 missing: {wires_by_net}")
+        self.assertIn("GND", wires_by_net, f"GND missing: {wires_by_net}")
+        # Open 45-degree diagonal wire on CLK must remain traced as 2 connected segments
+        self.assertIn("CLK", wires_by_net, f"CLK missing: {wires_by_net}")
+        self.assertEqual(len(wires_by_net["CLK"]), 2, f"Expected 2 connected CLK segments: {wires_by_net['CLK']}")
 
 
 if __name__ == "__main__":

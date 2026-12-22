@@ -8498,6 +8498,7 @@ function extractSchematicVectorGeometry(opList, OPS, pw, ph, vpTransform = null)
       );
 
       let ci = 0, cx = 0, cy = 0, sx = 0, sy = 0;
+      let hasSubpath = false;
       let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
       let nCurves = 0;
       const localSegs = [];
@@ -8510,21 +8511,27 @@ function extractSchematicVectorGeometry(opList, OPS, pw, ph, vpTransform = null)
         const op = ops[j];
         if (op === OPS.moveTo) {
           [cx, cy] = applyPdfMat(ctm, coords[ci++], coords[ci++]);
-          sx = cx; sy = cy; track(cx, cy);
+          sx = cx; sy = cy; hasSubpath = true; track(cx, cy);
         } else if (op === OPS.lineTo) {
           const [nx, ny] = applyPdfMat(ctm, coords[ci++], coords[ci++]);
-          localSegs.push([cx, cy, nx, ny]);
+          if (hasSubpath) {
+            localSegs.push([cx, cy, nx, ny]);
+          } else {
+            sx = nx; sy = ny; hasSubpath = true;
+          }
           cx = nx; cy = ny; track(cx, cy);
         } else if (op === OPS.curveTo) {
           const [x1, y1] = applyPdfMat(ctm, coords[ci++], coords[ci++]);
           const [x2, y2] = applyPdfMat(ctm, coords[ci++], coords[ci++]);
           const [x3, y3] = applyPdfMat(ctm, coords[ci++], coords[ci++]);
           track(x1, y1); track(x2, y2); track(x3, y3);
+          if (!hasSubpath) { sx = x3; sy = y3; hasSubpath = true; }
           nCurves++; cx = x3; cy = y3;
         } else if (op === OPS.curveTo2 || op === OPS.curveTo3) {
           const [x1, y1] = applyPdfMat(ctm, coords[ci++], coords[ci++]);
           const [x2, y2] = applyPdfMat(ctm, coords[ci++], coords[ci++]);
           track(x1, y1); track(x2, y2);
+          if (!hasSubpath) { sx = x2; sy = y2; hasSubpath = true; }
           nCurves++; cx = x2; cy = y2;
         } else if (op === OPS.rectangle) {
           const rx = coords[ci++], ry = coords[ci++], rw = coords[ci++], rh = coords[ci++];
@@ -8546,8 +8553,9 @@ function extractSchematicVectorGeometry(opList, OPS, pw, ph, vpTransform = null)
               smallRects.push({ x0, y0, x1, y1, w, h });
             }
           }
+          cx = p1x; cy = p1y; sx = p1x; sy = p1y; hasSubpath = true;
         } else if (op === OPS.closePath) {
-          if (Math.hypot(cx - sx, cy - sy) > 0.5) localSegs.push([cx, cy, sx, sy]);
+          if (hasSubpath && Math.hypot(cx - sx, cy - sy) > 0.5) localSegs.push([cx, cy, sx, sy]);
           cx = sx; cy = sy;
         }
       }
@@ -9374,6 +9382,78 @@ function analyzeSchematicPage(opList, OPS, textContent, pw, ph, compPins, compUp
     }
   }
 
+  // 4c. Exclude short symbol diagonals (arrowheads/diamonds/zener ticks), closed triangles (diodes/buffers/arrows),
+  // and small symmetric X crossings before adding angled wire segments to the connectivity graph.
+  const MIN_DIAG_WIRE_LEN = 12;
+  const diagSymbolIndices = new Set();
+  const symDiagGrid = createGrid(24, rawDiagSegs.length);
+  const symDiagCandidates = [];
+  for (let i = 0; i < rawDiagSegs.length; i++) {
+    const ds = rawDiagSegs[i];
+    if (gndDiagIndices.has(i) || diagBodyIndices.has(i)) continue;
+    if (ds.len < MIN_DIAG_WIRE_LEN) { diagSymbolIndices.add(i); continue; }
+    if (ds.len <= 48) {
+      symDiagCandidates.push(i);
+      symDiagGrid.insertBox(i, Math.min(ds.x1, ds.x2) - 3, Math.min(ds.y1, ds.y2) - 3, Math.max(ds.x1, ds.x2) + 3, Math.max(ds.y1, ds.y2) + 3);
+    }
+  }
+  const hasClosingRawSeg = (x1, y1, x2, y2, tol = 2.5) => {
+    let closed = false;
+    rawSegGrid.forEachInBox(
+      Math.min(x1, x2) - tol, Math.min(y1, y2) - tol,
+      Math.max(x1, x2) + tol, Math.max(y1, y2) + tol,
+      (si) => {
+        const rs = rawSegs[si];
+        const d1 = Math.hypot(rs.x1 - x1, rs.y1 - y1) <= tol && Math.hypot(rs.x2 - x2, rs.y2 - y2) <= tol;
+        const d2 = Math.hypot(rs.x1 - x2, rs.y1 - y2) <= tol && Math.hypot(rs.x2 - x1, rs.y2 - y1) <= tol;
+        const onH = rs.isH && Math.abs(y1 - rs.y1) <= tol && Math.abs(y2 - rs.y1) <= tol &&
+          Math.min(x1, x2) >= rs.x1 - tol && Math.max(x1, x2) <= rs.x2 + tol;
+        const onV = rs.isV && Math.abs(x1 - rs.x1) <= tol && Math.abs(x2 - rs.x1) <= tol &&
+          Math.min(y1, y2) >= rs.y1 - tol && Math.max(y1, y2) <= rs.y2 + tol;
+        if (d1 || d2 || onH || onV) { closed = true; return false; }
+      }
+    );
+    return closed;
+  };
+  for (let ci = 0; ci < symDiagCandidates.length; ci++) {
+    const i = symDiagCandidates[ci];
+    const a = rawDiagSegs[i];
+    const amx = (a.x1 + a.x2) * 0.5, amy = (a.y1 + a.y2) * 0.5;
+    symDiagGrid.forEachInBox(
+      Math.min(a.x1, a.x2) - 3, Math.min(a.y1, a.y2) - 3,
+      Math.max(a.x1, a.x2) + 3, Math.max(a.y1, a.y2) + 3,
+      (j) => {
+        if (j <= i) return;
+        const b = rawDiagSegs[j];
+        // Shared endpoint -> check if opposite endpoints form a closed triangle (e.g., diode / buffer / arrow)
+        const pairs = [
+          [a.x1, a.y1, a.x2, a.y2, b.x1, b.y1, b.x2, b.y2],
+          [a.x1, a.y1, a.x2, a.y2, b.x2, b.y2, b.x1, b.y1],
+          [a.x2, a.y2, a.x1, a.y1, b.x1, b.y1, b.x2, b.y2],
+          [a.x2, a.y2, a.x1, a.y1, b.x2, b.y2, b.x1, b.y1],
+        ];
+        for (let pi = 0; pi < pairs.length; pi++) {
+          const [ax, ay, ox, oy, bx, by, px, py] = pairs[pi];
+          if (Math.hypot(ax - bx, ay - by) <= 2.5 && Math.hypot(ox - px, oy - py) > 3) {
+            if (hasClosingRawSeg(ox, oy, px, py, 2.5)) {
+              diagSymbolIndices.add(i);
+              diagSymbolIndices.add(j);
+              return;
+            }
+          }
+        }
+        // Small symmetric X crossing (e.g., DNP / jumper / differential-pair mark)
+        if (a.len <= 40 && b.len <= 40) {
+          const bmx = (b.x1 + b.x2) * 0.5, bmy = (b.y1 + b.y2) * 0.5;
+          if (Math.hypot(amx - bmx, amy - bmy) <= 2.5) {
+            diagSymbolIndices.add(i);
+            diagSymbolIndices.add(j);
+          }
+        }
+      }
+    );
+  }
+
   // 5. Build Wire Connected-Components Graph (Union-Find + spatial grids)
   const wireSegs = [];
   for (let si = 0; si < rawSegs.length; si++) {
@@ -9384,7 +9464,7 @@ function analyzeSchematicPage(opList, OPS, textContent, pw, ph, compPins, compUp
     wireSegs.push(s);
   }
   for (let di = 0; di < rawDiagSegs.length; di++) {
-    if (gndDiagIndices.has(di) || diagBodyIndices.has(di)) continue;
+    if (gndDiagIndices.has(di) || diagBodyIndices.has(di) || diagSymbolIndices.has(di)) continue;
     const ds = rawDiagSegs[di];
     if (ds.isDashed) continue;
     if (hasGreenWirePalette && ds.colorClass !== 1) continue;

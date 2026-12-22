@@ -25077,6 +25077,10 @@ GEMINI_SHELL_JS = r"""
     }
   }
 
+  function isNativeSchFileName(name) {
+    return /\.(kicad_sch|esch|sch|dsn|xml)$/i.test(String(name || ''));
+  }
+
   function getStagedSummary(filesObj) {
     const mode = getActiveMode(filesObj);
     const reqSlots = (mode === 'visecad' ? VISECAD_SLOTS : ORIGINAL_SLOTS).filter((s) => !s.optional);
@@ -25091,7 +25095,7 @@ GEMINI_SHELL_JS = r"""
         missingLabels.push(s.label);
       }
     }
-    const isNativeSchFile = Boolean(filesObj && filesObj.sch && /\.(kicad_sch|esch|sch|dsn|xml)$/i.test(filesObj.sch.name || ''));
+    const isNativeSchFile = Boolean(filesObj && filesObj.sch && isNativeSchFileName(filesObj.sch.name));
     const isNativePcbFile = Boolean(filesObj && filesObj.odb && /\.(kicad_pcb|epcb|brd|mcm|dra|dsn|xml)$/i.test(filesObj.odb.name || ''));
     const fullReady = (mode !== 'empty' && count === reqSlots.length) || (mode === 'original' && isNativeSchFile && isNativePcbFile);
     let singleReady = null;
@@ -25122,7 +25126,7 @@ GEMINI_SHELL_JS = r"""
     if (filesObj.schCcz && !filesObj.pcbCcz && key === 'pcbCcz') return true;
     if (filesObj.pcbCcz && !filesObj.schCcz && key === 'schCcz') return true;
     if (filesObj.sch && filesObj.odb && (key === 'bom' || key === 'netlist')) return true;
-    const isNativeSchFile = Boolean(filesObj.sch && /\.(kicad_sch|esch|sch|xml)$/i.test(filesObj.sch.name || ''));
+    const isNativeSchFile = Boolean(filesObj.sch && isNativeSchFileName(filesObj.sch.name));
     if (filesObj.sch && !filesObj.odb && isNativeSchFile && (key === 'odb' || key === 'bom' || key === 'netlist')) return true;
     if (filesObj.sch && !filesObj.odb && filesObj.netlist && (key === 'odb' || key === 'bom')) return true;
     if (filesObj.sch && !filesObj.odb && !filesObj.netlist && key === 'bom') return true;
@@ -25165,7 +25169,7 @@ GEMINI_SHELL_JS = r"""
 
   function buildStandaloneSchWarningHtml(filesObj) {
     if (!filesObj || !filesObj.sch || filesObj.odb || filesObj.netlist || filesObj.schCcz || filesObj.pcbCcz) return '';
-    if (/\.(kicad_sch|esch|sch|xml)$/i.test(filesObj.sch.name || '')) return '';
+    if (isNativeSchFileName(filesObj.sch.name)) return '';
     return (
       `<div class="gem-alert-warn" role="alert">` +
       `<strong>Connectivity source required for <code>${esc(filesObj.sch.name)}</code>:</strong> A standalone schematic PDF lacks verified pin-to-net connectivity and cannot be loaded by itself.<br/>` +
@@ -25184,7 +25188,7 @@ GEMINI_SHELL_JS = r"""
     } else if (summary.singleReady === 'visecad-pcb') {
       readyTitle = 'VisECAD PCB CCZ ready (PCB-only or add SCH CCZ)';
     } else if (summary.singleReady === 'original-sch') {
-      const isNativeSch = Boolean(stagedFiles.sch && /\.(kicad_sch|esch|sch|xml)$/i.test(stagedFiles.sch.name || ''));
+      const isNativeSch = Boolean(stagedFiles.sch && isNativeSchFileName(stagedFiles.sch.name));
       readyTitle = isNativeSch
         ? 'Native Schematic ready (SCH-only or add PCB / Fabrication output file)'
         : 'Schematic PDF + Netlist ready (SCH-only or add Fabrication output file)';
