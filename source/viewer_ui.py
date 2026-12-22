@@ -4553,6 +4553,79 @@ window.initAccessibleTablist = initAccessibleTablist;
         gridInsert(lyr._padGrid, lyr._largePads, pi, p[0] - hw, p[1] - hw, p[0] + hw, p[1] + hw, 16);
       }
       lyr._maxPadR = maxPadR;
+
+      // Ordered polarity steps metadata (only populated when layer has negative/clear steps)
+      if (lyr.polarity_steps && lyr.polarity_steps.length) {
+        let darkPolyCursor = 0;
+        for (let si = 0; si < lyr.polarity_steps.length; si++) {
+          const step = lyr.polarity_steps[si];
+          const isClear = step.polarity === 'N';
+          let sMinX = Infinity, sMinY = Infinity, sMaxX = -Infinity, sMaxY = -Infinity;
+          const expandStep = (x0, y0, x1, y1) => {
+            if (x0 < sMinX) sMinX = x0;
+            if (y0 < sMinY) sMinY = y0;
+            if (x1 > sMaxX) sMaxX = x1;
+            if (y1 > sMaxY) sMaxY = y1;
+          };
+          if (step.polys && step.polys.length) {
+            for (let pi = 0; pi < step.polys.length; pi++) {
+              const poly = step.polys[pi];
+              let px0 = Infinity, py0 = Infinity, px1 = -Infinity, py1 = -Infinity;
+              for (const contour of poly.c || []) {
+                const pts = contour.pts;
+                if (!pts) continue;
+                for (let k = 0; k < pts.length; k++) {
+                  const x = pts[k][0], y = pts[k][1];
+                  if (x < px0) px0 = x;
+                  if (x > px1) px1 = x;
+                  if (y < py0) py0 = y;
+                  if (y > py1) py1 = y;
+                }
+              }
+              if (!isFinite(px0)) { px0 = 0; py0 = 0; px1 = 0; py1 = 0; }
+              poly._bbox = [px0, py0, px1, py1];
+              poly._bw = px1 - px0;
+              poly._bh = py1 - py0;
+              poly._path = null;
+              if (!isClear) {
+                poly._stepIdx = si;
+                if (darkPolyCursor < polys.length) polys[darkPolyCursor]._stepIdx = si;
+                darkPolyCursor++;
+              } else {
+                expandStep(px0, py0, px1, py1);
+              }
+            }
+          }
+          if (step.arcs && step.arcs.length) {
+            step._arcMeta = new Array(step.arcs.length);
+            for (let ai = 0; ai < step.arcs.length; ai++) {
+              const arc = step.arcs[ai];
+              const [xs, ys, xe, ye, xc, yc, cw, width] = arc;
+              const r = Math.hypot(xs - xc, ys - yc);
+              const hw = (width || 0.1) * 0.5;
+              const fullCircle = Math.hypot(xs - xe, ys - ye) < 1e-6;
+              const sa = fullCircle ? 0 : Math.atan2(ys - yc, xs - xc);
+              const ea = fullCircle ? Math.PI * 2 : Math.atan2(ye - yc, xe - xc);
+              const x0 = xc - r - hw, y0 = yc - r - hw, x1 = xc + r + hw, y1 = yc + r + hw;
+              step._arcMeta[ai] = { r, sa, ea, acw: cw !== 0, x0, y0, x1, y1 };
+              if (isClear) expandStep(x0, y0, x1, y1);
+            }
+          }
+          if (isClear) {
+            for (let pi = 0; pi < (step.pads ? step.pads.length : 0); pi++) {
+              const p = step.pads[pi];
+              const hw = Math.max(p[3], p[4]) * 0.5;
+              expandStep(p[0] - hw, p[1] - hw, p[0] + hw, p[1] + hw);
+            }
+            for (let li = 0; li < (step.lines ? step.lines.length : 0); li++) {
+              const seg = step.lines[li];
+              const hw = (seg[4] || 0.1) * 0.5;
+              expandStep(Math.min(seg[0], seg[2]) - hw, Math.min(seg[1], seg[3]) - hw, Math.max(seg[0], seg[2]) + hw, Math.max(seg[1], seg[3]) + hw);
+            }
+            step._bbox = isFinite(sMinX) ? [sMinX, sMinY, sMaxX, sMaxY] : null;
+          }
+        }
+      }
     }
 
     // Compute full-board overview bitmap geometry and reset caches
@@ -7199,6 +7272,227 @@ window.initAccessibleTablist = initAccessibleTablist;
   const pcbHiResCanvas = document.createElement('canvas');
   const pcbHiResStaging = document.createElement('canvas');
   const pcbHiResStagingCtx = pcbHiResStaging.getContext('2d', { alpha: false });
+  let pcbHiResScratch = null;
+  let pcbHiResScratchCtx = null;
+
+  function getPcbHiResScratch(w, h) {
+    if (!pcbHiResScratch) {
+      pcbHiResScratch = document.createElement('canvas');
+      pcbHiResScratchCtx = pcbHiResScratch.getContext('2d');
+    }
+    if (pcbHiResScratch.width !== w) pcbHiResScratch.width = w;
+    if (pcbHiResScratch.height !== h) pcbHiResScratch.height = h;
+    return { canvas: pcbHiResScratch, ctx: pcbHiResScratchCtx };
+  }
+
+  function layerHasPolarityComposite(lyr) {
+    return Boolean(lyr && (lyr.polarity === 'N' || (lyr.polarity_steps && lyr.polarity_steps.length > 0)));
+  }
+
+  function fillBoardProfileWorld(ctx) {
+    const prof = CP_DATA?.pcb?.profile;
+    if (prof && prof.length) {
+      ctx.beginPath();
+      let hasPts = false;
+      for (let i = 0; i < prof.length; i++) {
+        const pts = prof[i]?.pts;
+        if (!pts || pts.length < 3) continue;
+        ctx.moveTo(pts[0][0], pts[0][1]);
+        for (let k = 1; k < pts.length; k++) ctx.lineTo(pts[k][0], pts[k][1]);
+        ctx.closePath();
+        hasPts = true;
+      }
+      if (hasPts) {
+        ctx.fill('evenodd');
+        return;
+      }
+    }
+    const bb = CP_DATA?.pcb?.bbox;
+    if (bb && bb.length >= 4) {
+      ctx.fillRect(bb[0], bb[1], bb[2] - bb[0], bb[3] - bb[1]);
+    }
+  }
+
+  function drawStepArcsWorld(ctx, step, opts, isClear) {
+    const arcs = step.arcs;
+    if (!arcs || !arcs.length) return;
+    const metas = step._arcMeta;
+    const scale = opts.scale;
+    const minLineWorld = opts.minLineWorld;
+    const hasCull = opts.wxMin !== undefined;
+    const skipSelSet = (!isClear && opts.skipSelSet && opts.skipSelSet.size > 0) ? opts.skipSelSet : null;
+    ctx.strokeStyle = isClear ? '#000000' : opts.primColor;
+    ctx.globalAlpha = isClear ? 1.0 : opts.trackAlpha;
+    ctx.lineCap = 'round';
+    for (let ai = 0; ai < arcs.length; ai++) {
+      const arc = arcs[ai];
+      if (!isClear) {
+        const nidx = arc[8];
+        if (!opts.ignoreNetFilter && !isNetVisibleFast(nidx)) continue;
+        if (skipSelSet && skipSelSet.has(nidx)) continue;
+      }
+      let m = metas ? metas[ai] : null;
+      if (!m) {
+        const [xs, ys, xe, ye, xc, yc, cw, width] = arc;
+        const r = Math.hypot(xs - xc, ys - yc);
+        const hw = (width || 0.1) * 0.5;
+        const fullCircle = Math.hypot(xs - xe, ys - ye) < 1e-6;
+        m = {
+          r,
+          sa: fullCircle ? 0 : Math.atan2(ys - yc, xs - xc),
+          ea: fullCircle ? Math.PI * 2 : Math.atan2(ye - yc, xe - xc),
+          acw: cw !== 0,
+          x0: xc - r - hw, y0: yc - r - hw, x1: xc + r + hw, y1: yc + r + hw,
+        };
+      }
+      if (m.r * scale < 0.2) continue;
+      if (hasCull && (m.x1 < opts.wxMin || m.x0 > opts.wxMax || m.y1 < opts.wyMin || m.y0 > opts.wyMax)) continue;
+      ctx.lineWidth = arc[7] > minLineWorld ? arc[7] : minLineWorld;
+      ctx.beginPath();
+      ctx.arc(arc[4], arc[5], m.r, m.sa, m.ea, m.acw);
+      ctx.stroke();
+    }
+  }
+
+  function drawClearStepPrimitives(ctx, step, scale, minLineWorld, wxMin, wyMin, wxMax, wyMax) {
+    const hasCull = wxMin !== undefined;
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.globalAlpha = 1.0;
+    ctx.fillStyle = '#000000';
+    ctx.strokeStyle = '#000000';
+    ctx.lineCap = 'round';
+    if (step.polys && step.polys.length) {
+      for (let pi = 0; pi < step.polys.length; pi++) {
+        const poly = step.polys[pi];
+        const bb = poly._bbox;
+        if (hasCull && bb && (bb[2] < wxMin || bb[0] > wxMax || bb[3] < wyMin || bb[1] > wyMax)) continue;
+        fillWorldPoly(ctx, poly);
+      }
+    }
+    if (step.lines && step.lines.length) {
+      for (let li = 0; li < step.lines.length; li++) {
+        const seg = step.lines[li];
+        const hw = (seg[4] || 0.1) * 0.5;
+        if (hasCull && (Math.max(seg[0], seg[2]) + hw < wxMin || Math.min(seg[0], seg[2]) - hw > wxMax ||
+            Math.max(seg[1], seg[3]) + hw < wyMin || Math.min(seg[1], seg[3]) - hw > wyMax)) continue;
+        ctx.lineWidth = seg[4] > minLineWorld ? seg[4] : minLineWorld;
+        ctx.beginPath();
+        ctx.moveTo(seg[0], seg[1]);
+        ctx.lineTo(seg[2], seg[3]);
+        ctx.stroke();
+      }
+    }
+    if (step.arcs && step.arcs.length) {
+      drawStepArcsWorld(ctx, step, { scale, minLineWorld, wxMin, wyMin, wxMax, wyMax }, true);
+    }
+    if (step.pads && step.pads.length) {
+      drawWorldPadsRange(ctx, step.pads, 0, step.pads.length, scale, false, false, wxMin, wyMin, wxMax, wyMax, null, true);
+    }
+  }
+
+  function renderCompositeLayerSteps(ctx, lyr, opts) {
+    const hasCull = opts.wxMin !== undefined;
+    const subPxPoly = opts.subPxPoly || 0;
+    const subPxLine = opts.subPxLine || 0;
+    const minLineWorld = opts.minLineWorld;
+    const skipSelSet = (opts.skipSelSet && opts.skipSelSet.size > 0) ? opts.skipSelSet : null;
+
+    if (lyr.polarity === 'N' && (opts.ignoreObjectFilters || state.objects.zones)) {
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.globalAlpha = opts.zoneAlpha;
+      ctx.fillStyle = opts.zoneFillColor;
+      fillBoardProfileWorld(ctx);
+    }
+
+    const steps = (lyr.polarity_steps && lyr.polarity_steps.length)
+      ? lyr.polarity_steps
+      : [{ polarity: 'P', pads: lyr.pads || [], lines: lyr.lines || [], arcs: lyr.arcs || [], polys: lyr.polys || [] }];
+
+    for (let si = 0; si < steps.length; si++) {
+      const step = steps[si];
+      if (step.polarity === 'N') {
+        drawClearStepPrimitives(ctx, step, opts.scale, minLineWorld, opts.wxMin, opts.wyMin, opts.wxMax, opts.wyMax);
+        continue;
+      }
+
+      ctx.globalCompositeOperation = 'source-over';
+
+      if ((opts.ignoreObjectFilters || state.objects.zones) && step.polys && step.polys.length) {
+        ctx.fillStyle = opts.zoneFillColor;
+        ctx.globalAlpha = opts.zoneAlpha;
+        for (let pi = 0; pi < step.polys.length; pi++) {
+          const poly = step.polys[pi];
+          if (!opts.ignoreNetFilter && !isNetVisibleFast(poly.n)) continue;
+          if (skipSelSet && skipSelSet.has(poly.n)) continue;
+          const bb = poly._bbox;
+          if (hasCull && bb && (bb[2] < opts.wxMin || bb[0] > opts.wxMax || bb[3] < opts.wyMin || bb[1] > opts.wyMax)) continue;
+          if (subPxPoly > 0 && poly._bw < subPxPoly && poly._bh < subPxPoly) continue;
+          fillWorldPoly(ctx, poly);
+        }
+      }
+
+      if ((opts.ignoreObjectFilters || state.objects.tracks) && step.lines && step.lines.length) {
+        ctx.strokeStyle = opts.primColor;
+        ctx.globalAlpha = opts.trackAlpha;
+        ctx.lineCap = 'round';
+        for (let li = 0; li < step.lines.length; li++) {
+          const seg = step.lines[li];
+          const nidx = seg[5];
+          if (!opts.ignoreNetFilter && !isNetVisibleFast(nidx)) continue;
+          if (skipSelSet && skipSelSet.has(nidx)) continue;
+          const hw = seg[4] * 0.5;
+          const x0 = seg[0] < seg[2] ? seg[0] : seg[2];
+          const x1 = seg[0] > seg[2] ? seg[0] : seg[2];
+          const y0 = seg[1] < seg[3] ? seg[1] : seg[3];
+          const y1 = seg[1] > seg[3] ? seg[1] : seg[3];
+          if (hasCull && (x1 + hw < opts.wxMin || x0 - hw > opts.wxMax || y1 + hw < opts.wyMin || y0 - hw > opts.wyMax)) continue;
+          if (subPxLine > 0 && (x1 - x0) < subPxLine && (y1 - y0) < subPxLine && seg[4] < subPxLine) continue;
+          ctx.lineWidth = seg[4] > minLineWorld ? seg[4] : minLineWorld;
+          ctx.beginPath();
+          ctx.moveTo(seg[0], seg[1]);
+          ctx.lineTo(seg[2], seg[3]);
+          ctx.stroke();
+        }
+      }
+
+      if ((opts.ignoreObjectFilters || state.objects.tracks) && step.arcs && step.arcs.length) {
+        drawStepArcsWorld(ctx, step, opts, false);
+      }
+
+      if (step.pads && step.pads.length) {
+        ctx.fillStyle = opts.primColor;
+        if (opts.isDrill) {
+          if (opts.ignoreObjectFilters || state.objects.vias) {
+            ctx.globalAlpha = opts.viaAlpha;
+            drawWorldPadsRange(ctx, step.pads, 0, step.pads.length, opts.scale, true, true, opts.wxMin, opts.wyMin, opts.wxMax, opts.wyMax, skipSelSet, opts.ignoreNetFilter);
+          }
+        } else {
+          const showPads = opts.ignoreObjectFilters || state.objects.pads;
+          const showVias = opts.ignoreObjectFilters || state.objects.vias;
+          if (showPads || showVias) {
+            const nonVias = showPads ? [] : null;
+            const vias = showVias ? [] : null;
+            for (let pi = 0; pi < step.pads.length; pi++) {
+              const p = step.pads[pi];
+              if (p[7] === 1) { if (vias) vias.push(p); }
+              else { if (nonVias) nonVias.push(p); }
+            }
+            if (nonVias && nonVias.length) {
+              ctx.globalAlpha = opts.padAlpha;
+              drawWorldPadsRange(ctx, nonVias, 0, nonVias.length, opts.scale, false, false, opts.wxMin, opts.wyMin, opts.wxMax, opts.wyMax, skipSelSet, opts.ignoreNetFilter);
+            }
+            if (vias && vias.length) {
+              ctx.globalAlpha = opts.viaAlpha;
+              drawWorldPadsRange(ctx, vias, 0, vias.length, opts.scale, false, true, opts.wxMin, opts.wyMin, opts.wxMax, opts.wyMax, skipSelSet, opts.ignoreNetFilter);
+            }
+          }
+        }
+      }
+    }
+
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1.0;
+  }
   const PCB_CACHE_OVERSCAN = 1.35;
   const PCB_CACHE_MAX_PX = 2560;
   const pcbCacheState = {
@@ -7250,6 +7544,12 @@ window.initAccessibleTablist = initAccessibleTablist;
     pcbHiResCanvas.height = 0;
     pcbHiResStaging.width = 0;
     pcbHiResStaging.height = 0;
+    if (pcbHiResScratch) {
+      pcbHiResScratch.width = 0;
+      pcbHiResScratch.height = 0;
+      pcbHiResScratch = null;
+      pcbHiResScratchCtx = null;
+    }
     pcbCacheState.valid = false;
   }
 
@@ -7299,14 +7599,14 @@ window.initAccessibleTablist = initAccessibleTablist;
     ].join('|');
   }
 
-  function drawWorldPadsRange(ctx, pads, startIdx, endIdx, scale, isDrill, isViaBatch, wxMin, wyMin, wxMax, wyMax, skipSelSet) {
+  function drawWorldPadsRange(ctx, pads, startIdx, endIdx, scale, isDrill, isViaBatch, wxMin, wyMin, wxMax, wyMax, skipSelSet, ignoreNetFilter = false) {
     if (!pads || startIdx >= endIdx) return endIdx;
     const minWorld = 1.0 / scale;
     const subPxWorld = 0.35 / scale;
     const simplePx = 1.8 / scale;
     const oblongRectPx = 3.5 / scale;
     const hasCull = wxMin !== undefined;
-    const hasFilter = skipSelSet && skipSelSet.size > 0;
+    const hasFilter = !ignoreNetFilter && skipSelSet && skipSelSet.size > 0;
     const DEG2RAD = Math.PI / 180;
 
     let hasCircles = false, hasRotRects = false, hasRings = false, hasDrillHoles = false;
@@ -7315,7 +7615,7 @@ window.initAccessibleTablist = initAccessibleTablist;
     for (let i = startIdx; i < endIdx; i++) {
       const p = pads[i];
       const nidx = p[6];
-      if (!isNetVisibleFast(nidx)) continue;
+      if (!ignoreNetFilter && !isNetVisibleFast(nidx)) continue;
       if (hasFilter && skipSelSet.has(nidx)) continue;
       const px = p[0], py = p[1], st = p[2], pw = p[3], ph = p[4], rotDeg = p[5];
       if (hasCull) {
@@ -7453,6 +7753,25 @@ window.initAccessibleTablist = initAccessibleTablist;
 
     ctx.save();
     setBoardOverviewTransform(ctx, ovGeom);
+
+    if (layerHasPolarityComposite(lyr)) {
+      renderCompositeLayerSteps(ctx, lyr, {
+        zoneFillColor: lyr.color,
+        primColor: lyr.color,
+        zoneAlpha: Math.min(1, 0.55 * state.objects.zonesAlpha),
+        trackAlpha: state.objects.tracksAlpha,
+        padAlpha: state.objects.padsAlpha,
+        viaAlpha: state.objects.viasAlpha,
+        scale,
+        minLineWorld,
+        subPxPoly,
+        subPxLine,
+        isDrill,
+      });
+      ctx.restore();
+      lyr._ovDone = true;
+      return true;
+    }
 
     // Phase 0: Simple polygons (batched 512 per fill)
     if (cur.phase === 0) {
@@ -8075,6 +8394,50 @@ window.initAccessibleTablist = initAccessibleTablist;
         ? hexToGray(lyr.color, pAlpha * 0.7)
         : (isGray ? hexToGray(lyr.color, pAlpha) : hexToRgba(lyr.color, pAlpha));
 
+      if (job.phase === 0 && layerHasPolarityComposite(lyr)) {
+        const scratch = getPcbHiResScratch(pcbHiResStaging.width, pcbHiResStaging.height);
+        const sctx = scratch.ctx;
+        sctx.save();
+        sctx.setTransform(1, 0, 0, 1, 0, 0);
+        sctx.globalCompositeOperation = 'source-over';
+        sctx.globalAlpha = 1.0;
+        sctx.clearRect(0, 0, scratch.canvas.width, scratch.canvas.height);
+        sctx.setTransform(job.aMat, 0, 0, job.dMat, job.eMat, job.fMat);
+        renderCompositeLayerSteps(sctx, lyr, {
+          zoneFillColor: layerPolyCol,
+          primColor: layerCol,
+          zoneAlpha: 1.0,
+          trackAlpha: state.objects.tracksAlpha,
+          padAlpha: state.objects.padsAlpha,
+          viaAlpha: state.objects.viasAlpha,
+          scale,
+          minLineWorld,
+          subPxPoly,
+          subPxLine,
+          isDrill,
+          wxMin: job.wxMin,
+          wyMin: job.wyMin,
+          wxMax: job.wxMax,
+          wyMax: job.wyMax,
+          skipSelSet: job.hasNetSel ? job.selNetSet : null,
+        });
+        sctx.restore();
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.globalAlpha = 1.0;
+        ctx.drawImage(scratch.canvas, 0, 0);
+        ctx.restore();
+        job.layerIdx++;
+        job.phase = 0;
+        if (job.layerIdx < job.drawLayers.length && performance.now() - tStart >= budgetMs) {
+          ctx.restore();
+          hiResRafId = requestAnimationFrame(pumpHiResBuild);
+          return;
+        }
+        continue;
+      }
+
       if (job.phase === 0) {
         if (state.objects.zones && lyr.polys && lyr.polys.length) {
           if (!job.simpleList) {
@@ -8531,17 +8894,66 @@ window.initAccessibleTablist = initAccessibleTablist;
         const hiStroke = (state.dimMode === 'dim' && !isActive) ? 'rgba(255, 255, 255, 0.95)' : '#FFFFFF';
 
         if (state.objects.zones && lyr._byNetPolys) {
-          pcbCtx.fillStyle = hiPolyColor;
-          for (const nidx of selNetSet) {
-            if (!isNetVisibleFast(nidx)) continue;
-            const polys = lyr._byNetPolys.get(nidx);
-            if (!polys) continue;
-            for (let pi = 0; pi < polys.length; pi++) {
-              if ((pi & 15) === 0 && performance.now() - hiStart > HI_BUDGET_MS) break;
-              const poly = polys[pi];
-              const bb = poly._bbox;
-              if (bb && (bb[2] < wxMin || bb[0] > wxMax || bb[3] < wyMin || bb[1] > wyMax)) continue;
-              fillWorldPoly(pcbCtx, poly);
+          if (lyr.polarity_steps && lyr.polarity_steps.length) {
+            const hiPolys = [];
+            for (const nidx of selNetSet) {
+              if (!isNetVisibleFast(nidx)) continue;
+              const polys = lyr._byNetPolys.get(nidx);
+              if (!polys) continue;
+              for (let pi = 0; pi < polys.length; pi++) {
+                const poly = polys[pi];
+                const bb = poly._bbox;
+                if (bb && (bb[2] < wxMin || bb[0] > wxMax || bb[3] < wyMin || bb[1] > wyMax)) continue;
+                hiPolys.push(poly);
+              }
+            }
+            if (hiPolys.length) {
+              const scratch = getPcbHiResScratch(pcbCanvas.width, pcbCanvas.height);
+              const sctx = scratch.ctx;
+              sctx.save();
+              sctx.setTransform(1, 0, 0, 1, 0, 0);
+              sctx.globalCompositeOperation = 'source-over';
+              sctx.globalAlpha = 1.0;
+              sctx.clearRect(0, 0, scratch.canvas.width, scratch.canvas.height);
+              sctx.setTransform(aMat, 0, 0, dMat, eMat, fMat);
+              for (let si = 0; si < lyr.polarity_steps.length; si++) {
+                const step = lyr.polarity_steps[si];
+                if (step.polarity === 'N') {
+                  drawClearStepPrimitives(sctx, step, scale, minHiLine, wxMin, wyMin, wxMax, wyMax);
+                } else if (step.polys && step.polys.length) {
+                  sctx.globalCompositeOperation = 'source-over';
+                  sctx.globalAlpha = 1.0;
+                  sctx.fillStyle = hiPolyColor;
+                  for (let pi = 0; pi < step.polys.length; pi++) {
+                    const poly = step.polys[pi];
+                    if (!selNetSet.has(poly.n) || !isNetVisibleFast(poly.n)) continue;
+                    const bb = poly._bbox;
+                    if (bb && (bb[2] < wxMin || bb[0] > wxMax || bb[3] < wyMin || bb[1] > wyMax)) continue;
+                    fillWorldPoly(sctx, poly);
+                  }
+                }
+              }
+              sctx.restore();
+              pcbCtx.save();
+              pcbCtx.setTransform(1, 0, 0, 1, 0, 0);
+              pcbCtx.globalCompositeOperation = 'source-over';
+              pcbCtx.globalAlpha = 1.0;
+              pcbCtx.drawImage(scratch.canvas, 0, 0);
+              pcbCtx.restore();
+            }
+          } else {
+            pcbCtx.fillStyle = hiPolyColor;
+            for (const nidx of selNetSet) {
+              if (!isNetVisibleFast(nidx)) continue;
+              const polys = lyr._byNetPolys.get(nidx);
+              if (!polys) continue;
+              for (let pi = 0; pi < polys.length; pi++) {
+                if ((pi & 15) === 0 && performance.now() - hiStart > HI_BUDGET_MS) break;
+                const poly = polys[pi];
+                const bb = poly._bbox;
+                if (bb && (bb[2] < wxMin || bb[0] > wxMax || bb[3] < wyMin || bb[1] > wyMax)) continue;
+                fillWorldPoly(pcbCtx, poly);
+              }
             }
           }
         }
@@ -9361,15 +9773,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       const checkPoly = (poly) => {
         const nidx = poly.n;
         if (!nidx || !nets[nidx] || nets[nidx] === '$NONE$' || !isNetVisibleFast(nidx)) return false;
-        const bb = poly._bbox;
-        if (bb && (px < bb[0] || px > bb[2] || py < bb[1] || py > bb[3])) return false;
-        let inside = false;
-        for (const contour of poly.c) {
-          if (contour.pts && contour.pts.length >= 3 && pointInPolygon(px, py, contour.pts)) {
-            inside = contour.i === 1 ? !inside : false;
-          }
-        }
-        return inside;
+        return isPointInLayerPoly(activeLyr, poly, px, py);
       };
       if (activeLyr._polyGrid && activeLyr._polyStamp) {
         const [cx, cy] = getCellRange(px, py, px, py);
@@ -9398,6 +9802,113 @@ window.initAccessibleTablist = initAccessibleTablist;
     }
 
     return null;
+  }
+
+  function pointInPadWorld(px, py, pad) {
+    const cx = pad[0], cy = pad[1], st = pad[2], w = pad[3], h = pad[4], rotDeg = pad[5] || 0;
+    let dx = px - cx, dy = py - cy;
+    const maxR = Math.max(w, h) * 0.5;
+    if (dx < -maxR || dx > maxR || dy < -maxR || dy > maxR) return false;
+    if (rotDeg) {
+      const rad = (rotDeg * Math.PI) / 180;
+      const c = Math.cos(rad), s = Math.sin(rad);
+      const rx = dx * c - dy * s;
+      const ry = dx * s + dy * c;
+      dx = rx; dy = ry;
+    }
+    const hw = w * 0.5, hh = h * 0.5;
+    if (st === 0) return dx * dx + dy * dy <= hw * hw;
+    if (st === 1) return Math.abs(dx) <= hw && Math.abs(dy) <= hh;
+    if (st === 3) {
+      const r2 = dx * dx + dy * dy;
+      return r2 <= hw * hw && r2 >= hh * hh;
+    }
+    if (w >= h) {
+      const halfSeg = (w - h) * 0.5;
+      const ex = dx - Math.max(-halfSeg, Math.min(halfSeg, dx));
+      return ex * ex + dy * dy <= hh * hh;
+    }
+    const halfSeg = (h - w) * 0.5;
+    const ey = dy - Math.max(-halfSeg, Math.min(halfSeg, dy));
+    return dx * dx + ey * ey <= hw * hw;
+  }
+
+  function pointNearArcWorld(px, py, arc) {
+    const xs = arc[0], ys = arc[1], xe = arc[2], ye = arc[3], xc = arc[4], yc = arc[5], cw = arc[6], w = arc[7];
+    const hw = (w || 0.1) * 0.5;
+    const r = Math.hypot(xs - xc, ys - yc);
+    const d = Math.hypot(px - xc, py - yc);
+    if (Math.abs(d - r) > hw) return false;
+    if (Math.hypot(xs - xe, ys - ye) < 1e-6) return true;
+    const twoPi = Math.PI * 2;
+    const norm = (a) => ((a % twoPi) + twoPi) % twoPi;
+    const sa = norm(Math.atan2(ys - yc, xs - xc));
+    const ea = norm(Math.atan2(ye - yc, xe - xc));
+    const pa = norm(Math.atan2(py - yc, px - xc));
+    const inSweep = cw
+      ? (sa >= ea ? (pa <= sa && pa >= ea) : (pa <= sa || pa >= ea))
+      : (ea >= sa ? (pa >= sa && pa <= ea) : (pa >= sa || pa <= ea));
+    if (inSweep) return true;
+    return Math.hypot(px - xs, py - ys) <= hw || Math.hypot(px - xe, py - ye) <= hw;
+  }
+
+  function isPointClearedAfterStep(lyr, px, py, afterStepIdx) {
+    const steps = lyr && lyr.polarity_steps;
+    if (!steps || !steps.length) return false;
+    for (let si = afterStepIdx + 1; si < steps.length; si++) {
+      const step = steps[si];
+      if (step.polarity !== 'N') continue;
+      const sbb = step._bbox;
+      if (sbb && (px < sbb[0] || px > sbb[2] || py < sbb[1] || py > sbb[3])) continue;
+      if (step.polys && step.polys.length) {
+        for (let pi = 0; pi < step.polys.length; pi++) {
+          const cp = step.polys[pi];
+          const bb = cp._bbox;
+          if (bb && (px < bb[0] || px > bb[2] || py < bb[1] || py > bb[3])) continue;
+          let inside = false;
+          for (const contour of cp.c || []) {
+            if (contour.pts && contour.pts.length >= 3 && pointInPolygon(px, py, contour.pts)) {
+              inside = contour.i === 1 ? !inside : false;
+            }
+          }
+          if (inside) return true;
+        }
+      }
+      if (step.pads && step.pads.length) {
+        for (let pi = 0; pi < step.pads.length; pi++) {
+          if (pointInPadWorld(px, py, step.pads[pi])) return true;
+        }
+      }
+      if (step.lines && step.lines.length) {
+        for (let li = 0; li < step.lines.length; li++) {
+          const seg = step.lines[li];
+          if (pointToSegDist(px, py, seg[0], seg[1], seg[2], seg[3]) <= (seg[4] || 0.1) * 0.5) return true;
+        }
+      }
+      if (step.arcs && step.arcs.length) {
+        for (let ai = 0; ai < step.arcs.length; ai++) {
+          if (pointNearArcWorld(px, py, step.arcs[ai])) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function isPointInLayerPoly(lyr, poly, px, py) {
+    const bb = poly._bbox;
+    if (bb && (px < bb[0] || px > bb[2] || py < bb[1] || py > bb[3])) return false;
+    let inside = false;
+    for (const contour of poly.c || []) {
+      if (contour.pts && contour.pts.length >= 3 && pointInPolygon(px, py, contour.pts)) {
+        inside = contour.i === 1 ? !inside : false;
+      }
+    }
+    if (!inside) return false;
+    if (lyr && lyr.polarity_steps && lyr.polarity_steps.length) {
+      const afterIdx = poly._stepIdx !== undefined ? poly._stepIdx : -1;
+      if (isPointClearedAfterStep(lyr, px, py, afterIdx)) return false;
+    }
+    return true;
   }
 
   function pointToSegDist(px, py, x1, y1, x2, y2) {
@@ -11733,6 +12244,26 @@ window.initAccessibleTablist = initAccessibleTablist;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
 
+    if (layerHasPolarityComposite(lyr)) {
+      renderCompositeLayerSteps(ctx, lyr, {
+        zoneFillColor: '#ffffff',
+        primColor: '#ffffff',
+        zoneAlpha: 1.0,
+        trackAlpha: 1.0,
+        padAlpha: 1.0,
+        viaAlpha: 1.0,
+        scale,
+        minLineWorld: minLineW,
+        subPxPoly: 0,
+        subPxLine: 0,
+        isDrill,
+        ignoreNetFilter: true,
+        ignoreObjectFilters: true,
+      });
+      ctx.restore();
+      return cv;
+    }
+
     // Polygons / Copper pours
     const sPolys = lyr._simplePolys;
     if (sPolys && sPolys.length) {
@@ -13201,20 +13732,51 @@ window.initAccessibleTablist = initAccessibleTablist;
           b.ctx.fillStyle = hiPolyColor;
           b.ctx.strokeStyle = hiColor;
           b.ctx.lineWidth = Math.max(0.12, 1.2 / scale);
-          for (let pi = 0; pi < matchedPolys.length; pi++) {
-            if ((pi & 15) === 0 && performance.now() - ovStart > OV_BUDGET_MS) break;
-            const poly = matchedPolys[pi];
-            fillWorldPoly(b.ctx, poly);
-            const cList = poly.c ? poly.c.map(c => c.pts) : (poly.o ? [poly.o] : []);
-            b.ctx.beginPath();
-            for (const pts of cList) {
-              if (!pts || pts.length < 3) continue;
-              b.ctx.moveTo(pts[0][0], pts[0][1]);
-              for (let k = 1; k < pts.length; k++) b.ctx.lineTo(pts[k][0], pts[k][1]);
-              b.ctx.closePath();
+          if (lyr.polarity_steps && lyr.polarity_steps.length) {
+            const minClearLine = Math.max(0.12, 1.0 / scale);
+            for (let si = 0; si < lyr.polarity_steps.length; si++) {
+              const step = lyr.polarity_steps[si];
+              if (step.polarity === 'N') {
+                drawClearStepPrimitives(b.ctx, step, scale, minClearLine);
+              } else if (step.polys && step.polys.length) {
+                b.ctx.globalCompositeOperation = 'source-over';
+                b.ctx.globalAlpha = 1.0;
+                b.ctx.fillStyle = hiPolyColor;
+                b.ctx.strokeStyle = hiColor;
+                b.ctx.lineWidth = Math.max(0.12, 1.2 / scale);
+                for (let pi = 0; pi < step.polys.length; pi++) {
+                  const poly = step.polys[pi];
+                  if (!netIdxSet.has(poly.n)) continue;
+                  fillWorldPoly(b.ctx, poly);
+                  const cList = poly.c ? poly.c.map(c => c.pts) : (poly.o ? [poly.o] : []);
+                  b.ctx.beginPath();
+                  for (const pts of cList) {
+                    if (!pts || pts.length < 3) continue;
+                    b.ctx.moveTo(pts[0][0], pts[0][1]);
+                    for (let k = 1; k < pts.length; k++) b.ctx.lineTo(pts[k][0], pts[k][1]);
+                    b.ctx.closePath();
+                  }
+                  b.ctx.stroke();
+                  zoneCnt++;
+                }
+              }
             }
-            b.ctx.stroke();
-            zoneCnt++;
+          } else {
+            for (let pi = 0; pi < matchedPolys.length; pi++) {
+              if ((pi & 15) === 0 && performance.now() - ovStart > OV_BUDGET_MS) break;
+              const poly = matchedPolys[pi];
+              fillWorldPoly(b.ctx, poly);
+              const cList = poly.c ? poly.c.map(c => c.pts) : (poly.o ? [poly.o] : []);
+              b.ctx.beginPath();
+              for (const pts of cList) {
+                if (!pts || pts.length < 3) continue;
+                b.ctx.moveTo(pts[0][0], pts[0][1]);
+                for (let k = 1; k < pts.length; k++) b.ctx.lineTo(pts[k][0], pts[k][1]);
+                b.ctx.closePath();
+              }
+              b.ctx.stroke();
+              zoneCnt++;
+            }
           }
           b.ctx.restore();
           b.dirty = true;
@@ -14772,15 +15334,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       const checkPoly = (poly) => {
         const nidx = poly.n;
         if (!nidx || !nets[nidx] || nets[nidx] === '$NONE$') return false;
-        const bb = poly._bbox;
-        if (bb && (px < bb[0] || px > bb[2] || py < bb[1] || py > bb[3])) return false;
-        let inside = false;
-        for (const contour of poly.c || []) {
-          if (contour.pts && contour.pts.length >= 3 && pointInPolygon(px, py, contour.pts)) {
-            inside = contour.i === 1 ? !inside : false;
-          }
-        }
-        return inside;
+        return isPointInLayerPoly(faceCu, poly, px, py);
       };
       const cell = faceCu._polyGrid[cy * PCB_GRID_N + cx];
       if (cell) {
@@ -17746,15 +18300,7 @@ window.initAccessibleTablist = initAccessibleTablist;
         const checkPoly = (poly) => {
           const nidx = poly.n;
           if (!nidx || !nets[nidx] || nets[nidx] === '$NONE$') return false;
-          const bb = poly._bbox;
-          if (bb && (px < bb[0] || px > bb[2] || py < bb[1] || py > bb[3])) return false;
-          let inside = false;
-          for (const contour of poly.c || []) {
-            if (contour.pts && contour.pts.length >= 3 && pointInPolygon(px, py, contour.pts)) {
-              inside = contour.i === 1 ? !inside : false;
-            }
-          }
-          return inside;
+          return isPointInLayerPoly(lyr, poly, px, py);
         };
         const cell = lyr._polyGrid[cy * PCB_GRID_N + cx];
         if (cell) {
