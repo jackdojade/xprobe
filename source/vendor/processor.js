@@ -202,6 +202,14 @@ function isPnpFileName(name) {
   return /(?:^|[^a-z0-9])(pnp|pos|cpl|pick|place|placement|centroid|xy)(?:[^a-z0-9]|$)/i.test(s);
 }
 
+function isIgnoredDesignFile(file) {
+  if (!file || !file.name) return true;
+  if (file.name.startsWith('~$') || file.name.startsWith('.')) return true;
+  const rel = String(file.webkitRelativePath || file.name).replace(/\\/g, '/');
+  const parts = rel.split('/').filter(Boolean);
+  return parts.some((p) => p === '__MACOSX' || p.startsWith('.') || p.startsWith('~$'));
+}
+
 function isGencadFileName(name) {
   return /\.(cad|gcd)$/i.test(String(name || ''));
 }
@@ -282,13 +290,8 @@ function discoverDesignFiles(fileList) {
   const firstRel = (allFiles[0].webkitRelativePath || allFiles[0].name).replace(/\\/g, '/');
   const rootFolder = firstRel.includes('/') ? firstRel.split('/')[0] : firstRel;
 
-  // Inspect direct files in the selected folder only (omit nested subfolders & Office lockfiles)
-  const files = allFiles.filter((f) => {
-    if (!f || !f.name || f.name.startsWith('~$') || f.name.startsWith('.')) return false;
-    const rel = (f.webkitRelativePath || f.name).replace(/\\/g, '/');
-    const parts = rel.split('/').filter(Boolean);
-    return parts.length <= 2;
-  });
+  // Traverse all nested export folders while omitting hidden files/dirs, __MACOSX, and Office lockfiles
+  const files = allFiles.filter((f) => !isIgnoredDesignFile(f));
   const omittedCount = allFiles.length - files.length;
 
   const isPowerTree = (name) => {
@@ -326,17 +329,13 @@ function discoverDesignFiles(fileList) {
   const model3d = model3dCandidates[0] || null;
   const model3dLib = files.find((f) => is3dLibFileName(f.name)) || null;
 
-  // PCB / Fabrication output file: native open EDA PCB (.kicad_pcb, .brd, .epcb, .dsn), ODB++, IPC-2581, GenCAD, or Gerber
+  // PCB / Fabrication output file: native open EDA PCB (.kicad_pcb, .brd, .epcb, .dsn), unambiguous ODB++ archives,
+  // GenCAD, or loose Gerber/Excellon + PnP set.
+  // .zip and .xml/.cvg candidates are classified by content sniffing via sniffNativeCadFormat() / detectFabricationFormat().
   let odb =
     files.find((f) => isNativePcbFileName(f.name)) ||
-    files.find(
-      (f) =>
-        /\.(tgz|tar\.gz|tar|odb)$/i.test(f.name) ||
-        (/\.zip$/i.test(f.name) && /(?:odb|gerber|gbr|ipc.?2581|gencad)/i.test(f.name))
-    ) ||
-    files.find((f) => isIpc2581FileName(f.name) && /ipc|2581|pcb|board|brd/i.test(f.name)) ||
+    files.find((f) => /\.(tgz|tar\.gz|tar|odb)$/i.test(f.name)) ||
     files.find((f) => isGencadFileName(f.name)) ||
-    files.find((f) => isIpc2581FileName(f.name)) ||
     null;
 
   if (!odb) {
@@ -1898,7 +1897,32 @@ async function isGencadFile(file) {
 }
 
 async function parseGencadFile(file) {
-  const text = typeof file.text === 'function' ? await file.text() : new TextDecoder('utf-8').decode(await file.arrayBuffer());
+  let text = '';
+  const lowName = String(file.name || '').toLowerCase();
+  if (lowName.endsWith('.zip')) {
+    const buf = await file.arrayBuffer();
+    const z = await parseZip(buf);
+    for (const k of z.names) {
+      if (k.includes('__MACOSX') || k.endsWith('/')) continue;
+      const base = k.split('/').pop() || '';
+      if (base.startsWith('.')) continue;
+      if (isGencadFileName(k)) {
+        const bytes = await z.readBytes(k);
+        if (bytes) {
+          const head = new TextDecoder('latin1').decode(bytes.subarray(0, 2048));
+          if (/\$HEADER\b/i.test(head) && /\bGENCAD\b/i.test(head)) {
+            text = new TextDecoder('utf-8').decode(bytes);
+            break;
+          }
+        }
+      }
+    }
+    if (!text) {
+      throw new Error(`No valid GenCAD (.cad/.gcd) file found inside "${file.name}".`);
+    }
+  } else {
+    text = typeof file.text === 'function' ? await file.text() : new TextDecoder('utf-8').decode(await file.arrayBuffer());
+  }
   const lines = text.split(/\r?\n/);
 
   let scale = INCH_TO_MM;
@@ -4415,14 +4439,84 @@ function parseSingleGerber(text, netReg, x2CompMap = null) {
   return out;
 }
 
+function splitCsvLineSimple(ln, delim = ',') {
+  const out = [];
+  let cur = '';
+  let inQ = false;
+  for (let i = 0; i < ln.length; i++) {
+    const ch = ln[i];
+    if (ch === '"') {
+      if (inQ && ln[i + 1] === '"') { cur += '"'; i++; }
+      else inQ = !inQ;
+    } else if (ch === delim && !inQ) {
+      out.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  out.push(cur.trim());
+  return out;
+}
+
 function looksLikePnp(text, fileName = '') {
   const low = String(fileName || '').toLowerCase();
   if (/\.(pos|cpl|xy)$/i.test(low)) return true;
   if (/\.csv$/i.test(low)) {
-    const head = text.slice(0, 600).toLowerCase();
-    return (head.includes('ref') || head.includes('designator')) && (head.includes('posx') || head.includes('mid x') || head.includes('center-x') || head.includes('x'));
+    const sample = String(text || '').replace(/^\uFEFF/, '').slice(0, 4096);
+    const lines = sample.split(/\r?\n/).slice(0, 15);
+    for (const raw of lines) {
+      const ln = raw.trim();
+      if (!ln || ln.startsWith('#')) continue;
+      const delim = ln.includes(',') ? ',' : (ln.includes(';') ? ';' : null);
+      if (!delim) continue;
+      const hdr = splitCsvLineSimple(ln, delim).map((h) => h.toLowerCase().replace(/\([^)]*\)/g, '').replace(/[^a-z0-9]/g, ''));
+      const hasRef = hdr.some((h) => h === 'ref' || h === 'designator' || h === 'refdes' || h === 'reference');
+      const hasX = hdr.some((h) => /^(posx|midx|centerx|x)(?:mm|mil|in|inch|um)?$/.test(h));
+      const hasY = hdr.some((h) => /^(posy|midy|centery|y)(?:mm|mil|in|inch|um)?$/.test(h));
+      if (hasRef && hasX && hasY) return true;
+      break;
+    }
+    return false;
   }
-  return /###\s*Footprint positions/i.test(text.slice(0, 300));
+  return /###\s*Footprint positions/i.test(String(text || '').slice(0, 300));
+}
+
+async function readFileHeadText(file, maxBytes = 8192) {
+  if (!file) return '';
+  try {
+    const headBuf = typeof file.slice === 'function'
+      ? await file.slice(0, maxBytes).arrayBuffer()
+      : await file.arrayBuffer();
+    return new TextDecoder('utf-8').decode(new Uint8Array(headBuf, 0, Math.min(headBuf.byteLength, maxBytes)));
+  } catch (_) {
+    try {
+      const txt = typeof file.text === 'function' ? await file.text() : '';
+      return txt.slice(0, maxBytes);
+    } catch (_e) {
+      return '';
+    }
+  }
+}
+
+async function isPnpFile(file) {
+  if (!file || !file.name) return false;
+  if (/\.(pos|cpl|xy)$/i.test(file.name)) return true;
+  if (/\.csv$/i.test(file.name)) {
+    const head = await readFileHeadText(file, 4096);
+    return looksLikePnp(head, file.name);
+  }
+  return false;
+}
+
+async function isBomCsvFile(file) {
+  if (!file || !/\.(csv|tsv)$/i.test(String(file.name || ''))) return false;
+  const head = await readFileHeadText(file, 8192);
+  if (!head) return false;
+  if (looksLikePnp(head, file.name)) return false;
+  const delim = detectBomDelimiter(head, file.name);
+  const rows = parseDelimitedRows(head, delim, 25);
+  return findBomHeaderSpec(rows) !== null;
 }
 
 function looksLikeIpcD356(text, fileName = '') {
@@ -6082,7 +6176,9 @@ async function detectFabricationFormat(file) {
     return null;
   }
   if (/\.(tgz|tar\.gz|tar|odb)$/.test(low)) return 'odb';
-  if (isGencadFileName(low)) return 'gencad';
+  if (isGencadFileName(low)) {
+    return (await isGencadFile(file)) ? 'gencad' : null;
+  }
   if (isIpc2581FileName(low)) {
     if (await isIpc2581File(file)) return 'ipc2581';
     const sniff = await sniffNativeCadFormat(file);
@@ -6093,14 +6189,21 @@ async function detectFabricationFormat(file) {
   if (low.endsWith('.zip')) {
     if (await isOdbZipFile(file)) return 'odb';
     if (await isGerberZipFile(file)) return 'gerber';
-    // Check if zip contains an IPC-2581 XML
+    // Check if zip contains an IPC-2581 XML or GenCAD (.cad/.gcd)
     try {
       const z = await parseZip(await file.arrayBuffer());
       for (const k of z.names) {
-        if (/\.(xml|cvg)$/i.test(k) && !k.includes('__MACOSX')) {
+        if (k.includes('__MACOSX') || k.endsWith('/')) continue;
+        const base = k.split('/').pop() || '';
+        if (base.startsWith('.')) continue;
+        if (/\.(xml|cvg)$/i.test(k)) {
           const bytes = await z.readBytes(k);
-          const head = bytes ? new TextDecoder('utf-8').decode(bytes.subarray(0, 1024)) : '';
+          const head = bytes ? new TextDecoder('utf-8').decode(bytes.subarray(0, 2048)) : '';
           if (/<IPC-2581\b/i.test(head)) return 'ipc2581';
+        } else if (isGencadFileName(k)) {
+          const bytes = await z.readBytes(k);
+          const head = bytes ? new TextDecoder('latin1').decode(bytes.subarray(0, 2048)) : '';
+          if (/\$HEADER\b/i.test(head) && /\bGENCAD\b/i.test(head)) return 'gencad';
         }
       }
     } catch (err) {
@@ -6124,7 +6227,8 @@ async function parseFabricationFile(file) {
   if (fmt === 'gencad') return await parseGencadFile(file);
   if (fmt === 'ipc2581') return await parseIpc2581File(file);
   if (fmt === 'gerber') return await parseGerberFile(file);
-  return await parseOdbFile(file);
+  if (fmt === 'odb') return await parseOdbFile(file);
+  throw new Error(`Unsupported or unrecognized PCB fabrication format for "${file?.name || 'unknown file'}".`);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -7464,11 +7568,7 @@ function parseBomStatusValue(headerNorm, rawVal) {
   return '';
 }
 
-function parseBomRows(rows) {
-  let headerIdx = -1;
-  const colMap = {};
-  let dnpHeaderNorm = '';
-
+function findBomHeaderSpec(rows) {
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
     let hasHeader = false;
@@ -7481,7 +7581,8 @@ function parseBomRows(rows) {
       }
     }
     if (hasHeader) {
-      headerIdx = i;
+      const colMap = {};
+      let dnpHeaderNorm = '';
       const sortedCols = Array.from(row.keys()).sort((a, b) => a - b);
       for (const ci of sortedCols) {
         const norm = String(row.get(ci) || '').trim().toLowerCase();
@@ -7523,10 +7624,16 @@ function parseBomRows(rows) {
           dnpHeaderNorm = norm;
         }
       }
-      break;
+      if (colMap.refdes !== undefined) return { headerIdx: i, colMap, dnpHeaderNorm };
     }
   }
-  if (headerIdx < 0 || colMap.refdes === undefined) return null;
+  return null;
+}
+
+function parseBomRows(rows) {
+  const spec = findBomHeaderSpec(rows);
+  if (!spec) return null;
+  const { headerIdx, colMap, dnpHeaderNorm } = spec;
 
   const out = Object.create(null);
   for (let i = headerIdx + 1; i < rows.length; i++) {
@@ -7572,7 +7679,19 @@ function parseBomRows(rows) {
   return out;
 }
 
-function parseDelimitedRows(rawText, delimiter) {
+function detectBomDelimiter(text, fileName = '') {
+  const lowName = String(fileName || '').toLowerCase();
+  if (lowName.endsWith('.tsv')) return '\t';
+  const sample = String(text || '').split(/\r?\n/).slice(0, 10).join('\n');
+  const commas = (sample.match(/,/g) || []).length;
+  const tabs = (sample.match(/\t/g) || []).length;
+  const semis = (sample.match(/;/g) || []).length;
+  if (tabs > commas && tabs >= semis) return '\t';
+  if (commas === 0 && semis > 0) return ';';
+  return ',';
+}
+
+function parseDelimitedRows(rawText, delimiter, maxRows = MAX_XLSX_ROWS) {
   const text = String(rawText || '').replace(/^\uFEFF/, '');
   const rows = [];
   let rowMap = new Map();
@@ -7580,6 +7699,7 @@ function parseDelimitedRows(rawText, delimiter) {
   let cur = '';
   let inQuote = false;
   let totalCells = 0;
+  const truncateAtLimit = maxRows < MAX_XLSX_ROWS;
 
   const pushCell = () => {
     totalCells++;
@@ -7597,12 +7717,18 @@ function parseDelimitedRows(rawText, delimiter) {
   const pushRow = () => {
     if (rowMap.size) {
       rows.push(rowMap);
+      if (truncateAtLimit && rows.length >= maxRows) {
+        rowMap = new Map();
+        colIdx = 0;
+        return true;
+      }
       if (rows.length > MAX_XLSX_ROWS) {
         throw new Error(`BOM delimited row count exceeds safety limit (${MAX_XLSX_ROWS}).`);
       }
     }
     rowMap = new Map();
     colIdx = 0;
+    return false;
   };
 
   for (let i = 0; i < text.length; i++) {
@@ -7625,12 +7751,12 @@ function parseDelimitedRows(rawText, delimiter) {
     } else if (ch === '\r' || ch === '\n') {
       if (ch === '\r' && text[i + 1] === '\n') i++;
       pushCell();
-      pushRow();
+      if (pushRow()) break;
     } else {
       cur += ch;
     }
   }
-  if (cur.length > 0 || colIdx > 0) {
+  if ((cur.length > 0 || colIdx > 0) && (!truncateAtLimit || rows.length < maxRows)) {
     pushCell();
     pushRow();
   }
@@ -7640,21 +7766,20 @@ function parseDelimitedRows(rawText, delimiter) {
 async function parseBomDelimitedFile(file) {
   const buf = await file.arrayBuffer();
   const text = decodeCczBytes(new Uint8Array(buf)).replace(/^\uFEFF/, '');
-  const lowName = String(file?.name || '').toLowerCase();
-  let delimiter = lowName.endsWith('.tsv') ? '\t' : ',';
-  if (!lowName.endsWith('.tsv')) {
-    const sample = text.split(/\r?\n/).slice(0, 10).join('\n');
-    const commas = (sample.match(/,/g) || []).length;
-    const tabs = (sample.match(/\t/g) || []).length;
-    const semis = (sample.match(/;/g) || []).length;
-    if (tabs > commas && tabs >= semis) delimiter = '\t';
-    else if (commas === 0 && semis > 0) delimiter = ';';
-  }
+  const delimiter = detectBomDelimiter(text, file?.name);
   const rows = parseDelimitedRows(text, delimiter);
   return parseBomRows(rows) || {};
 }
 
+async function parseBomCsvFile(file) {
+  return await parseBomDelimitedFile(file);
+}
+
 async function parseBomXlsxFile(file) {
+  const lowName = String(file?.name || '').toLowerCase();
+  if (lowName.endsWith('.csv') || lowName.endsWith('.tsv')) {
+    return await parseBomDelimitedFile(file);
+  }
   const buf = await file.arrayBuffer();
   const zip = await parseZip(buf);
   const parser = new DOMParser();
@@ -17664,6 +17789,7 @@ async function clearLocalOpfsData() {
 
 global.__XPROBE_PROCESSOR__ = {
   discoverDesignFiles,
+  isIgnoredDesignFile,
   classifyCczFile,
   decodeCczBytes,
   parseBomFile,
@@ -17672,6 +17798,10 @@ global.__XPROBE_PROCESSOR__ = {
   isOdbZipFile,
   isGerberZipFile,
   isGerberFileName,
+  isPnpFileName,
+  looksLikePnp,
+  isPnpFile,
+  isBomCsvFile,
   isIpc2581File,
   isGencadFile,
   isNativeSchFileName,
@@ -17689,6 +17819,7 @@ global.__XPROBE_PROCESSOR__ = {
   parse3dModelFile,
   detectFabricationFormat,
   parseFabricationFile,
+  parseBomCsvFile,
   isNetlistFile,
   parseNetlistFile,
   processDesignFilesOffline,
