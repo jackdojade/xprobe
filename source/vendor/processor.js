@@ -2129,13 +2129,16 @@ async function isGencadFile(file) {
 }
 
 function transformGencadPoint(x, y, ccwDeg, mirrorX = false, mirrorY = false) {
-  const lx = mirrorX ? -x : x;
-  const ly = mirrorY ? -y : y;
-  if (!ccwDeg) return [lx, ly];
-  const rad = (ccwDeg * Math.PI) / 180.0;
-  const c = Math.cos(rad);
-  const s = Math.sin(rad);
-  return [lx * c - ly * s, lx * s + ly * c];
+  let rx = x;
+  let ry = y;
+  if (ccwDeg) {
+    const rad = (ccwDeg * Math.PI) / 180.0;
+    const c = Math.cos(rad);
+    const s = Math.sin(rad);
+    rx = x * c - y * s;
+    ry = x * s + y * c;
+  }
+  return [mirrorX ? -rx : rx, mirrorY ? -ry : ry];
 }
 
 function parseGencadMirrorFlags(rawTok) {

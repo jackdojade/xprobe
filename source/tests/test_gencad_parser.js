@@ -597,6 +597,54 @@ async function testOutOfOrderSections() {
   console.log('PASS: gencad-out-of-order-sections');
 }
 
+// 11. Bottom-side rotated component with MIRRORX FLIP & rotated MIRRORY (rotate first, then mirror)
+async function testRotatedMirroredComponents() {
+  const cad = [
+    '$HEADER',
+    'GENCAD 1.4',
+    'UNITS MM',
+    '$ENDHEADER',
+    '$PADS',
+    'PAD P1 RECT 0',
+    'RECTANGLE -0.5 -0.5 1.0 1.0',
+    '$ENDPADS',
+    '$SHAPES',
+    'SHAPE S_CONN',
+    'PIN 1 P1 -17.25 3.086 TOP 0 0',
+    'PIN 2 P1 -17.25 -3.086 TOP 0 0',
+    '$ENDSHAPES',
+    '$COMPONENTS',
+    'COMPONENT J3',
+    'PLACE 82.8 -101',
+    'LAYER BOTTOM',
+    'ROTATION 270',
+    'SHAPE S_CONN MIRRORX FLIP',
+    'COMPONENT U_RM',
+    'PLACE 10 20',
+    'LAYER TOP',
+    'ROTATION 90',
+    'SHAPE S_CONN MIRRORY 0',
+    '$ENDCOMPONENTS',
+  ].join('\n');
+
+  const { pcb } = await parseCad('gencad-rot-mirror.cad', cad);
+  const j3 = pcb.components.find((c) => c.refdes === 'J3');
+  assert.ok(j3 && j3.side === 'bot');
+  // Rotate (-17.25, +3.086) by 270 CCW -> (+3.086, +17.25); MIRRORX -> (-3.086, +17.25); + (82.8, -101) = (79.714, -83.75)
+  approx(j3.pins[0].x, 79.714, 0.01, 'J3 pin 1 X');
+  approx(j3.pins[0].y, -83.75, 0.01, 'J3 pin 1 Y');
+  // Rotate (-17.25, -3.086) by 270 CCW -> (-3.086, +17.25); MIRRORX -> (+3.086, +17.25); + (82.8, -101) = (85.886, -83.75)
+  approx(j3.pins[1].x, 85.886, 0.01, 'J3 pin 2 X');
+  approx(j3.pins[1].y, -83.75, 0.01, 'J3 pin 2 Y');
+
+  const u = pcb.components.find((c) => c.refdes === 'U_RM');
+  assert.ok(u && u.side === 'top');
+  // Rotate (-17.25, +3.086) by 90 CCW -> (-3.086, -17.25); MIRRORY -> (-3.086, +17.25); + (10, 20) = (6.914, 37.25)
+  approx(u.pins[0].x, 6.914, 0.01, 'U_RM pin 1 X');
+  approx(u.pins[0].y, 37.25, 0.01, 'U_RM pin 1 Y');
+  console.log('PASS: gencad-rotated-mirrored-components');
+}
+
 (async () => {
   await testBaselineGencadMm();
   await testUnitsResolution();
@@ -608,6 +656,7 @@ async function testOutOfOrderSections() {
   await testArcStartPoints();
   await testRoutesCopperPlanes();
   await testOutOfOrderSections();
+  await testRotatedMirroredComponents();
   console.log('ALL GENCAD PARSER TESTS PASSED');
 })().catch((err) => {
   console.error(err);
