@@ -52,7 +52,7 @@ const mkFile = (name, text, size) => ({{
 
 
 class GerberExcellonPnpParserTests(unittest.TestCase):
-    def test_gerber_lpc_clear_polarity_hole_contour(self) -> None:
+    def test_gerber_lpc_clear_polarity_steps(self) -> None:
         script = _node_preamble() + """
 const gtl = [
   "%FSLAX34Y34*%",
@@ -76,17 +76,22 @@ const gtl = [
   "M02*",
 ].join("\\n");
 proc.parseFabricationFile(mkFile("board.gtl", gtl)).then((res) => {
-  const polys = res.pcb.layers[0].polys;
-  console.log(JSON.stringify({ polyCount: polys.length, contours: polys[0].c.map((c) => ({ i: c.i, len: c.pts.length })) }));
+  const lyr = res.pcb.layers[0];
+  console.log(JSON.stringify({
+    polyCount: lyr.polys.length,
+    steps: (lyr.polarity_steps || []).map((s) => ({ polarity: s.polarity, polys: s.polys.length })),
+  }));
 }).catch((e) => { console.error(e); process.exit(1); });
 """
         res = _run_node(script)
         self.assertEqual(res.returncode, 0, f"stderr: {res.stderr}")
         payload = json.loads(res.stdout.strip().splitlines()[-1])
+        # Preserves PR #47 ordered polarity_steps for offscreen destination-out compositing
         self.assertEqual(payload["polyCount"], 1)
-        self.assertEqual(len(payload["contours"]), 2)
-        self.assertEqual(payload["contours"][0]["i"], 1)
-        self.assertEqual(payload["contours"][1]["i"], 0)
+        self.assertEqual(
+            payload["steps"],
+            [{"polarity": "P", "polys": 1}, {"polarity": "N", "polys": 1}],
+        )
 
     def test_gerber_g74_single_quadrant_and_g75_baseline_arcs(self) -> None:
         script = _node_preamble() + """
@@ -310,6 +315,8 @@ const discovered = proc.discoverDesignFiles([
   mkFile("board.gtl", gtl),
   mkFile("board_cpl.csv", pnpCsvMm),
   mkFile("board_extra.pos", pnpCsvMil),
+  mkFile("notes.csv", "note,text\\n1,hello"),
+  mkFile("BOM_xy.csv", "Ref,Val\\nR1,10k"),
   mkFile("BOM_board.xlsx", "fake"),
   mkFile("board.edn", "(edif)"),
 ]);
@@ -335,6 +342,8 @@ proc.parseFabricationFile(discovered.files.odb).then((res) => {
         self.assertTrue(payload["isGerberSet"])
         self.assertIn("board_cpl.csv", payload["setFiles"])
         self.assertIn("board_extra.pos", payload["setFiles"])
+        self.assertNotIn("notes.csv", payload["setFiles"])
+        self.assertNotIn("BOM_xy.csv", payload["setFiles"])
         self.assertEqual(payload["bomName"], "BOM_board.xlsx")
         self.assertEqual(payload["netlistName"], "board.edn")
         self.assertIsNone(payload["noGerberOdb"])

@@ -197,7 +197,9 @@ function isGerberFileName(name) {
 function isPnpFileName(name) {
   const s = String(name || '').toLowerCase();
   if (/\.(pos|cpl|xy)$/i.test(s)) return true;
-  return /\.csv$/i.test(s) && (!/(?:^|[^a-z0-9])(bom|bill.?of.?materials|netlist)(?:[^a-z0-9]|$)/i.test(s) || /(?:^|[^a-z0-9])(pnp|pos|cpl|pick|place|placement|centroid|xy)(?:[^a-z0-9]|$)/i.test(s));
+  if (!/\.csv$/i.test(s)) return false;
+  if (/(?:^|[^a-z0-9])(bom|bill.?of.?materials|netlist)(?:[^a-z0-9]|$)/i.test(s)) return false;
+  return /(?:^|[^a-z0-9])(pnp|pos|cpl|pick|place|placement|centroid|xy)(?:[^a-z0-9]|$)/i.test(s);
 }
 
 function isGencadFileName(name) {
@@ -3640,7 +3642,11 @@ function parseExcellonDrill(text) {
     const sign = raw.startsWith('-') ? -1 : 1;
     const digits = raw.replace(/^[+-]/, '');
     if (!digits) return 0;
-    return sign * (parseInt(trailingZero ? digits : digits.padEnd(intDigits + decDigits, '0'), 10) / Math.pow(10, decDigits)) * scale;
+    if (trailingZero) {
+      return sign * (parseInt(digits, 10) / Math.pow(10, decDigits)) * scale;
+    }
+    const padded = digits.padEnd(intDigits + decDigits, '0');
+    return sign * (parseInt(padded, 10) / Math.pow(10, decDigits)) * scale;
   };
 
   const applyUnits = (newScale, defaultInt, defaultDec, ln) => {
@@ -3842,6 +3848,10 @@ function parseSingleGerber(text, netReg, x2CompMap = null) {
   let aperRotDeg = 0;
   let aperScale = 1.0;
   let curMat = [1, 0, 0, 1, 0, 0]; // [a, b, c, d, tx, ty]
+  let isIdentityMat = true;
+  let matScale = 1.0;
+  let matRot = 0;
+  let matNegDet = false;
   let interpMode = 1; // 1 = linear, 2 = CW arc, 3 = CCW arc
   let multiQuad = false;
   let inRegion = false;
@@ -3875,6 +3885,13 @@ function parseSingleGerber(text, netReg, x2CompMap = null) {
   const matRotDeg = (m) => (Math.atan2(m[1], m[0]) * 180) / Math.PI;
   const isEffDark = () => (polarityFlip ? !darkPolarity : darkPolarity);
   const clampAperDim = (v, minV = 0) => (Number.isFinite(v) ? roundNum(Math.min(Math.max(Math.abs(v), minV), MAX_APER)) : minV);
+  const setCurMat = (m) => {
+    curMat = m;
+    isIdentityMat = m[0] === 1 && m[1] === 0 && m[2] === 0 && m[3] === 1 && m[4] === 0 && m[5] === 0;
+    matScale = isIdentityMat ? 1.0 : matScaleMag(m);
+    matRot = isIdentityMat ? 0 : matRotDeg(m);
+    matNegDet = isIdentityMat ? false : matDet(m) < 0;
+  };
 
   const parseGerberCoord = (raw, intD, decD) => {
     if (!raw) return NaN;
@@ -4031,51 +4048,19 @@ function parseSingleGerber(text, netReg, x2CompMap = null) {
     for (let k = 0; k < curNetNames.length; k++) cObj.nets.add(curNetNames[k]);
   };
 
-  const ptBox = (pts, len) => {
-    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-    for (let k = 0; k < len; k++) {
-      const x = pts[k][0], y = pts[k][1];
-      if (x < x0) x0 = x;
-      if (x > x1) x1 = x;
-      if (y < y0) y0 = y;
-      if (y > y1) y1 = y;
-    }
-    return [x0, y0, x1, y1];
-  };
-
-  const attachClearContour = (hPts) => {
-    if (!polys.length || hPts.length < 3) return;
-    const nH = hPts.length;
-    const eff = nH > 3 && hPts[0][0] === hPts[nH - 1][0] && hPts[0][1] === hPts[nH - 1][1] ? nH - 1 : nH;
-    let sx = 0, sy = 0;
-    for (let k = 0; k < eff; k++) { sx += hPts[k][0]; sy += hPts[k][1]; }
-    const cx = sx / eff, cy = sy / eff, [hx0, hy0, hx1, hy1] = ptBox(hPts, eff);
-    for (let pi = polys.length - 1; pi >= 0; pi--) {
-      const p = polys[pi], isl = p && p.c && p.c.find((c) => c.i === 1 && c.pts && c.pts.length >= 3);
-      if (!isl) continue;
-      const [ix0, iy0, ix1, iy1] = ptBox(isl.pts, isl.pts.length);
-      if (hx1 < ix0 || hx0 > ix1 || hy1 < iy0 || hy0 > iy1) continue;
-      if (pointInPoly2D(cx, cy, isl.pts) || pointInPoly2D(hPts[0][0], hPts[0][1], isl.pts)) p.c.push({ i: 0, pts: hPts });
-    }
-  };
-
   const flushRegion = () => {
     if (regionPts.length >= 3 && nPrims < MAX_PRIMS) {
       const effDark = isEffDark();
       const pol = effDark ? 'P' : 'N';
       tracker.addPoly(pol, { n: effDark ? curNetIdx : 0, c: [{ i: 1, pts: regionPts }] }, polys);
       nPrims++;
-      if (effDark) {
-        addCompPts(regionPts, false);
-      } else {
-        attachClearContour(regionPts);
-      }
+      if (effDark) addCompPts(regionPts, false);
     }
     regionPts = [];
   };
 
-  const saveState = () => [curAper, darkPolarity, polarityFlip, aperMirrorX, aperMirrorY, aperRotDeg, aperScale, curMat, interpMode, multiQuad, inRegion, regionPts, curX, curY, lastD];
-  const restoreState = (s) => { [curAper, darkPolarity, polarityFlip, aperMirrorX, aperMirrorY, aperRotDeg, aperScale, curMat, interpMode, multiQuad, inRegion, regionPts, curX, curY, lastD] = s; };
+  const saveState = () => [curAper, darkPolarity, polarityFlip, aperMirrorX, aperMirrorY, aperRotDeg, aperScale, curMat, isIdentityMat, matScale, matRot, matNegDet, interpMode, multiQuad, inRegion, regionPts, curX, curY, lastD];
+  const restoreState = (s) => { [curAper, darkPolarity, polarityFlip, aperMirrorX, aperMirrorY, aperRotDeg, aperScale, curMat, isIdentityMat, matScale, matRot, matNegDet, interpMode, multiQuad, inRegion, regionPts, curX, curY, lastD] = s; };
   const replayTokens = (toks) => {
     for (let i = 0; i < toks.length && nPrims < MAX_PRIMS; i++) {
       const t = toks[i];
@@ -4097,8 +4082,6 @@ function parseSingleGerber(text, netReg, x2CompMap = null) {
     else if (t.startsWith('MOIN')) scale = INCH_TO_MM;
     else if (t.startsWith('LPD')) darkPolarity = true;
     else if (t.startsWith('LPC')) darkPolarity = false;
-    else if (t.startsWith('IPNEG')) layerPolarity = 'N';
-    else if (t.startsWith('IPPOS')) layerPolarity = 'P';
     else if (t.startsWith('LM')) {
       const m = t.match(/^LM(XY|YX|X|Y|N)/i);
       if (m) { const md = m[1].toUpperCase(); aperMirrorX = md.includes('X'); aperMirrorY = md.includes('Y'); }
@@ -4126,10 +4109,11 @@ function parseSingleGerber(text, netReg, x2CompMap = null) {
       }
     } else if (/^(TF|TA|TO|TD)\b/.test(t)) handleAttr(t);
     else if (t.includes('IPNEG') || t.includes('IPPOS')) {
-      for (const tk of t.split('*')) {
-        const s = tk.trim();
-        if (s === 'IPNEG') layerPolarity = 'N';
-        else if (s === 'IPPOS') layerPolarity = 'P';
+      const ipTokens = t.split('*');
+      for (let ti = 0; ti < ipTokens.length; ti++) {
+        const tk = ipTokens[ti].trim();
+        if (tk === 'IPNEG') layerPolarity = 'N';
+        else if (tk === 'IPPOS') layerPolarity = 'P';
       }
     }
   };
@@ -4193,23 +4177,39 @@ function parseSingleGerber(text, netReg, x2CompMap = null) {
     if (inRegion) {
       if (op === 2) {
         flushRegion();
-        const [tx, ty] = matApply(curMat, nx, ny);
-        regionPts.push([roundNum(tx), roundNum(ty)]);
+        if (isIdentityMat) {
+          regionPts.push([roundNum(nx), roundNum(ny)]);
+        } else {
+          regionPts.push([roundNum(curMat[0] * nx + curMat[2] * ny + curMat[4]), roundNum(curMat[1] * nx + curMat[3] * ny + curMat[5])]);
+        }
       } else if (op === 1) {
         if (!regionPts.length) {
-          const [sx, sy] = matApply(curMat, curX, curY);
-          regionPts.push([roundNum(sx), roundNum(sy)]);
+          if (isIdentityMat) {
+            regionPts.push([roundNum(curX), roundNum(curY)]);
+          } else {
+            regionPts.push([roundNum(curMat[0] * curX + curMat[2] * curY + curMat[4]), roundNum(curMat[1] * curX + curMat[3] * curY + curMat[5])]);
+          }
         }
         if (interpMode === 1 || (!im && !jm)) {
-          const [tx, ty] = matApply(curMat, nx, ny);
-          regionPts.push([roundNum(tx), roundNum(ty)]);
+          if (isIdentityMat) {
+            regionPts.push([roundNum(nx), roundNum(ny)]);
+          } else {
+            regionPts.push([roundNum(curMat[0] * nx + curMat[2] * ny + curMat[4]), roundNum(curMat[1] * nx + curMat[3] * ny + curMat[5])]);
+          }
         } else {
           const cw = interpMode === 2;
           const [xc, yc] = resolveGerberArcCenter(curX, curY, nx, ny, offI, offJ, cw, multiQuad);
           const aPts = interpolateArc(curX, curY, nx, ny, xc, yc, cw, 15.0);
-          for (let k = 0; k < aPts.length; k++) {
-            const [tx, ty] = matApply(curMat, aPts[k][0], aPts[k][1]);
-            regionPts.push([roundNum(tx), roundNum(ty)]);
+          if (isIdentityMat) {
+            for (let k = 0; k < aPts.length; k++) {
+              regionPts.push([roundNum(aPts[k][0]), roundNum(aPts[k][1])]);
+            }
+          } else {
+            const m0 = curMat[0], m1 = curMat[1], m2 = curMat[2], m3 = curMat[3], m4 = curMat[4], m5 = curMat[5];
+            for (let k = 0; k < aPts.length; k++) {
+              const ax = aPts[k][0], ay = aPts[k][1];
+              regionPts.push([roundNum(m0 * ax + m2 * ay + m4), roundNum(m1 * ax + m3 * ay + m5)]);
+            }
           }
         }
       }
@@ -4221,7 +4221,7 @@ function parseSingleGerber(text, netReg, x2CompMap = null) {
         const nextFlip = !isEffDark(), saved = saveState();
         abDepth++;
         try {
-          curMat = nextMat; polarityFlip = nextFlip; darkPolarity = true;
+          setCurMat(nextMat); polarityFlip = nextFlip; darkPolarity = true;
           aperMirrorX = aperMirrorY = inRegion = false; aperRotDeg = curX = curY = 0; aperScale = 1; regionPts = []; lastD = 2;
           replayTokens(curAper.tokens);
           if (inRegion) flushRegion();
@@ -4233,36 +4233,74 @@ function parseSingleGerber(text, netReg, x2CompMap = null) {
     } else if (nPrims < MAX_PRIMS) {
       const effDark = isEffDark();
       const pol = effDark ? 'P' : 'N';
-      const mScale = matScaleMag(curMat);
       if (op === 1) {
-        const lw = curAper ? clampAperDim(Math.max(curAper.w * mScale, 0.05), 0.05) : 0.1;
+        const lw = curAper ? (isIdentityMat ? Math.max(curAper.w, 0.05) : clampAperDim(Math.max(curAper.w * matScale, 0.05), 0.05)) : 0.1;
         if (interpMode === 1 || (!im && !jm)) {
-          const [tx1, ty1] = matApply(curMat, curX, curY), [tx2, ty2] = matApply(curMat, nx, ny);
-          const x1 = roundNum(tx1), y1 = roundNum(ty1), x2 = roundNum(tx2), y2 = roundNum(ty2);
+          let x1, y1, x2, y2;
+          if (isIdentityMat) {
+            x1 = roundNum(curX); y1 = roundNum(curY); x2 = roundNum(nx); y2 = roundNum(ny);
+          } else {
+            x1 = roundNum(curMat[0] * curX + curMat[2] * curY + curMat[4]);
+            y1 = roundNum(curMat[1] * curX + curMat[3] * curY + curMat[5]);
+            x2 = roundNum(curMat[0] * nx + curMat[2] * ny + curMat[4]);
+            y2 = roundNum(curMat[1] * nx + curMat[3] * ny + curMat[5]);
+          }
           tracker.addLine(pol, [x1, y1, x2, y2, lw, effDark ? curNetIdx : 0], segs);
           nPrims++;
           if (effDark) {
             profileRaw.push([[x1, y1], [x2, y2]]);
-            addCompPts([[x1, y1], [x2, y2]], false);
+            if (curObjCompDirect) addCompPts([[x1, y1], [x2, y2]], false);
           }
         } else {
-          const cwL = interpMode === 2, [xc, yc] = resolveGerberArcCenter(curX, curY, nx, ny, offI, offJ, cwL, multiQuad);
-          const [tsx, tsy] = matApply(curMat, curX, curY), [tex, tey] = matApply(curMat, nx, ny), [tcx, tcy] = matApply(curMat, xc, yc);
-          const cwW = matDet(curMat) < 0 ? !cwL : cwL, x1 = roundNum(tsx), y1 = roundNum(tsy);
+          const cwL = interpMode === 2;
+          const [xc, yc] = resolveGerberArcCenter(curX, curY, nx, ny, offI, offJ, cwL, multiQuad);
+          let tsx, tsy, tex, tey, tcx, tcy, cwW;
+          if (isIdentityMat) {
+            tsx = curX; tsy = curY; tex = nx; tey = ny; tcx = xc; tcy = yc; cwW = cwL;
+          } else {
+            const m0 = curMat[0], m1 = curMat[1], m2 = curMat[2], m3 = curMat[3], m4 = curMat[4], m5 = curMat[5];
+            tsx = m0 * curX + m2 * curY + m4; tsy = m1 * curX + m3 * curY + m5;
+            tex = m0 * nx + m2 * ny + m4; tey = m1 * nx + m3 * ny + m5;
+            tcx = m0 * xc + m2 * yc + m4; tcy = m1 * xc + m3 * yc + m5;
+            cwW = matNegDet ? !cwL : cwL;
+          }
+          const x1 = roundNum(tsx), y1 = roundNum(tsy);
           tracker.addArc(pol, [x1, y1, roundNum(tex), roundNum(tey), roundNum(tcx), roundNum(tcy), cwW ? 1 : 0, lw, effDark ? curNetIdx : 0], arcs);
           nPrims++;
           if (effDark) {
             const arcPts = interpolateArc(tsx, tsy, tex, tey, tcx, tcy, cwW, 15.0);
             profileRaw.push([[x1, y1], ...arcPts]);
-            addCompPts([[x1, y1], ...arcPts], true);
+            if (curObjCompDirect) addCompPts([[x1, y1], ...arcPts], true);
           }
         }
       } else if (op === 3 && curAper) {
-        const sx = aperMirrorX ? -aperScale : aperScale, sy = aperMirrorY ? -aperScale : aperScale;
-        const r = (aperRotDeg * Math.PI) / 180, cs = Math.cos(r), sn = Math.sin(r), ox = curAper.ox || 0, oy = curAper.oy || 0;
-        const [tx, ty] = matApply(curMat, nx + cs * ox * sx - sn * oy * sy, ny + sn * ox * sx + cs * oy * sy);
-        const px = roundNum(tx), py = roundNum(ty), pw = clampAperDim(curAper.w * aperScale * mScale), ph = clampAperDim(curAper.h * aperScale * mScale);
-        const totalRot = roundNum((((aperRotDeg + matRotDeg(curMat)) % 360) + 360) % 360, 2);
+        let px, py, pw, ph, totalRot;
+        const ox = curAper.ox || 0, oy = curAper.oy || 0;
+        if (isIdentityMat && aperRotDeg === 0 && aperScale === 1.0 && !aperMirrorX && !aperMirrorY && ox === 0 && oy === 0) {
+          px = roundNum(nx); py = roundNum(ny); pw = curAper.w; ph = curAper.h; totalRot = 0;
+        } else {
+          const sx = aperMirrorX ? -aperScale : aperScale, sy = aperMirrorY ? -aperScale : aperScale;
+          let lx = nx, ly = ny;
+          if (ox !== 0 || oy !== 0) {
+            if (aperRotDeg === 0) { lx += ox * sx; ly += oy * sy; }
+            else {
+              const r = (aperRotDeg * Math.PI) / 180, cs = Math.cos(r), sn = Math.sin(r);
+              lx += cs * ox * sx - sn * oy * sy;
+              ly += sn * ox * sx + cs * oy * sy;
+            }
+          }
+          if (isIdentityMat) {
+            px = roundNum(lx); py = roundNum(ly);
+          } else {
+            px = roundNum(curMat[0] * lx + curMat[2] * ly + curMat[4]);
+            py = roundNum(curMat[1] * lx + curMat[3] * ly + curMat[5]);
+          }
+          const sc = aperScale * matScale;
+          pw = sc === 1.0 ? curAper.w : clampAperDim(curAper.w * sc);
+          ph = sc === 1.0 ? curAper.h : clampAperDim(curAper.h * sc);
+          const rawRot = aperRotDeg + matRot;
+          totalRot = rawRot === 0 ? 0 : roundNum(((rawRot % 360) + 360) % 360, 2);
+        }
         tracker.addPad(pol, [px, py, curAper.st, pw, ph, totalRot, effDark ? curNetIdx : 0, effDark && curAper.isVia ? 1 : 0], pads);
         nPrims++;
         if (effDark && curObjComp) {
@@ -4296,7 +4334,7 @@ function parseSingleGerber(text, netReg, x2CompMap = null) {
     for (let ix = 0; ix < sr.nx && sc < MAX_SR && nPrims < MAX_PRIMS; ix++) {
       for (let iy = 0; iy < sr.ny && sc < MAX_SR && nPrims < MAX_PRIMS; iy++) {
         sc++; restoreState(saved);
-        curMat = matMul(curMat, [1, 0, 0, 1, ix * sr.si, iy * sr.sj]);
+        setCurMat(matMul(curMat, [1, 0, 0, 1, ix * sr.si, iy * sr.sj]));
         inRegion = false; regionPts = [];
         replayTokens(sr.toks);
         if (inRegion) flushRegion();
@@ -4315,17 +4353,23 @@ function parseSingleGerber(text, netReg, x2CompMap = null) {
       if (end < 0) break;
       const blk = text.slice(pos + 1, end), tr = blk.trim();
       pos = end + 1;
-      const abO = tr.match(/^ABD(\d+)\*?$/i);
-      if (abO) {
-        if (abStack.length < MAX_AB_DEPTH) abStack.push({ d: parseInt(abO[1], 10), t: [], v: /^ViaPad\b/i.test(aperAttrs.get('.AperFunction') || '') });
-        continue;
-      }
-      if (/^AB\*?$/i.test(tr)) {
-        if (abStack.length) { const f = abStack.pop(); apertures.set(f.d, { isBlock: true, tokens: f.t, isVia: f.v }); }
-        continue;
+      const c0 = tr.charCodeAt(0);
+      if (c0 === 65 || c0 === 97) { // 'A' / 'a'
+        const c1 = tr.charCodeAt(1);
+        if (c1 === 66 || c1 === 98) { // 'AB'
+          const abO = tr.match(/^ABD(\d+)\*?$/i);
+          if (abO) {
+            if (abStack.length < MAX_AB_DEPTH) abStack.push({ d: parseInt(abO[1], 10), t: [], v: /^ViaPad\b/i.test(aperAttrs.get('.AperFunction') || '') });
+            continue;
+          }
+          if (/^AB\*?$/i.test(tr)) {
+            if (abStack.length) { const f = abStack.pop(); apertures.set(f.d, { isBlock: true, tokens: f.t, isVia: f.v }); }
+            continue;
+          }
+        }
       }
       if (abStack.length) { abStack[abStack.length - 1].t.push({ k: 0, v: blk }); continue; }
-      if (/^SR/i.test(tr)) {
+      if ((c0 === 83 || c0 === 115) && (tr.charCodeAt(1) === 82 || tr.charCodeAt(1) === 114)) { // 'SR'
         if (srActive) flushSr();
         const xm = tr.match(/X(\d+)/i), ym = tr.match(/Y(\d+)/i), im = tr.match(/I([+-]?[\d.]+)/i), jm = tr.match(/J([+-]?[\d.]+)/i);
         if (xm || ym || im || jm) {
