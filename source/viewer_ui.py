@@ -25440,6 +25440,7 @@ GEMINI_SHELL_JS = r"""
     const rejectedBinarySet = new Set();
 
     // Sniff native CAD & XML files upfront to disambiguate EAGLE XML vs IPC-2581 and reject binary proprietary CAD files
+    const sniffedNativeSch = [];
     if (typeof proc.sniffNativeCadFormat === 'function') {
       for (const cf of candidateFiles) {
         if (!cf || !/\.(kicad_sch|kicad_pcb|sch|brd|esch|epcb|dsn|xml)$/i.test(cf.name || '')) continue;
@@ -25450,7 +25451,7 @@ GEMINI_SHELL_JS = r"""
             rejectedBinaryMsgs.push(sniff.message);
           } else if (sniff && sniff.kind === 'native') {
             if (sniff.role === 'sch') {
-              found.files.sch = cf;
+              sniffedNativeSch.push(cf);
               if (found.files.odb === cf) found.files.odb = null;
             } else if (sniff.role === 'pcb') {
               found.files.odb = cf;
@@ -25463,6 +25464,11 @@ GEMINI_SHELL_JS = r"""
             rejectedBinaryMsgs.push(err.message);
           }
         }
+      }
+      if (sniffedNativeSch.length > 0) {
+        found.files.sch = typeof proc.createNativeSchBundle === 'function'
+          ? proc.createNativeSchBundle(sniffedNativeSch, found.rootFolder)
+          : sniffedNativeSch[0];
       }
     }
 
