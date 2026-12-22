@@ -331,14 +331,21 @@ test('loose .pos, .cpl, and PnP .csv enrich loose Gerber set without false-posit
   const posFile = makeFile('board.pos', SAMPLE_KICAD_POS);
   const cplFile = makeFile('extra.cpl', SAMPLE_PNP_CSV);
   const pnpCsv = makeFile('placement.csv', SAMPLE_PNP_CSV);
+  const pnpCsvMm = makeFile('pos_mm.csv', 'Designator,Footprint,Mid X(mm),Mid Y(mm),Layer,Rotation\nR2,0603,12.5,24.0,Top,90\n');
+  const pnpCsvMil = makeFile('pick_mil.csv', 'Ref,Center-X(mil),Center-Y(in),Side,Rot\nC2,1000,2.0,Bottom,180\n');
+  const misnamedBomCsv = makeFile('board_cpl.csv', SAMPLE_BOM_CSV);
   const bomCsv = makeFile('parts.csv', SAMPLE_BOM_CSV);
 
   assert.equal(await proc.isPnpFile(posFile), true);
   assert.equal(await proc.isPnpFile(cplFile), true);
   assert.equal(await proc.isPnpFile(pnpCsv), true);
+  assert.equal(await proc.isPnpFile(pnpCsvMm), true, 'Unit-suffixed Mid X(mm)/Mid Y(mm) must match PnP');
+  assert.equal(await proc.isPnpFile(pnpCsvMil), true, 'Unit-suffixed Center-X(mil)/Center-Y(in) must match PnP');
+  assert.equal(await proc.isPnpFile(misnamedBomCsv), false, 'BOM CSV named board_cpl.csv must not match PnP');
   assert.equal(await proc.isPnpFile(bomCsv), false, 'BOM CSV with X7R in description must not match PnP');
 
   assert.equal(await proc.isBomCsvFile(bomCsv), true);
+  assert.equal(await proc.isBomCsvFile(misnamedBomCsv), true);
   assert.equal(await proc.isBomCsvFile(pnpCsv), false);
 
   const gerberSet = {
