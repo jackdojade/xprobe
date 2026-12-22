@@ -1,5 +1,5 @@
 <!--
-Engineered by Viktar Hryhoryeu (with Google Gemini) | v1.15.2
+Engineered by Viktar Hryhoryeu (with Google Gemini) | v1.15.3
 © 2026 Viktar Hryhoryeu · Licensed under Apache-2.0 · contact@jackdojade.top
 -->
 
@@ -28,22 +28,22 @@ xprobe/
 
 ## Option 1: Offline Install (Single-File Installers)
 
-For air-gapped environments or file supply without a web server, download the installer for your operating system from **GitHub Releases** (or build locally into `release/1.15.2/` with `python3 source/build_all.py`). Each installer is self-contained. No internet connection, other file, or background server is necessary.
+For air-gapped environments or file supply without a web server, download the installer for your operating system from **GitHub Releases** (or build locally into `release/1.15.3/` with `python3 source/build_all.py`). Each installer is self-contained. No internet connection, other file, or background server is necessary.
 
-| Platform | Release File (`v1.15.2`) | Install Procedure |
+| Platform | Release File (`v1.15.3`) | Install Procedure |
 | :--- | :--- | :--- |
 | **macOS** | `Install_xprobe.dmg` | Open the `.dmg` disk image and double-click `Install xprobe.app`. The installer puts a native `WKWebView` app in `~/Applications/xprobe.app` with a Dock icon and a Desktop shortcut. |
 | **Windows** | `Install_xprobe.vbs` | Double-click the `.vbs` file. The installer extracts the files to `%LOCALAPPDATA%\xprobe\` and creates Desktop and Start Menu shortcuts with no console window. |
 | **Linux** | `Install_xprobe.sh` | Run `chmod +x Install_xprobe.sh && ./Install_xprobe.sh`. The installer puts the files in `~/.local/share/xprobe/` and creates Desktop and Application Menu entries. |
 | **Android** | `Install_xprobe.apk` | Copy the file to your phone or tablet and tap it to install. Enable **Install unknown apps** if the operating system asks. The installer adds a native offline WebView app with camera permission and a multi-file picker. |
 | **iPhone / iPad** | `Install_xprobe.mobileconfig` | Open the file on iOS (through AirDrop, Files, or Mail), tap **Allow**, then open **Settings → Profile Downloaded → Install**. This adds a full-screen offline **xprobe** icon to the Home Screen. |
-| **Web Server (PWA)** | `xprobe_Web_v1.15.2.zip` | Unpack the archive onto an HTTPS static host (Nginx, Apache, Netlify, Cloudflare Pages, or Vercel). Refer to [DEPLOY.md](DEPLOY.md) for instructions. |
+| **Web Server (PWA)** | `xprobe_Web_v1.15.3.zip` | Unpack the archive onto an HTTPS static host (Nginx, Apache, Netlify, Cloudflare Pages, or Vercel). Refer to [DEPLOY.md](DEPLOY.md) for instructions. |
 
 ---
 
 ## Option 2: Install from a Self-Hosted Web App (HTTPS)
 
-You can host the static PWA on Cloudflare Pages, Netlify, Vercel, or an internal HTTPS server. Refer to [DEPLOY.md](DEPLOY.md) for deployment procedures and use `xprobe_Web_v1.15.2.zip` from **GitHub Releases** (or the local `viewer/` folder).
+You can host the static PWA on Cloudflare Pages, Netlify, Vercel, or an internal HTTPS server. Refer to [DEPLOY.md](DEPLOY.md) for deployment procedures and use `xprobe_Web_v1.15.3.zip` from **GitHub Releases** (or the local `viewer/` folder).
 
 1. Open the deployed HTTPS URL on your device.
 2. Install xprobe for offline use:
@@ -74,11 +74,11 @@ The Service Worker caches all runtime files (`pdf.js`, `opencv.js`, `ar_engine.j
 Python 3.9 or newer (standard library only) is necessary to rebuild xprobe. macOS `.dmg` packaging uses `hdiutil` on macOS. Optional Android APK generation uses a local Android SDK (`aapt2`, `d8`, `zipalign`, `apksigner`) and JDK (`javac`, `keytool`).
 
 ```bash
-# Rebuild viewer/ PWA and all installers into local release/1.15.2/
+# Rebuild viewer/ PWA and all installers into local release/1.15.3/
 python3 source/build_all.py
 
 # Build a specified version into local release/<version>/
-python3 source/build_all.py --version 1.15.2
+python3 source/build_all.py --version 1.15.3
 
 # Rebuild only the local viewer/ PWA
 python3 source/build_all.py --pwa-only
