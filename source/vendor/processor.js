@@ -332,6 +332,10 @@ function discoverDesignFiles(fileList) {
   // PCB / Fabrication output file: native open EDA PCB (.kicad_pcb, .brd, .epcb, .dsn), unambiguous ODB++ archives,
   // GenCAD, or loose Gerber/Excellon + PnP set.
   // .zip and .xml/.cvg candidates are classified by content sniffing via sniffNativeCadFormat() / detectFabricationFormat().
+  const isLikelyNetlistXmlName = (name) =>
+    /\.xml$/i.test(String(name || '')) &&
+    /(?:netlist|kicad|schematic|sch)/i.test(String(name || '')) &&
+    !/(?:ipc|2581|pcb|board|brd)/i.test(String(name || ''));
   let odb =
     files.find((f) => isNativePcbFileName(f.name)) ||
     files.find((f) => /\.(tgz|tar\.gz|tar|odb)$/i.test(f.name)) ||
@@ -369,7 +373,24 @@ function discoverDesignFiles(fileList) {
   bomCandidates.sort((a, b) => bomPriority(a.name) - bomPriority(b.name));
   const bom = bomCandidates[0] || null;
 
-  const netlist = files.find((f) => /\.(edn|edf|net|frp|asc|tel|d356|356|ipc)$/i.test(f.name)) || null;
+  const allegroDatFiles = files.filter((f) => /^pstx?(?:net|prt|chip)\.dat$/i.test(f.name));
+  let netlist = null;
+  if (allegroDatFiles.length > 1) {
+    netlist = {
+      name: `${rootFolder || 'allegro'}_dat_bundle (${allegroDatFiles.length} files)`,
+      isNetlistBundle: true,
+      format: 'allegro_dat',
+      files: allegroDatFiles,
+      size: allegroDatFiles.reduce((acc, df) => acc + (df.size || 0), 0),
+    };
+  } else if (allegroDatFiles.length === 1) {
+    netlist = allegroDatFiles[0];
+  } else {
+    netlist =
+      files.find((f) => /\.(edn|edf|net|frp|asc|tel|d356|356|ipc|cir|sp|spi)$/i.test(f.name)) ||
+      files.find((f) => f !== odb && isLikelyNetlistXmlName(f.name)) ||
+      null;
+  }
 
   const cczCandidates = files.filter((f) => /\.(ccz|cc)$/i.test(f.name));
   let schCcz = null;
@@ -2537,7 +2558,8 @@ function decodeXmlEntities(str) {
     .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
 }
 
-function parseSimpleXml(xmlText) {
+function parseSimpleXml(xmlText, opts = null) {
+  const captureText = !(opts && opts.captureText === false);
   const root = { tag: '#root', attrs: {}, children: [], text: '' };
   const stack = [root];
   const n = xmlText.length;
@@ -2546,13 +2568,13 @@ function parseSimpleXml(xmlText) {
   while (pos < n) {
     const lt = xmlText.indexOf('<', pos);
     if (lt < 0) {
-      if (pos < n && stack.length > 1) {
+      if (captureText && pos < n && stack.length > 1) {
         const tail = xmlText.slice(pos).trim();
         if (tail) stack[stack.length - 1].text += decodeXmlEntities(tail);
       }
       break;
     }
-    if (lt > pos && stack.length > 1) {
+    if (captureText && lt > pos && stack.length > 1) {
       const seg = xmlText.slice(pos, lt).trim();
       if (seg) {
         const cur = stack[stack.length - 1];
@@ -2574,6 +2596,10 @@ function parseSimpleXml(xmlText) {
         pos = end < 0 ? n : end + 3;
       } else if (xmlText.startsWith('![CDATA[', pos)) {
         const end = xmlText.indexOf(']]>', pos + 8);
+        if (captureText) {
+          const cdata = end < 0 ? xmlText.slice(pos + 8) : xmlText.slice(pos + 8, end);
+          stack[stack.length - 1].text += cdata;
+        }
         pos = end < 0 ? n : end + 3;
       } else {
         const end = xmlText.indexOf('>', pos + 1);
@@ -5340,7 +5366,7 @@ function parseIpcD356Text(rawText) {
   for (const raw of lines) {
     if (!raw || raw.length < 3) continue;
     if (raw.startsWith('999')) break;
-    if (raw.startsWith('P ')) {
+    if (/^P\s/.test(raw)) {
       const mUnits = raw.match(/^P\s+UNITS\s+CUST\s*(\d)?/i);
       if (mUnits) {
         const code = mUnits[1] || '0';
@@ -5351,9 +5377,12 @@ function parseIpcD356Text(rawText) {
       }
       if (/^P\s+UNITS\s+MM/i.test(raw)) { coordScale = 0.001; continue; }
       if (/^P\s+UNITS\s+IN/i.test(raw)) { coordScale = 0.00254; continue; }
-      const mAlias = raw.match(/^P\s+NNAME(\S+)\s+(.+)$/i);
+      const mAlias = raw.match(/^P\s+(NNAME\S+)\s+(.+)$/i);
       if (mAlias) {
-        nnameMap.set(mAlias[1].trim(), mAlias[2].trim());
+        const aliasKey = mAlias[1].trim();
+        const aliasVal = mAlias[2].trim();
+        nnameMap.set(aliasKey, aliasVal);
+        nnameMap.set(aliasKey.toUpperCase(), aliasVal);
       }
       continue;
     }
@@ -5362,7 +5391,7 @@ function parseIpcD356Text(rawText) {
     if (rec !== '317' && rec !== '327' && rec !== '367') continue;
 
     const rawNet = raw.slice(3, 17).trim();
-    let netName = nnameMap.get(rawNet) || rawNet;
+    let netName = nnameMap.get(rawNet) || nnameMap.get(rawNet.toUpperCase()) || rawNet;
     if (!netName || netName === 'N/C' || netName === 'NC') netName = '';
 
     const rawRef = raw.slice(20, 26).trim();
@@ -7003,8 +7032,8 @@ async function parseEdifText(text, fileName = 'netlist.edn') {
               for (let p = 1; p < vsub.length; p++) {
                 const isub = vsub[p];
                 if (Array.isArray(isub) && isub[0] === 'port') {
-                  const [portName] = resolveEdifName(isub[1]);
-                  const pinfo = {};
+                  const [portName, portId] = resolveEdifName(isub[1]);
+                  const pinfo = { port: portName, id: portId };
                   for (let q = 2; q < isub.length; q++) {
                     const psub = isub[q];
                     if (Array.isArray(psub) && psub.length >= 2) {
@@ -7012,7 +7041,7 @@ async function parseEdifText(text, fileName = 'netlist.edn') {
                       else if (psub[0] === 'direction') pinfo.direction = String(psub[1]);
                     }
                   }
-                  portsMap.set(portName, pinfo);
+                  portsMap.set(portId, pinfo);
                 }
               }
             }
@@ -7110,25 +7139,30 @@ async function parseEdifText(text, fileName = 'netlist.edn') {
           const [pname, pval] = parseEdifProperty(sub);
           if (!isUnsafeKey(pname)) properties[pname] = pval;
         } else if (tag === 'portInstance') {
-          const [portName] = resolveEdifName(sub[1]);
+          const [portName, portId] = resolveEdifName(sub[1]);
           let pinNum = '';
           for (let k = 2; k < sub.length; k++) {
             const psub = sub[k];
             if (Array.isArray(psub) && psub[0] === 'designator') pinNum = String(psub[1] ?? '');
           }
-          pinMap.set(portName, { port: portName, pin: pinNum, net: '' });
+          pinMap.set(portId, { port: portName, id: portId, pin: pinNum, net: '' });
         }
       }
 
       const cellPortMeta = libPorts.get(`${libId}|${cellId}|${viewId}`);
       if (cellPortMeta) {
-        for (const [portName, meta] of cellPortMeta.entries()) {
-          if (!pinMap.has(portName)) {
-            pinMap.set(portName, { port: portName, pin: meta.pin || '', net: '' });
-          } else if (!pinMap.get(portName).pin && meta.pin) {
-            pinMap.get(portName).pin = meta.pin;
+        for (const [portId, meta] of cellPortMeta.entries()) {
+          if (!pinMap.has(portId)) {
+            pinMap.set(portId, { port: meta.port || portId, id: portId, pin: meta.pin || '', net: '' });
+          } else {
+            const existing = pinMap.get(portId);
+            if (!existing.pin && meta.pin) existing.pin = meta.pin;
+            if ((!existing.port || existing.port === portId) && meta.port) existing.port = meta.port;
           }
         }
+      }
+      for (const entry of pinMap.values()) {
+        if (!entry.pin && entry.port) entry.pin = entry.port;
       }
 
       const partEntry = {
@@ -7191,7 +7225,8 @@ async function parseEdifText(text, fileName = 'netlist.edn') {
       for (let k = 1; k < sub.length; k++) {
         const pref = sub[k];
         if (!Array.isArray(pref) || pref[0] !== 'portRef') continue;
-        const [portName] = resolveEdifName(pref[1]);
+        const portTarget = Array.isArray(pref[1]) && pref[1][0] === 'member' ? pref[1][1] : pref[1];
+        const [portName, portId] = resolveEdifName(portTarget);
         let instEdifId = '';
         for (let m = 2; m < pref.length; m++) {
           const psub = pref[m];
@@ -7201,8 +7236,8 @@ async function parseEdifText(text, fileName = 'netlist.edn') {
         }
         const part = partsByEdifId.get(instEdifId);
         if (part) {
-          const pinEntry = part._pinIndex.get(portName);
-          const pinNum = pinEntry ? pinEntry.pin : '';
+          const pinEntry = part._pinIndex.get(portId) || part._pinIndex.get(portName);
+          const pinNum = pinEntry ? (pinEntry.pin || pinEntry.port) : '';
           if (pinEntry) pinEntry.net = netName;
           if (part.designator && !part.designator.includes('?')) {
             connSet.add(pinNum ? `${part.designator}.${pinNum}` : part.designator);
@@ -7354,13 +7389,17 @@ function addNetlistPin(partsMap, pinIndexMap, netConnMap, ref, pin, net, port = 
   }
 }
 
-function finalizeNetlistMaps(partsMap, netConnMap, format) {
+function finalizeNetlistMaps(partsMap, netConnMap, format, warnings = null) {
   const edifNetPins = Object.create(null);
   for (const [netName, connSet] of netConnMap.entries()) {
     if (!netName || isUnsafeKey(netName) || !connSet.size) continue;
     edifNetPins[netName] = Array.from(connSet).sort();
   }
-  return { edifParts: partsMap, edifNetPins, format };
+  const res = { edifParts: partsMap, edifNetPins, format };
+  if (Array.isArray(warnings) && warnings.length) {
+    res.warnings = warnings;
+  }
+  return res;
 }
 
 function unquoteToken(s) {
@@ -7406,28 +7445,101 @@ function tokenizeQuotedLine(line) {
   return tokens;
 }
 
-function detectNetlistFormat(rawText) {
-  const text = String(rawText || '').replace(/^\uFEFF/, '');
-  const trimmed = text.trimStart();
-  if (!trimmed) return null;
-  if (/^\(\s*edif\b/i.test(trimmed)) return 'edif';
-  if (/^\(\s*export\b/i.test(trimmed)) return 'kicad';
-  if (/^\*PADS-PCB\*/im.test(trimmed) || (/^\*PART\*/im.test(trimmed) && /^\*NET\*/im.test(trimmed))) {
-    return 'pads';
+function applyPartFootprint(entry, fp) {
+  if (!fp) return;
+  const { library, pkg, cell } = splitFootprintLib(fp);
+  if (library && !entry.library) entry.library = library;
+  if (pkg && !entry.package) entry.package = pkg;
+  if (cell && !entry.cell) entry.cell = cell;
+}
+
+function applyPartProperty(entry, pname, pval) {
+  const k = String(pname || '').trim().toUpperCase();
+  const v = String(pval || '').trim();
+  if (!k || !v || v === '~') return;
+  if (/^(?:JEDEC_TYPE|PACKAGE|FOOTPRINT)$/.test(k) && !entry.package) entry.package = v;
+  else if (k === 'VALUE' && !entry.value) entry.value = v;
+  else if (/^(?:MPN|PART[ _]?NUMBER|PARTNO|MFR PART #|MANUFACTURER PART NUMBER)$/.test(k) && !entry.mpn) entry.mpn = v;
+  else if (/^(?:TOL|TOLERANCE)$/.test(k) && !entry.tolerance) entry.tolerance = v;
+  else if (/^(?:VOLTAGE|MAX VOLTAGE|VOLTAGE RATING)$/.test(k) && !entry.voltage) entry.voltage = v;
+  else if (/^(?:DESCRIPTION|DESC)$/.test(k) && !entry.desc) entry.desc = v;
+}
+
+function ensureNetlistPart(partsMap, ref) {
+  return Object.prototype.hasOwnProperty.call(partsMap, ref) ? partsMap[ref] : (partsMap[ref] = createEmptyNetlistPart());
+}
+
+function stripXmlProlog(text) {
+  let s = String(text || '').replace(/^\uFEFF/, ''), pos = 0, n = s.length;
+  while (pos < n) {
+    while (pos < n && s.charCodeAt(pos) <= 32) pos++;
+    if (s.startsWith('<?', pos)) { const e = s.indexOf('?>', pos + 2); if (e < 0) break; pos = e + 2; }
+    else if (s.startsWith('<!--', pos)) { const e = s.indexOf('-->', pos + 4); if (e < 0) break; pos = e + 3; }
+    else if (/^<!DOCTYPE\b/i.test(s.slice(pos, pos + 16))) { const e = s.indexOf('>', pos + 9); if (e < 0) break; pos = e + 1; }
+    else break;
   }
-  if (/^\.HEA\b/m.test(trimmed) || (/^\.ADD_COM\b/m.test(trimmed) && /^\.ADD_TER\b/m.test(trimmed))) {
-    return 'cadstar';
+  return s.slice(pos);
+}
+
+function isKicadXmlText(rawText) {
+  const body = stripXmlProlog(rawText);
+  return /^<export(?:\s|>|\/)/i.test(body) && !/^<IPC-2581\b/i.test(body);
+}
+
+function isProtelNetlistText(trimmed) {
+  const m = trimmed.match(/(?:^|\r?\n)\[\s*\r?\n([^\r\n]+)\r?\n[\s\S]*?\r?\n\]\s*(?:\r?\n|$)/);
+  if (m) {
+    const f = m[1].trim();
+    if (f && !f.startsWith('{') && !f.startsWith('"') && !f.includes(':')) return true;
   }
-  if (/^\$PACKAGES\b/m.test(trimmed) || /^\$NETS\b/m.test(trimmed)) {
-    return 'allegro';
+  return /^\(\s*\r?\n\s*[^\s()]+\s*\r?\n\s*[A-Za-z_][A-Za-z0-9_]*-[A-Za-z0-9_]+/m.test(trimmed);
+}
+
+function isAllegroDatText(trimmed) {
+  return (
+    /^\s*FILE_TYPE\s*=\s*(?:EXPANDEDNETLIST|EXPANDEDPARTLIST|LIBRARY_PARTS)\b/im.test(trimmed) ||
+    (/^\s*NET_NAME\b/m.test(trimmed) && /^\s*NODE_NAME\b/m.test(trimmed)) ||
+    (/^\s*PART_NAME\b/m.test(trimmed) && /^\s*SECTION_NUMBER\b/m.test(trimmed)) ||
+    (/^\s*primitive\s+['"][^'"]+['"]/im.test(trimmed) && /^\s*end_primitive\b/im.test(trimmed))
+  );
+}
+
+function isSpiceNetlistText(trimmed, fileName = '') {
+  if (/^\s*\.subckt\b/im.test(trimmed) && /^\s*\.ends\b/im.test(trimmed)) return true;
+  const hasDir = /^\s*\.(?:subckt|ends|end|model|tran|ac|dc|op|param|include|lib|ic|nodeset|options|global|temp|meas|step|func)\b/im.test(trimmed);
+  const lines = trimmed.split(/\r?\n/);
+  let cards = 0, numCards = 0;
+  for (let i = 0; i < lines.length && i < 300; i++) {
+    const l = lines[i].trim();
+    if (!l || /^[*.;+]/.test(l)) continue;
+    const toks = l.split(/[;$]/)[0].trim().split(/\s+/).filter(Boolean);
+    if (toks.length < 3) continue;
+    const r = toks[0];
+    const ok =
+      (/^[RCLDVIGEFHBKTWSU][A-Za-z0-9_.-]*$/i.test(r) && toks.length >= 4) ||
+      (/^[QJM][A-Za-z0-9_.-]*$/i.test(r) && toks.length >= 5) ||
+      (/^X[A-Za-z0-9_.-]*$/i.test(r) && toks.length >= 3);
+    if (ok) {
+      cards++;
+      if (/^[A-Za-z]\d/.test(r)) numCards++;
+    }
   }
-  if (/^P\s+VER\s+IPC-D-356/im.test(trimmed) || (/^P\s+UNITS\s+CUST/im.test(trimmed) && /^(?:317|327)/m.test(trimmed))) {
-    return 'ipcd356';
+  return (
+    (hasDir && cards >= 1) ||
+    (/\.(cir|sp|spi)$/i.test(String(fileName || '')) && cards >= 1) ||
+    (numCards >= 2 && (/^\s*\*/m.test(trimmed) || /\b0\b/.test(trimmed)))
+  );
+}
+
+function findUnquotedChar(str, targetCh) {
+  let q = '';
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (q) { if (ch === '\\' && i + 1 < str.length) { i++; continue; } if (ch === q) q = ''; }
+    else if (ch === '"' || ch === "'") q = ch;
+    else if (ch === targetCh) return i;
   }
-  if (/^\(\s*(?:\{[^}]*\}\s*)?\(/s.test(trimmed)) {
-    return 'orcadpcb2';
-  }
-  return null;
+  return -1;
 }
 
 function parseKicadSexprTree(text) {
@@ -7509,59 +7621,27 @@ function parseKicadSexprNetlist(text) {
     for (const comp of findChildren(compsNode, 'comp')) {
       const ref = childStr(comp, 'ref');
       if (!ref || ref.includes('?') || isUnsafeKey(ref)) continue;
-      const entry = Object.prototype.hasOwnProperty.call(partsMap, ref)
-        ? partsMap[ref]
-        : (partsMap[ref] = createEmptyNetlistPart());
-
+      const entry = ensureNetlistPart(partsMap, ref);
       const val = childStr(comp, 'value');
       if (val && !entry.value) entry.value = val;
-
-      const fp = childStr(comp, 'footprint');
-      if (fp) {
-        const { library, pkg, cell } = splitFootprintLib(fp);
-        if (library && !entry.library) entry.library = library;
-        if (pkg && !entry.package) entry.package = pkg;
-        if (cell && !entry.cell) entry.cell = cell;
-      }
-
+      applyPartFootprint(entry, childStr(comp, 'footprint'));
       const desc = childStr(comp, 'description');
       if (desc && !entry.desc) entry.desc = desc;
-
       const libsrc = findChild(comp, 'libsource');
       if (libsrc) {
-        const llib = childStr(libsrc, 'lib');
-        const lpart = childStr(libsrc, 'part');
-        const ldesc = childStr(libsrc, 'description');
+        const llib = childStr(libsrc, 'lib'), lpart = childStr(libsrc, 'part'), ldesc = childStr(libsrc, 'description');
         if (llib && !entry.library) entry.library = llib;
         if (lpart && !entry.cell) entry.cell = lpart;
         if (ldesc && !entry.desc) entry.desc = ldesc;
       }
-
-      const applyProp = (pname, pval) => {
-        const k = String(pname || '').trim().toLowerCase();
-        const v = String(pval || '').trim();
-        if (!k || !v || v === '~') return;
-        if ((k === 'mpn' || k === 'part number' || k === 'part_number' || k === 'partnumber' || k === 'partno' || k === 'mfr part #' || k === 'manufacturer part number') && !entry.mpn) {
-          entry.mpn = v;
-        } else if ((k === 'tolerance' || k === 'tol') && !entry.tolerance) {
-          entry.tolerance = v;
-        } else if ((k === 'voltage' || k === 'max voltage' || k === 'voltage rating') && !entry.voltage) {
-          entry.voltage = v;
-        } else if ((k === 'description' || k === 'desc') && !entry.desc) {
-          entry.desc = v;
-        }
-      };
-
       const fieldsNode = findChild(comp, 'fields');
       if (fieldsNode) {
         for (const fld of findChildren(fieldsNode, 'field')) {
-          const fname = childStr(fld, 'name');
-          const fval = fld.length >= 3 && typeof fld[2] === 'string' ? fld[2] : '';
-          applyProp(fname, fval);
+          applyPartProperty(entry, childStr(fld, 'name'), fld.length >= 3 && typeof fld[2] === 'string' ? fld[2] : '');
         }
       }
       for (const prop of findChildren(comp, 'property')) {
-        applyProp(childStr(prop, 'name'), childStr(prop, 'value'));
+        applyPartProperty(entry, childStr(prop, 'name'), childStr(prop, 'value'));
       }
     }
   }
@@ -7584,431 +7664,579 @@ function parseKicadSexprNetlist(text) {
 }
 
 function stripOrcadComments(text) {
-  let out = '';
-  let inQuote = false;
-  let inComment = false;
+  let out = '', quote = '', inComment = false;
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
-    if (inComment) {
-      if (ch === '}') inComment = false;
-      continue;
-    }
-    if (ch === '"') {
-      inQuote = !inQuote;
+    if (inComment) { if (ch === '}') { inComment = false; out += ' '; } continue; }
+    if (quote) {
+      if (ch === '\\' && i + 1 < text.length) { out += ch + text[++i]; continue; }
+      if (ch === quote) quote = '';
       out += ch;
-    } else if (!inQuote && ch === '{') {
-      inComment = true;
-    } else {
-      out += ch;
-    }
+    } else if (ch === '"' || ch === "'") { quote = ch; out += ch; }
+    else if (ch === '{') inComment = true;
+    else out += ch;
   }
   return out;
 }
 
-function parseOrcadPcb2Netlist(rawText) {
-  const cleaned = stripOrcadComments(String(rawText || '').replace(/^\uFEFF/, ''));
-  const partsMap = Object.create(null);
-  const pinIndexMap = new Map();
-  const netConnMap = new Map();
-
-  const lines = cleaned.split(/\r?\n/);
-  let currentRef = null;
-  let inRoot = false;
-
-  for (let i = 0; i < lines.length; i++) {
-    let line = lines[i].trim();
-    if (!line || line === '*') continue;
-
-    if (!inRoot) {
-      if (line.startsWith('(')) {
-        inRoot = true;
-        line = line.slice(1).trim();
-        if (!line) continue;
-      } else {
-        continue;
-      }
-    }
-
-    if (currentRef === null) {
-      if (line === ')' || line === ')*') {
-        break;
-      }
-      if (line.startsWith('(')) {
-        const inner = line.slice(1).replace(/\)\s*$/, '').trim();
-        const tokens = tokenizeQuotedLine(inner);
-        // OrcadPCB2 component header: ( /timestamp footprint refdes value
-        // Classic OrCAD PCB II may omit timestamp: ( footprint refdes value
-        let fp = '';
-        let ref = '';
-        let val = '';
-        if (tokens.length >= 4) {
-          fp = tokens[1];
-          ref = tokens[2];
-          val = tokens.slice(3).join(' ');
-        } else if (tokens.length === 3) {
-          fp = tokens[0];
-          ref = tokens[1];
-          val = tokens[2];
-        } else if (tokens.length === 2) {
-          fp = tokens[0];
-          ref = tokens[1];
-        }
-        if (ref && !ref.includes('?') && !isUnsafeKey(ref)) {
-          const entry = Object.prototype.hasOwnProperty.call(partsMap, ref)
-            ? partsMap[ref]
-            : (partsMap[ref] = createEmptyNetlistPart());
-          const { library, pkg, cell } = splitFootprintLib(fp);
-          if (library && !entry.library) entry.library = library;
-          if (pkg && !entry.package) entry.package = pkg;
-          if (cell && !entry.cell) entry.cell = cell;
-          if (val && !entry.value) entry.value = val;
-          currentRef = ref;
-        } else {
-          currentRef = '__SKIP__';
-        }
-        if (line.endsWith(')') && !line.startsWith('((')) {
-          // Single-line empty component block ( ... )
-          // Check balanced parens on this line
-          let depth = 0;
-          for (const ch of line) {
-            if (ch === '(') depth++;
-            else if (ch === ')') depth--;
-          }
-          if (depth <= 0) currentRef = null;
-        }
-      }
+function parseOrcadSexprTree(text) {
+  const stack = [[]];
+  let i = 0;
+  const n = text.length;
+  while (i < n) {
+    const ch = text[i];
+    if (ch <= ' ') i++;
+    else if (ch === '(') {
+      if (stack.length >= MAX_SEXPR_DEPTH) throw new Error('OrCAD netlist nesting depth exceeds limit');
+      const node = [];
+      stack[stack.length - 1].push(node);
+      stack.push(node);
+      i++;
+    } else if (ch === ')') { if (stack.length > 1) stack.pop(); i++; }
+    else if (ch === '"' || ch === "'") {
+      let j = i + 1, val = '';
+      while (j < n && text[j] !== ch) val += text[j] === '\\' && j + 1 < n ? text[++j] : text[j], j++;
+      stack[stack.length - 1].push(val);
+      i = j < n ? j + 1 : n;
     } else {
-      if (line === ')' || line === ')*') {
-        currentRef = null;
-        continue;
-      }
-      if (line.startsWith('(') && line.endsWith(')')) {
-        const pinBody = line.slice(1, -1).trim();
-        if (pinBody && currentRef !== '__SKIP__') {
-          let pin = '';
-          let net = '';
-          if (pinBody[0] === '"' || pinBody[0] === "'") {
-            const q = pinBody[0];
-            const endQ = pinBody.indexOf(q, 1);
-            if (endQ > 0) {
-              pin = pinBody.slice(1, endQ).trim();
-              net = unquoteToken(pinBody.slice(endQ + 1));
-            }
-          } else {
-            const spIdx = pinBody.search(/\s/);
-            if (spIdx > 0) {
-              pin = pinBody.slice(0, spIdx).trim();
-              net = unquoteToken(pinBody.slice(spIdx + 1));
-            } else {
-              pin = pinBody.trim();
-            }
-          }
-          if (pin) {
-            addNetlistPin(partsMap, pinIndexMap, netConnMap, currentRef, pin, net, '');
-          }
-        }
-      }
+      let j = i;
+      while (j < n && text[j] > ' ' && !'()"\''.includes(text[j])) j++;
+      const tok = text.slice(i, j);
+      if (tok !== '*' || stack.length > 1) stack[stack.length - 1].push(tok);
+      i = j;
     }
   }
+  return stack[0][0] || [];
+}
 
+function parseOrcadPcb2Netlist(rawText) {
+  const partsMap = Object.create(null), pinIndexMap = new Map(), netConnMap = new Map();
+  const root = parseOrcadSexprTree(stripOrcadComments(String(rawText || '').replace(/^\uFEFF/, '')));
+  if (!Array.isArray(root)) return finalizeNetlistMaps(partsMap, netConnMap, 'orcadpcb2');
+  for (const compNode of root) {
+    if (!Array.isArray(compNode) || !compNode.length) continue;
+    const hdr = [], pinBlocks = [];
+    for (const item of compNode) {
+      if (Array.isArray(item)) pinBlocks.push(item);
+      else if (typeof item === 'string' && item !== '*') hdr.push(item);
+    }
+    const hasTs = hdr.length >= 3 && (hdr[0].startsWith('/') || (/^[0-9A-Fa-f]{8,}$/.test(hdr[0]) && hdr.length >= 4));
+    const off = hasTs ? 1 : 0;
+    const fp = hdr[off] || '', ref = hdr[off + 1] || '', val = hdr.slice(off + 2).join(' ').trim();
+    if (!ref || ref.includes('?') || isUnsafeKey(ref)) continue;
+    const e = ensureNetlistPart(partsMap, ref);
+    applyPartFootprint(e, fp);
+    if (val && !e.value) e.value = val;
+    for (const pinNode of pinBlocks) {
+      const toks = pinNode.filter((t) => typeof t === 'string').map((t) => t.trim()).filter(Boolean);
+      if (toks.length) addNetlistPin(partsMap, pinIndexMap, netConnMap, ref, toks[0], toks.slice(1).join(' ').trim(), '');
+    }
+  }
   return finalizeNetlistMaps(partsMap, netConnMap, 'orcadpcb2');
 }
 
 function parseAllegroDeviceFile(text) {
   const meta = { pkg: '', value: '', tolerance: '', mpn: '', desc: '', pins: [] };
-  const lines = String(text || '').split(/\r?\n/);
-  let inFunction = false;
-  for (let i = 0; i < lines.length; i++) {
-    const raw = lines[i];
+  const pinSet = new Set();
+  const DIR_KW = /^(?:FUNCTION|PACKAGE|PACKAGEPROP|CLASS|PINCOUNT|PINORDER|PINUSE|PINSWAP|SWAPINFO|POWER|GROUND|NC|ALT_SYMBOLS|TEXT|END|GATE|SLOT)$/i;
+  const addPin = (tok) => {
+    const clean = unquoteToken(tok).replace(/,+$/, '').trim();
+    if (!clean || pinSet.has(clean) || !/^[A-Za-z0-9][A-Za-z0-9_+-]{0,7}$/.test(clean) || DIR_KW.test(clean)) return;
+    pinSet.add(clean);
+    meta.pins.push(clean);
+  };
+  let inFn = false;
+  for (const raw of String(text || '').split(/\r?\n/)) {
     const line = raw.trim();
-    if (!line) continue;
-    if (/^END\b/i.test(line)) {
-      inFunction = false;
-      continue;
-    }
-    if (/^PACKAGE\s+/i.test(line)) {
-      inFunction = false;
-      meta.pkg = unquoteToken(line.replace(/^PACKAGE\s+/i, ''));
-      continue;
-    }
+    if (!line || line[0] === '(' || line[0] === '*') continue;
+    if (/^END\b/i.test(line)) { inFn = false; continue; }
+    if (/^PACKAGE\s+/i.test(line)) { inFn = false; meta.pkg = unquoteToken(line.replace(/^PACKAGE\s+/i, '')); continue; }
     if (/^PACKAGEPROP\s+/i.test(line)) {
-      inFunction = false;
-      const rest = line.replace(/^PACKAGEPROP\s+/i, '').trim();
-      const sp = rest.search(/\s/);
+      inFn = false;
+      const rest = line.replace(/^PACKAGEPROP\s+/i, '').trim(), sp = rest.search(/\s/);
       if (sp > 0) {
-        const key = rest.slice(0, sp).trim().toUpperCase();
-        const val = unquoteToken(rest.slice(sp + 1));
-        if (key === 'VALUE' && val && !meta.value) meta.value = val;
-        else if ((key === 'TOL' || key === 'TOLERANCE') && val && !meta.tolerance) meta.tolerance = val;
-        else if ((key === 'PART_NUMBER' || key === 'MPN' || key === 'PARTNUMBER' || key === 'PARTNO') && val && !meta.mpn) meta.mpn = val;
-        else if ((key === 'DESCRIPTION' || key === 'DESC') && val && !meta.desc) meta.desc = val;
+        const k = rest.slice(0, sp).trim().toUpperCase(), v = unquoteToken(rest.slice(sp + 1));
+        if (k === 'VALUE' && v && !meta.value) meta.value = v;
+        else if ((k === 'TOL' || k === 'TOLERANCE') && v && !meta.tolerance) meta.tolerance = v;
+        else if (/^(?:PART_?NUMBER|MPN|PARTNO)$/.test(k) && v && !meta.mpn) meta.mpn = v;
+        else if ((k === 'DESCRIPTION' || k === 'DESC') && v && !meta.desc) meta.desc = v;
       }
       continue;
     }
     if (/^FUNCTION\s+/i.test(line)) {
-      inFunction = true;
+      const hasCont = /[,\s]*[,\\]\s*$/.test(line);
+      const toks = tokenizeQuotedLine(line.replace(/[,\\]+$/g, '').replace(/,/g, ' '));
+      if (toks.length >= 4) { for (let t = 3; t < toks.length; t++) addPin(toks[t]); inFn = hasCont; }
+      else inFn = true;
       continue;
     }
-    if (/^(CLASS|PINCOUNT|PINORDER|PINUSE)\b/i.test(line)) {
-      inFunction = false;
-      continue;
-    }
-    if (inFunction) {
-      const toks = line.split(/[,\s]+/).map((s) => unquoteToken(s)).filter(Boolean);
-      for (const tok of toks) meta.pins.push(tok);
+    if (DIR_KW.test(line.split(/\s+/)[0])) { inFn = false; continue; }
+    if (inFn) {
+      if (line.includes('=') || line.includes(';')) { inFn = false; continue; }
+      const hasCont = /[,\\]\s*$/.test(line), before = pinSet.size;
+      for (const tok of tokenizeQuotedLine(line.replace(/[,\\]+$/g, '').replace(/,/g, ' '))) addPin(tok);
+      if (!hasCont || pinSet.size === before) inFn = false;
     }
   }
   return meta;
 }
 
 function parseAllegroNetlist(rawText, deviceFilesMap = null) {
-  const text = String(rawText || '').replace(/^\uFEFF/, '');
-  const partsMap = Object.create(null);
-  const pinIndexMap = new Map();
-  const netConnMap = new Map();
-
-  const devMeta = new Map();
-  if (deviceFilesMap) {
-    for (const [k, v] of deviceFilesMap.entries()) {
-      devMeta.set(k.toLowerCase(), parseAllegroDeviceFile(v));
-    }
-  }
-
-  const lines = text.split(/\r?\n/);
+  const partsMap = Object.create(null), pinIndexMap = new Map(), netConnMap = new Map(), devMeta = new Map();
+  if (deviceFilesMap) for (const [k, v] of deviceFilesMap.entries()) devMeta.set(k.toLowerCase(), parseAllegroDeviceFile(v));
   let section = '';
-  const pkgStmts = [];
-  const netStmts = [];
-
-  for (let i = 0; i < lines.length; i++) {
-    const raw = lines[i];
-    const trimmed = raw.trim();
-    if (!trimmed) continue;
-    if (trimmed.startsWith('$')) {
-      section = trimmed.split(/\s+/)[0].toUpperCase();
-      if (section === '$END') break;
-      continue;
-    }
-    if (section === '$PACKAGES') {
-      const isCont = (/^\s+/.test(raw) && !trimmed.startsWith('!')) || (pkgStmts.length > 0 && /,\s*$/.test(pkgStmts[pkgStmts.length - 1]));
-      if (isCont && pkgStmts.length > 0 && !trimmed.includes(';')) {
-        pkgStmts[pkgStmts.length - 1] += ' ' + trimmed;
-      } else {
-        pkgStmts.push(trimmed);
-      }
-    } else if (section === '$NETS') {
-      const isCont = !trimmed.includes(';') && netStmts.length > 0;
-      if (isCont) {
-        netStmts[netStmts.length - 1] += ' ' + trimmed;
-      } else {
-        netStmts.push(trimmed);
-      }
-    }
+  const pkgStmts = [], netStmts = [];
+  for (const raw of String(rawText || '').replace(/^\uFEFF/, '').split(/\r?\n/)) {
+    const t = raw.trim();
+    if (!t) continue;
+    if (t[0] === '$') { section = t.split(/\s+/)[0].toUpperCase(); if (section === '$END') break; continue; }
+    const arr = section === '$PACKAGES' ? pkgStmts : section === '$NETS' ? netStmts : null;
+    if (!arr) continue;
+    const prev = arr.length ? arr[arr.length - 1] : null;
+    const lineSemi = findUnquotedChar(t, ';') >= 0, prevSemi = prev !== null && findUnquotedChar(prev, ';') >= 0;
+    const isCont = prev !== null && (/,\s*$/.test(prev) || !prevSemi || (section === '$NETS' ? !lineSemi : /^\s+/.test(raw) && !t.startsWith('!') && !lineSemi));
+    if (isCont) arr[arr.length - 1] += ' ' + t;
+    else arr.push(t);
   }
-
   for (const stmt of pkgStmts) {
-    const semiIdx = stmt.indexOf(';');
-    if (semiIdx < 0) continue;
-    const left = stmt.slice(0, semiIdx);
-    const right = stmt.slice(semiIdx + 1);
-    const fields = left.split('!').map((f) => unquoteToken(f));
-    let pkg = '';
-    let devName = '';
-    let value = '';
-    let tol = '';
-    if (fields[0] === '') {
-      // KiCad Allegro export: ! 'device' ! 'value' ! 'tol' ; R1, R2
-      devName = fields[1] || '';
-      value = fields[2] || '';
-      tol = fields[3] || '';
-    } else {
-      // Classic OrCAD/Allegro: footprint ! device ! value ; R1, R2
-      pkg = fields[0] || '';
-      devName = fields[1] || '';
-      value = fields[2] || '';
-      tol = fields[3] || '';
-    }
+    const semi = findUnquotedChar(stmt, ';');
+    if (semi < 0) continue;
+    const f = stmt.slice(0, semi).split('!').map(unquoteToken);
+    const pkg = f[0] === '' ? '' : f[0] || '', devName = f[1] || '', val = f[2] || '', tol = f[3] || '';
     const dm = devName ? devMeta.get(devName.toLowerCase()) : null;
-    const refs = right.split(/[,\s]+/).map((r) => unquoteToken(r)).filter(Boolean);
-    for (const ref of refs) {
+    for (const ref of stmt.slice(semi + 1).split(/[,\s]+/).map(unquoteToken).filter(Boolean)) {
       if (!ref || ref.includes('?') || isUnsafeKey(ref)) continue;
-      const entry = Object.prototype.hasOwnProperty.call(partsMap, ref)
-        ? partsMap[ref]
-        : (partsMap[ref] = createEmptyNetlistPart());
-      const resolvedPkg = pkg || dm?.pkg || devName;
-      if (resolvedPkg && !entry.package) entry.package = resolvedPkg;
-      if ((value || dm?.value) && !entry.value) entry.value = value || dm.value;
-      if ((tol || dm?.tolerance) && !entry.tolerance) entry.tolerance = tol || dm.tolerance;
-      if (dm?.mpn && !entry.mpn) entry.mpn = dm.mpn;
-      if (dm?.desc && !entry.desc) entry.desc = dm.desc;
-      if (dm?.pins && dm.pins.length) {
-        for (const pin of dm.pins) {
-          addNetlistPin(partsMap, pinIndexMap, netConnMap, ref, pin, '', '');
-        }
-      }
+      const e = ensureNetlistPart(partsMap, ref), rPkg = pkg || dm?.pkg || devName;
+      if (rPkg && !e.package) e.package = rPkg;
+      if ((val || dm?.value) && !e.value) e.value = val || dm.value;
+      if ((tol || dm?.tolerance) && !e.tolerance) e.tolerance = tol || dm.tolerance;
+      if (dm?.mpn && !e.mpn) e.mpn = dm.mpn;
+      if (dm?.desc && !e.desc) e.desc = dm.desc;
+      if (dm?.pins?.length) for (const p of dm.pins) addNetlistPin(partsMap, pinIndexMap, netConnMap, ref, p, '', '');
     }
   }
-
   for (const stmt of netStmts) {
-    const semiIdx = stmt.indexOf(';');
-    if (semiIdx < 0) continue;
-    const netName = unquoteToken(stmt.slice(0, semiIdx));
+    const semi = findUnquotedChar(stmt, ';');
+    if (semi < 0) continue;
+    const netName = unquoteToken(stmt.slice(0, semi));
     if (!netName || isUnsafeKey(netName)) continue;
-    const right = stmt.slice(semiIdx + 1);
-    const nodes = right.split(/[,\s]+/).map((s) => unquoteToken(s)).filter(Boolean);
-    for (const node of nodes) {
-      const dotIdx = node.indexOf('.');
-      if (dotIdx <= 0) continue;
-      const ref = node.slice(0, dotIdx).trim();
-      const pin = node.slice(dotIdx + 1).trim();
-      if (ref && pin) {
-        addNetlistPin(partsMap, pinIndexMap, netConnMap, ref, pin, netName, '');
-      }
+    for (const node of stmt.slice(semi + 1).split(/[,\s]+/).map(unquoteToken).filter(Boolean)) {
+      const d = node.indexOf('.');
+      if (d > 0) addNetlistPin(partsMap, pinIndexMap, netConnMap, node.slice(0, d).trim(), node.slice(d + 1).trim(), netName, '');
     }
   }
-
   return finalizeNetlistMaps(partsMap, netConnMap, 'allegro');
 }
 
 function parseCadstarNetlist(rawText) {
-  const text = String(rawText || '').replace(/^\uFEFF/, '');
-  const partsMap = Object.create(null);
-  const pinIndexMap = new Map();
-  const netConnMap = new Map();
-
-  const lines = text.split(/\r?\n/);
+  const partsMap = Object.create(null), pinIndexMap = new Map(), netConnMap = new Map();
   let currentNet = '';
-
-  for (let i = 0; i < lines.length; i++) {
-    const raw = lines[i];
-    const trimmed = raw.trim();
-    if (!trimmed) {
+  for (const raw of String(rawText || '').replace(/^\uFEFF/, '').split(/\r?\n/)) {
+    const t = raw.trim();
+    if (!t) continue;
+    if (t.startsWith('.END')) break;
+    if (t.startsWith('.ADD_COM')) {
       currentNet = '';
-      continue;
-    }
-    if (trimmed.startsWith('.END')) break;
-
-    if (trimmed.startsWith('.ADD_COM')) {
-      currentNet = '';
-      const toks = tokenizeQuotedLine(trimmed);
-      // .ADD_COM <ref> "<value>" "<footprint>"
-      const ref = toks[1] || '';
-      const val = toks[2] || '';
-      const fp = toks[3] || '';
+      const toks = tokenizeQuotedLine(t), ref = toks[1] || '';
       if (ref && !ref.includes('?') && !isUnsafeKey(ref)) {
-        const entry = Object.prototype.hasOwnProperty.call(partsMap, ref)
-          ? partsMap[ref]
-          : (partsMap[ref] = createEmptyNetlistPart());
-        if (val && !entry.value) entry.value = val;
-        const { library, pkg, cell } = splitFootprintLib(fp);
-        if (library && !entry.library) entry.library = library;
-        if (pkg && !entry.package) entry.package = pkg;
-        if (cell && !entry.cell) entry.cell = cell;
+        const e = ensureNetlistPart(partsMap, ref);
+        if (toks[2] && !e.value) e.value = toks[2];
+        applyPartFootprint(e, toks[3] || '');
       }
-      continue;
-    }
-
-    if (trimmed.startsWith('.ADD_TER')) {
-      const toks = tokenizeQuotedLine(trimmed);
-      // .ADD_TER <ref> <pin> "<netName>"
-      const ref = toks[1] || '';
-      const pin = toks[2] || '';
-      const netName = toks[3] || '';
-      currentNet = netName;
-      if (ref && pin && currentNet) {
-        addNetlistPin(partsMap, pinIndexMap, netConnMap, ref, pin, currentNet, '');
-      }
-      continue;
-    }
-
-    if (trimmed.startsWith('.TER')) {
-      const toks = tokenizeQuotedLine(trimmed);
-      const ref = toks[1] || '';
-      const pin = toks[2] || '';
-      if (ref && pin && currentNet) {
-        addNetlistPin(partsMap, pinIndexMap, netConnMap, ref, pin, currentNet, '');
-      }
-      continue;
-    }
-
-    if (trimmed.startsWith('.')) {
-      currentNet = '';
-      continue;
-    }
-
-    if (currentNet) {
-      const toks = tokenizeQuotedLine(trimmed);
-      if (toks.length >= 2) {
-        addNetlistPin(partsMap, pinIndexMap, netConnMap, toks[0], toks[1], currentNet, '');
-      }
+    } else if (t.startsWith('.ADD_TER')) {
+      const toks = tokenizeQuotedLine(t);
+      currentNet = toks[3] || '';
+      if (toks[1] && toks[2] && currentNet) addNetlistPin(partsMap, pinIndexMap, netConnMap, toks[1], toks[2], currentNet, '');
+    } else if (t.startsWith('.TER')) {
+      const toks = tokenizeQuotedLine(t);
+      if (toks[1] && toks[2] && currentNet) addNetlistPin(partsMap, pinIndexMap, netConnMap, toks[1], toks[2], currentNet, '');
+    } else if (!t.startsWith('.') && currentNet) {
+      const toks = tokenizeQuotedLine(t);
+      for (let j = 0; j + 1 < toks.length; j += 2) addNetlistPin(partsMap, pinIndexMap, netConnMap, toks[j], toks[j + 1], currentNet, '');
     }
   }
-
   return finalizeNetlistMaps(partsMap, netConnMap, 'cadstar');
 }
 
 function parsePadsNetlist(rawText) {
-  const text = String(rawText || '').replace(/^\uFEFF/, '');
-  const partsMap = Object.create(null);
-  const pinIndexMap = new Map();
-  const netConnMap = new Map();
+  const partsMap = Object.create(null), pinIndexMap = new Map(), netConnMap = new Map();
+  let section = '', currentNet = '';
+  for (const raw of String(rawText || '').replace(/^\uFEFF/, '').split(/\r?\n/)) {
+    const t = raw.trim();
+    if (!t) continue;
+    if (t[0] === '*') {
+      const u = t.toUpperCase();
+      if (u.startsWith('*END*')) break;
+      if (u.startsWith('*PART*')) { section = 'PART'; currentNet = ''; }
+      else if (u.startsWith('*NET*')) { section = 'NET'; currentNet = ''; }
+      else if (u.startsWith('*SIGNAL*')) { section = 'NET'; currentNet = unquoteToken(t.slice(8).trim()); }
+      else if (!u.startsWith('*PADS-PCB*') && !/^\*REMARK\b/.test(u)) { section = 'OTHER'; currentNet = ''; }
+      continue;
+    }
+    if (section === 'PART') {
+      const toks = tokenizeQuotedLine(t), ref = toks[0] || '';
+      if (ref && !ref.includes('?') && !isUnsafeKey(ref)) applyPartFootprint(ensureNetlistPart(partsMap, ref), toks[1] || '');
+    } else if (section === 'NET' && currentNet) {
+      for (const tok of t.split(/\s+/).filter(Boolean)) {
+        const d = tok.indexOf('.');
+        if (d > 0) addNetlistPin(partsMap, pinIndexMap, netConnMap, tok.slice(0, d).trim(), tok.slice(d + 1).trim(), currentNet, '');
+      }
+    }
+  }
+  return finalizeNetlistMaps(partsMap, netConnMap, 'pads');
+}
 
-  const lines = text.split(/\r?\n/);
-  let section = '';
-  let currentNet = '';
+function parseProtelNetlist(rawText) {
+  const partsMap = Object.create(null), pinIndexMap = new Map(), netConnMap = new Map();
+  const lines = String(rawText || '').replace(/^\uFEFF/, '').split(/\r?\n/);
+  let mode = '', blk = [];
+  for (const raw of lines) {
+    const t = raw.trim();
+    if (!mode) { if (t === '[') { mode = 'P'; blk = []; } else if (t === '(') { mode = 'N'; blk = []; } }
+    else if (mode === 'P') {
+      if (t === ']') {
+        const ref = (blk[0] || '').trim();
+        if (ref && !ref.includes('?') && !isUnsafeKey(ref)) {
+          const e = ensureNetlistPart(partsMap, ref);
+          applyPartFootprint(e, (blk[1] || '').trim());
+          const val = (blk[2] || '').trim(), desc = (blk[3] || '').trim();
+          if (val && !e.value) e.value = val;
+          if (desc && !e.desc) e.desc = desc;
+        }
+        mode = ''; blk = [];
+      } else blk.push(raw);
+    } else if (t === ')') {
+      const ne = blk.map((l) => l.trim()).filter(Boolean);
+      const net = ne.length ? unquoteToken(ne[0]) : '';
+      if (net && !isUnsafeKey(net)) {
+        for (let j = 1; j < ne.length; j++) {
+          const tok = unquoteToken(ne[j].split(/\s+/)[0] || '');
+          let d = tok.lastIndexOf('-');
+          if (d > 0 && !Object.prototype.hasOwnProperty.call(partsMap, tok.slice(0, d))) {
+            const fd = tok.indexOf('-');
+            if (fd > 0) d = fd;
+          }
+          if (d > 0) addNetlistPin(partsMap, pinIndexMap, netConnMap, tok.slice(0, d), tok.slice(d + 1), net, '');
+        }
+      }
+      mode = ''; blk = [];
+    } else blk.push(raw);
+  }
+  return finalizeNetlistMaps(partsMap, netConnMap, 'protel');
+}
 
-  for (let i = 0; i < lines.length; i++) {
-    const trimmed = lines[i].trim();
-    if (!trimmed) continue;
+function parseKicadXmlNetlist(rawText) {
+  const root = parseSimpleXml(String(rawText || '').replace(/^\uFEFF/, ''), { captureText: true });
+  if (!root || String(root.tag || '').toLowerCase() !== 'export') {
+    throw new Error('Invalid KiCad XML netlist: expected <export> root element');
+  }
+  const partsMap = Object.create(null), pinIndexMap = new Map(), netConnMap = new Map();
+  const cText = (nd, tag) => { const c = xmlChild(nd, tag); return c && typeof c.text === 'string' ? c.text.trim() : ''; };
+  const compsNode = xmlChild(root, 'components');
+  if (compsNode) {
+    for (const comp of xmlChildren(compsNode, 'comp')) {
+      const ref = String(comp.attrs?.ref || '').trim();
+      if (!ref || ref.includes('?') || isUnsafeKey(ref)) continue;
+      const e = ensureNetlistPart(partsMap, ref);
+      const val = cText(comp, 'value'), desc = cText(comp, 'description');
+      if (val && !e.value) e.value = val;
+      applyPartFootprint(e, cText(comp, 'footprint'));
+      if (desc && !e.desc) e.desc = desc;
+      const ls = xmlChild(comp, 'libsource');
+      if (ls && ls.attrs) {
+        if (ls.attrs.lib && !e.library) e.library = String(ls.attrs.lib).trim();
+        if (ls.attrs.part && !e.cell) e.cell = String(ls.attrs.part).trim();
+        if (ls.attrs.description && !e.desc) e.desc = String(ls.attrs.description).trim();
+      }
+      const flds = xmlChild(comp, 'fields');
+      if (flds) for (const f of xmlChildren(flds, 'field')) applyPartProperty(e, f.attrs?.name, f.text);
+      for (const p of xmlChildren(comp, 'property')) applyPartProperty(e, p.attrs?.name, p.attrs?.value || p.text);
+    }
+  }
+  const netsNode = xmlChild(root, 'nets');
+  if (netsNode) {
+    for (const netNode of xmlChildren(netsNode, 'net')) {
+      const netName = String(netNode.attrs?.name || '').trim();
+      if (!netName || isUnsafeKey(netName)) continue;
+      for (const nd of xmlChildren(netNode, 'node')) {
+        addNetlistPin(partsMap, pinIndexMap, netConnMap, nd.attrs?.ref, nd.attrs?.pin, netName, nd.attrs?.pinfunction || '');
+      }
+    }
+  }
+  return finalizeNetlistMaps(partsMap, netConnMap, 'kicad_xml');
+}
 
-    if (trimmed.startsWith('*')) {
-      const upper = trimmed.toUpperCase();
-      if (upper.startsWith('*END*')) break;
-      if (upper.startsWith('*PART*')) {
-        section = 'PART';
-        currentNet = '';
-      } else if (upper.startsWith('*NET*')) {
-        section = 'NET';
-        currentNet = '';
-      } else if (upper.startsWith('*SIGNAL*')) {
-        section = 'NET';
-        currentNet = trimmed.slice(8).trim();
-      } else if (upper.startsWith('*PADS-PCB*')) {
-        // Header line
-      } else {
-        section = 'OTHER';
-        currentNet = '';
+function parseSpiceNetlist(rawText) {
+  const partsMap = Object.create(null), pinIndexMap = new Map(), netConnMap = new Map();
+  const logical = [];
+  for (const raw of String(rawText || '').replace(/^\uFEFF/, '').split(/\r?\n/)) {
+    const t = raw.trim();
+    if (!t || t[0] === '*' || t[0] === ';') continue;
+    if (t[0] === '+' && logical.length) logical[logical.length - 1] += ' ' + t.slice(1).trim();
+    else logical.push(t);
+  }
+  const subcktPorts = new Map(), topCards = [];
+  let subDepth = 0;
+  for (let i = 0; i < logical.length; i++) {
+    let line = logical[i];
+    const si = findUnquotedChar(line, ';');
+    if (si >= 0) line = line.slice(0, si).trim();
+    const di = line.search(/\s\$/);
+    if (di >= 0) line = line.slice(0, di).trim();
+    if (!line) continue;
+    const low = line.toLowerCase();
+    if (low === '.end' || /^\.end\s/.test(low)) break;
+    if (/^\.subckt\b/.test(low)) {
+      subDepth++;
+      const toks = tokenizeQuotedLine(line);
+      if (toks.length >= 2) {
+        const ports = [];
+        for (let t = 2; t < toks.length && !/^params:/i.test(toks[t]) && !toks[t].includes('='); t++) ports.push(toks[t]);
+        subcktPorts.set(toks[1].toLowerCase(), ports);
       }
       continue;
     }
+    if (/^\.ends\b/.test(low)) { if (subDepth > 0) subDepth--; continue; }
+    if (line[0] === '.' || subDepth > 0) continue;
+    topCards.push({ line, isFirst: i === 0 });
+  }
+  for (const { line, isFirst } of topCards) {
+    const toks = tokenizeQuotedLine(line);
+    if (toks.length < 3) continue;
+    const ref = toks[0];
+    if (!ref || ref.includes('?') || isUnsafeKey(ref)) continue;
+    const kind = ref[0].toUpperCase(), pos = [];
+    for (let t = 1; t < toks.length && !/^params:/i.test(toks[t]); t++) if (!toks[t].includes('=')) pos.push(toks[t]);
+    let nodes = [], ports = [], val = '', cell = '';
+    if (kind === 'R' || kind === 'C' || kind === 'L') { if (pos.length < 3) continue; nodes = pos.slice(0, 2); val = pos.slice(2).join(' '); }
+    else if (kind === 'D') { if (pos.length < 3) continue; nodes = pos.slice(0, 2); ports = ['A', 'K']; val = cell = pos[2]; }
+    else if (kind === 'V' || kind === 'I') { if (pos.length < (isFirst ? 3 : 2)) continue; nodes = pos.slice(0, 2); ports = ['+', '-']; val = pos.slice(2).join(' '); }
+    else if (kind === 'Q') { if (pos.length < 4) continue; const k = pos.length >= 5 && !/^[0-9.]/.test(pos[4]) ? 4 : 3; nodes = pos.slice(0, k); ports = k === 4 ? ['C', 'B', 'E', 'S'] : ['C', 'B', 'E']; val = cell = pos[k] || ''; }
+    else if (kind === 'J') { if (pos.length < 4) continue; nodes = pos.slice(0, 3); ports = ['D', 'G', 'S']; val = cell = pos[3] || ''; }
+    else if (kind === 'M') { if (pos.length < 4) continue; const k = pos.length >= 5 ? 4 : 3; nodes = pos.slice(0, k); ports = k === 4 ? ['D', 'G', 'S', 'B'] : ['D', 'G', 'S']; val = cell = pos[k] || ''; }
+    else if ('EGSWT'.includes(kind)) { if (pos.length < 5) continue; nodes = pos.slice(0, 4); val = pos.slice(4).join(' '); }
+    else if (kind === 'X') { if (pos.length < 2) continue; const sn = pos[pos.length - 1]; nodes = pos.slice(0, -1); ports = subcktPorts.get(sn.toLowerCase()) || []; cell = val = sn; }
+    else continue;
+    const e = ensureNetlistPart(partsMap, ref);
+    if (val && !e.value) e.value = val;
+    if (cell && !e.cell) e.cell = cell;
+    for (let p = 0; p < nodes.length; p++) addNetlistPin(partsMap, pinIndexMap, netConnMap, ref, String(p + 1), nodes[p], ports[p] || '');
+  }
+  return finalizeNetlistMaps(partsMap, netConnMap, 'spice');
+}
 
-    if (section === 'PART') {
-      const toks = tokenizeQuotedLine(trimmed);
-      const ref = toks[0] || '';
-      const fp = toks[1] || '';
-      if (ref && !ref.includes('?') && !isUnsafeKey(ref)) {
-        const entry = Object.prototype.hasOwnProperty.call(partsMap, ref)
-          ? partsMap[ref]
-          : (partsMap[ref] = createEmptyNetlistPart());
-        const { library, pkg, cell } = splitFootprintLib(fp);
-        if (library && !entry.library) entry.library = library;
-        if (pkg && !entry.package) entry.package = pkg;
-        if (cell && !entry.cell) entry.cell = cell;
-      }
-    } else if (section === 'NET' && currentNet) {
-      const toks = trimmed.split(/\s+/).filter(Boolean);
-      for (const tok of toks) {
-        const dotIdx = tok.indexOf('.');
-        if (dotIdx <= 0) continue;
-        const ref = tok.slice(0, dotIdx).trim();
-        const pin = tok.slice(dotIdx + 1).trim();
-        if (ref && pin) {
-          addNetlistPin(partsMap, pinIndexMap, netConnMap, ref, pin, currentNet, '');
-        }
+function parseAllegroDatNetlist(textOrBundle) {
+  const partsMap = Object.create(null), pinIndexMap = new Map(), netConnMap = new Map(), warnings = [];
+  let pstxnetText = '', pstxprtText = '', pstchipText = '';
+  const assign = (name, raw) => {
+    const t = String(raw || '').replace(/^\uFEFF/, '');
+    if (!t.trim()) return;
+    const low = String(name || '').toLowerCase();
+    if (/^\s*FILE_TYPE\s*=\s*EXPANDEDNETLIST\b/im.test(t) || low.endsWith('pstxnet.dat') || (/^\s*NET_NAME\b/m.test(t) && /^\s*NODE_NAME\b/m.test(t))) pstxnetText = t;
+    else if (/^\s*FILE_TYPE\s*=\s*EXPANDEDPARTLIST\b/im.test(t) || low.endsWith('pstxprt.dat') || /^\s*PART_NAME\b/m.test(t)) pstxprtText = t;
+    else if (/^\s*FILE_TYPE\s*=\s*LIBRARY_PARTS\b/im.test(t) || low.endsWith('pstchip.dat') || /^\s*primitive\s+['"]/im.test(t)) pstchipText = t;
+  };
+  if (typeof textOrBundle === 'string') assign('', textOrBundle);
+  else if (textOrBundle instanceof Map) for (const [k, v] of textOrBundle.entries()) assign(k, v);
+  else if (textOrBundle && typeof textOrBundle === 'object') for (const [k, v] of Object.entries(textOrBundle)) assign(k, v);
+
+  const chipPrims = new Map();
+  if (pstchipText) {
+    let cur = null, sec = '', curPort = '';
+    for (const raw of stripOrcadComments(pstchipText).split(/\r?\n/)) {
+      const l = raw.trim();
+      if (!l) continue;
+      if (/^END\.\s*$/i.test(l)) break;
+      const mp = l.match(/^primitive\s+['"]([^'"]+)['"]\s*;?/i);
+      if (mp) { cur = Object.assign(createEmptyNetlistPart(), { pins: [] }); chipPrims.set(mp[1].trim().toLowerCase(), cur); sec = curPort = ''; continue; }
+      if (/^end_primitive\b/i.test(l)) { cur = null; sec = curPort = ''; continue; }
+      if (!cur) continue;
+      if (/^pin\b/i.test(l)) { sec = 'pin'; curPort = ''; continue; }
+      if (/^end_pin\b/i.test(l)) { sec = curPort = ''; continue; }
+      if (/^body\b/i.test(l)) { sec = 'body'; continue; }
+      if (/^end_body\b/i.test(l)) { sec = ''; continue; }
+      if (sec === 'pin') {
+        const mPort = l.match(/^['"]([^'"]+)['"]\s*:/);
+        if (mPort) { curPort = mPort[1].trim(); continue; }
+        const mNum = l.match(/^PIN_NUMBER\s*=\s*['"]\(?([^)'"]+)\)?['"]/i);
+        if (mNum) for (const pn of mNum[1].split(/[,\s]+/).filter(Boolean)) cur.pins.push({ pin: pn, port: curPort });
+      } else if (sec === 'body') {
+        const mkv = l.match(/^([A-Za-z0-9_]+)\s*=\s*['"]([^'"]*)['"]/);
+        if (mkv) applyPartProperty(cur, mkv[1], mkv[2]);
       }
     }
   }
 
-  return finalizeNetlistMaps(partsMap, netConnMap, 'pads');
+  const registerDatPart = (lineText) => {
+    const toks = tokenizeQuotedLine(lineText.replace(/:$/, ''));
+    const ref = toks[0] || '', primName = (toks[1] || '').replace(/:$/, '');
+    if (!ref || ref.includes('?') || isUnsafeKey(ref)) return '';
+    const e = ensureNetlistPart(partsMap, ref);
+    if (primName && !e.cell) e.cell = primName;
+    const prim = primName ? chipPrims.get(primName.toLowerCase()) : null;
+    if (prim) {
+      if (prim.package && !e.package) e.package = prim.package;
+      if (prim.value && !e.value) e.value = prim.value;
+      if (prim.mpn && !e.mpn) e.mpn = prim.mpn;
+      if (prim.tolerance && !e.tolerance) e.tolerance = prim.tolerance;
+      if (prim.desc && !e.desc) e.desc = prim.desc;
+      for (const p of prim.pins) addNetlistPin(partsMap, pinIndexMap, netConnMap, ref, p.pin, '', p.port);
+    }
+    return ref;
+  };
+
+  if (pstxprtText) {
+    let expectPart = false, curRef = '';
+    for (const raw of stripOrcadComments(pstxprtText).split(/\r?\n/)) {
+      const l = raw.trim();
+      if (!l) continue;
+      if (/^END\.\s*$/i.test(l)) break;
+      if (/^PART_NAME\b/i.test(l)) {
+        const rest = l.replace(/^PART_NAME\b/i, '').trim();
+        if (rest) { curRef = registerDatPart(rest); expectPart = false; } else expectPart = true;
+        continue;
+      }
+      if (expectPart) { expectPart = false; curRef = registerDatPart(l); continue; }
+      if (curRef && Object.prototype.hasOwnProperty.call(partsMap, curRef)) {
+        const mkv = l.match(/^([A-Za-z0-9_]+)\s*=\s*['"]([^'"]*)['"]/);
+        if (mkv) applyPartProperty(partsMap[curRef], mkv[1], mkv[2]);
+      }
+    }
+  }
+
+  if (pstxnetText) {
+    let curNet = '', expectNet = false, pending = null;
+    const flush = () => {
+      if (pending && curNet) addNetlistPin(partsMap, pinIndexMap, netConnMap, pending.ref, pending.pin, curNet, pending.port);
+      pending = null;
+    };
+    for (const raw of stripOrcadComments(pstxnetText).split(/\r?\n/)) {
+      const l = raw.trim();
+      if (!l) continue;
+      if (/^END\.\s*$/i.test(l)) { flush(); break; }
+      if (/^NET_NAME\b/i.test(l)) {
+        flush();
+        const rest = l.replace(/^NET_NAME\b/i, '').trim();
+        if (rest) { curNet = unquoteToken(rest.replace(/[:;]$/, '')); expectNet = false; } else expectNet = true;
+        continue;
+      }
+      if (expectNet) { expectNet = false; curNet = unquoteToken(l.replace(/[:;]$/, '')); continue; }
+      if (/^NODE_NAME\b/i.test(l)) {
+        flush();
+        const toks = tokenizeQuotedLine(l.replace(/^NODE_NAME\b/i, '').trim());
+        if (toks.length >= 2) pending = { ref: toks[0], pin: toks[1], port: '' };
+        continue;
+      }
+      if (pending) {
+        const mp = l.match(/^['"]([^'"]+)['"]\s*:\s*;?/);
+        if (mp && !pending.port) pending.port = mp[1].trim();
+        if (l.endsWith(';')) flush();
+      }
+    }
+    flush();
+  }
+
+  if (!pstxnetText) warnings.push({ code: 'ALLEGRO_DAT_MISSING_NET', message: 'Allegro .dat bundle missing pstxnet.dat.' });
+  if (!pstxprtText && !pstchipText) warnings.push({ code: 'ALLEGRO_DAT_MISSING_META', message: 'Allegro .dat input missing pstxprt.dat/pstchip.dat.' });
+  return finalizeNetlistMaps(partsMap, netConnMap, 'allegro_dat', warnings);
+}
+
+const NETLIST_PARSER_REGISTRY = Object.freeze([
+  {
+    id: 'edif',
+    label: 'EDIF 2.0.0',
+    extensions: ['.edn', '.edf'],
+    detect: (trimmed) => /^\(\s*edif\b/i.test(trimmed),
+    parse: async (text, ctx) => await parseEdifText(text, ctx?.fileName || 'netlist.edn'),
+  },
+  {
+    id: 'kicad',
+    label: 'KiCad S-Expression',
+    extensions: ['.net'],
+    detect: (trimmed) => /^\(\s*export\b/i.test(trimmed),
+    parse: (text) => parseKicadSexprNetlist(text),
+  },
+  {
+    id: 'kicad_xml',
+    label: 'KiCad XML',
+    extensions: ['.xml'],
+    detect: (trimmed) => isKicadXmlText(trimmed),
+    parse: (text) => parseKicadXmlNetlist(text),
+  },
+  {
+    id: 'pads',
+    label: 'PADS ASCII',
+    extensions: ['.asc', '.net'],
+    detect: (trimmed) =>
+      /^\*PADS-PCB\*/im.test(trimmed) || (/^\*PART\*/im.test(trimmed) && /^\*NET\*/im.test(trimmed)),
+    parse: (text) => parsePadsNetlist(text),
+  },
+  {
+    id: 'cadstar',
+    label: 'CADSTAR',
+    extensions: ['.frp', '.net'],
+    detect: (trimmed) =>
+      /^\.HEA\b/m.test(trimmed) || (/^\.ADD_COM\b/m.test(trimmed) && /^\.ADD_TER\b/m.test(trimmed)),
+    parse: (text) => parseCadstarNetlist(text),
+  },
+  {
+    id: 'allegro_dat',
+    label: 'Cadence Allegro .dat',
+    extensions: ['.dat'],
+    detect: (trimmed) => isAllegroDatText(trimmed),
+    parse: (text, ctx) => parseAllegroDatNetlist(ctx?.bundleFiles || text),
+  },
+  {
+    id: 'allegro',
+    label: 'Allegro Third-Party',
+    extensions: ['.tel', '.txt', '.net'],
+    detect: (trimmed) => /^\$PACKAGES\b/m.test(trimmed) || /^\$NETS\b/m.test(trimmed),
+    parse: (text, ctx) => parseAllegroNetlist(text, ctx?.deviceFilesMap || null),
+  },
+  {
+    id: 'ipcd356',
+    label: 'IPC-D-356',
+    extensions: ['.d356', '.356', '.ipc'],
+    detect: (trimmed) =>
+      /^P\s+VER\s+IPC-D-356/im.test(trimmed) ||
+      (/^P\s+(?:UNITS\s+CUST|JOB|CODE|NNAME)/im.test(trimmed) && /^(?:317|327|367)/m.test(trimmed)) ||
+      (/^3[126]7.{24,}/m.test(trimmed) && /^999\b/m.test(trimmed)),
+    parse: (text) => parseIpcD356Text(text),
+  },
+  {
+    id: 'protel',
+    label: 'Protel / Altium ASCII',
+    extensions: ['.net', '.asc', '.txt'],
+    detect: (trimmed) => isProtelNetlistText(trimmed),
+    parse: (text) => parseProtelNetlist(text),
+  },
+  {
+    id: 'orcadpcb2',
+    label: 'OrCAD PCB II',
+    extensions: ['.net'],
+    detect: (trimmed) => /^\(\s*(?:\{[^}]*\}\s*)?\(/s.test(trimmed),
+    parse: (text) => parseOrcadPcb2Netlist(text),
+  },
+  {
+    id: 'spice',
+    label: 'SPICE',
+    extensions: ['.cir', '.sp', '.spi'],
+    detect: (trimmed, fileName) => isSpiceNetlistText(trimmed, fileName),
+    parse: (text) => parseSpiceNetlist(text),
+  },
+]);
+
+const NETLIST_PARSER_BY_ID = new Map(NETLIST_PARSER_REGISTRY.map((entry) => [entry.id, entry]));
+
+function detectNetlistFormat(rawText, fileName = '') {
+  const text = String(rawText || '').replace(/^\uFEFF/, '');
+  const trimmed = text.trimStart();
+  if (!trimmed) return null;
+  for (let i = 0; i < NETLIST_PARSER_REGISTRY.length; i++) {
+    const entry = NETLIST_PARSER_REGISTRY[i];
+    if (entry.detect(trimmed, fileName)) return entry.id;
+  }
+  return null;
 }
 
 async function inspectNetlistZip(buf) {
@@ -8024,15 +8252,38 @@ async function inspectNetlistZip(buf) {
   if (validNames.some((n) => n.toLowerCase() === 'matrix/matrix' || n.toLowerCase().endsWith('/matrix/matrix'))) {
     return null;
   }
+
+  // Check for Cadence Allegro .dat triptych (pstxnet.dat, pstxprt.dat, pstchip.dat)
+  const datNames = validNames.filter((n) => /\.dat$/i.test(n));
+  if (datNames.length) {
+    const bundleFiles = new Map();
+    let primaryName = '';
+    let primaryText = '';
+    for (const dn of datNames) {
+      const text = await zip.readText(dn);
+      if (detectNetlistFormat(text, dn) === 'allegro_dat') {
+        const base = dn.split('/').pop().toLowerCase();
+        bundleFiles.set(base, text);
+        if (!primaryName || base === 'pstxnet.dat') {
+          primaryName = dn;
+          primaryText = text;
+        }
+      }
+    }
+    if (bundleFiles.size > 0) {
+      return { format: 'allegro_dat', text: primaryText, entryName: primaryName, bundleFiles };
+    }
+  }
+
   // Prefer top-level text/netlist files outside devices/
   const candidates = validNames.filter((n) => {
     const low = n.toLowerCase();
     if (low.includes('devices/')) return false;
-    return /\.(txt|tel|edn|edf|net|frp|asc|d356|356|ipc)$/i.test(low);
+    return /\.(txt|tel|edn|edf|net|frp|asc|d356|356|ipc|xml|cir|sp|spi|dat)$/i.test(low);
   });
   for (const name of candidates) {
     const text = await zip.readText(name);
-    const fmt = detectNetlistFormat(text);
+    const fmt = detectNetlistFormat(text, name);
     if (fmt) {
       let deviceFilesMap = null;
       if (fmt === 'allegro') {
@@ -8055,17 +8306,19 @@ async function inspectNetlistZip(buf) {
 }
 
 async function isNetlistFile(file) {
-  if (!file || !file.name) return false;
+  if (!file) return false;
+  if (file.isNetlistBundle && Array.isArray(file.files) && file.files.length > 0) return true;
+  if (!file.name) return false;
   try {
     const low = file.name.toLowerCase();
     if (low.endsWith('.zip')) {
       const buf = await file.arrayBuffer();
       return Boolean(await inspectNetlistZip(buf));
     }
-    if (/\.(edn|edf|net|frp|asc|tel|d356|356|ipc)$/i.test(low)) return true;
-    if (low.endsWith('.txt')) {
+    if (/\.(edn|edf|net|frp|asc|tel|d356|356|ipc|cir|sp|spi)$/i.test(low)) return true;
+    if (/\.(txt|xml|dat)$/i.test(low)) {
       const text = await file.text();
-      return detectNetlistFormat(text) !== null;
+      return detectNetlistFormat(text, file.name) !== null;
     }
     return false;
   } catch (err) {
@@ -8076,6 +8329,19 @@ async function isNetlistFile(file) {
 
 async function parseNetlistFile(file) {
   const fileName = file?.name || 'netlist';
+  if (file && file.isNetlistBundle && Array.isArray(file.files)) {
+    const bundleFiles = new Map();
+    for (const f of file.files) {
+      if (!f || typeof f.text !== 'function') continue;
+      const base = String(f.name || '').split('/').pop().toLowerCase();
+      bundleFiles.set(base || `file_${bundleFiles.size}`, await f.text());
+    }
+    const fmt = file.format || 'allegro_dat';
+    const adapter = NETLIST_PARSER_BY_ID.get(fmt);
+    if (!adapter) throw new Error(`Unsupported netlist bundle format: ${fmt}`);
+    return await adapter.parse('', { fileName, bundleFiles });
+  }
+
   const low = fileName.toLowerCase();
   if (low.endsWith('.zip')) {
     const buf = await file.arrayBuffer();
@@ -8083,26 +8349,22 @@ async function parseNetlistFile(file) {
     if (!inspected) {
       throw new Error(`No supported netlist found in archive: ${fileName}`);
     }
-    if (inspected.format === 'allegro') {
-      return parseAllegroNetlist(inspected.text, inspected.deviceFilesMap);
+    const adapter = NETLIST_PARSER_BY_ID.get(inspected.format);
+    if (adapter) {
+      return await adapter.parse(inspected.text, {
+        fileName: inspected.entryName || fileName,
+        deviceFilesMap: inspected.deviceFilesMap || null,
+        bundleFiles: inspected.bundleFiles || null,
+      });
     }
-    if (inspected.format === 'edif') return await parseEdifText(inspected.text, inspected.entryName);
-    if (inspected.format === 'kicad') return parseKicadSexprNetlist(inspected.text);
-    if (inspected.format === 'orcadpcb2') return parseOrcadPcb2Netlist(inspected.text);
-    if (inspected.format === 'cadstar') return parseCadstarNetlist(inspected.text);
-    if (inspected.format === 'pads') return parsePadsNetlist(inspected.text);
-    if (inspected.format === 'ipcd356') return parseIpcD356Text(inspected.text);
   }
 
   const text = await file.text();
-  const fmt = detectNetlistFormat(text);
-  if (fmt === 'edif') return await parseEdifText(text, fileName);
-  if (fmt === 'kicad') return parseKicadSexprNetlist(text);
-  if (fmt === 'orcadpcb2') return parseOrcadPcb2Netlist(text);
-  if (fmt === 'allegro') return parseAllegroNetlist(text, null);
-  if (fmt === 'cadstar') return parseCadstarNetlist(text);
-  if (fmt === 'pads') return parsePadsNetlist(text);
-  if (fmt === 'ipcd356') return parseIpcD356Text(text);
+  const fmt = detectNetlistFormat(text, fileName);
+  const adapter = fmt ? NETLIST_PARSER_BY_ID.get(fmt) : null;
+  if (adapter) {
+    return await adapter.parse(text, { fileName });
+  }
   throw new Error(`Unsupported or unrecognized netlist format: ${fileName}`);
 }
 
@@ -15335,6 +15597,9 @@ function emptySchematicStub() {
 
 async function parseNetlistWithWorker(netlistFile) {
   if (!netlistFile) return null;
+  if (netlistFile.isNetlistBundle) {
+    return await parseNetlistFile(netlistFile);
+  }
   const worker = createProcessorWorkerClient();
   if (worker) {
     try {
@@ -18483,6 +18748,9 @@ global.__XPROBE_PROCESSOR__ = {
   parse3dModelFile,
   detectFabricationFormat,
   parseFabricationFile,
+  NETLIST_PARSER_REGISTRY,
+  detectNetlistFormat,
+  inspectNetlistZip,
   parseBomCsvFile,
   isNetlistFile,
   parseNetlistFile,
