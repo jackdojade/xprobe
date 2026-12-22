@@ -22709,7 +22709,7 @@ __CROSSPROBE_PANEL_HTML__
             <div class="gem-dropzone-title" id="gem-dropzone-title">Drag and drop design files here, or click to select files</div>
             <div class="gem-dropzone-sub" id="gem-dropzone-sub">Full cross-probe or single mode: KiCad, legacy KiCad + .lib, EAGLE XML, EasyEDA, OrCAD .DSN, Allegro v16 .brd, Specctra, VisECAD .ccz, PDF, PCB fab, or 3D</div>
           </div>
-          <input type="file" id="gem-files-input" multiple accept=".kicad_sch,.kicad_pcb,.sch,.lib,.brd,.mcm,.dra,.esch,.epcb,.dsn,.ccz,.cc,.cce,.pdf,.tgz,.gz,.tar,.odb,.zip,.xml,.cvg,.cad,.gcd,.gbr,.ger,.gtl,.gbl,.gts,.gbs,.gto,.gbo,.gtp,.gbp,.gko,.gml,.gm1,.gm2,.gm3,.g1,.g2,.g3,.g4,.drl,.xln,.exc,.pos,.cpl,.csv,.tsv,.xlsx,.edn,.edf,.net,.frp,.asc,.txt,.tel,.d356,.356,.ipc,.glb,.gltf,.step,.stp,.stpz,.stl,.ply,.wrl,.vrml,.brep,.brp,.xao,.emn,.emp,.u3d" hidden />
+          <input type="file" id="gem-files-input" multiple accept=".kicad_sch,.kicad_pcb,.sch,.lib,.brd,.mcm,.dra,.esch,.epcb,.dsn,.ccz,.cc,.cce,.pdf,.tgz,.gz,.tar,.odb,.zip,.xml,.cvg,.cad,.gcd,.gbr,.ger,.gtl,.gbl,.gts,.gbs,.gto,.gbo,.gtp,.gbp,.gko,.gml,.gm1,.gm2,.gm3,.g1,.g2,.g3,.g4,.drl,.xln,.exc,.pos,.cpl,.csv,.tsv,.xlsx,.edn,.edf,.net,.frp,.asc,.txt,.tel,.d356,.356,.ipc,.cir,.sp,.spi,.dat,.glb,.gltf,.step,.stp,.stpz,.stl,.ply,.wrl,.vrml,.brep,.brp,.xao,.emn,.emp,.u3d" hidden />
         </div>
         <div class="gem-folder-status" id="gem-folder-status">
           <strong>Compatible file sets</strong> (add together or one after the other):
@@ -25772,18 +25772,36 @@ GEMINI_SHELL_JS = r"""
       }
     }
 
-    // Also detect Allegro / multi-format netlists packaged as .zip or .txt
+    // Also detect multi-format netlists packaged as .zip, .txt, .xml, .cir, .sp, .spi, or .dat
     if (!stagedFiles.netlist && typeof proc.isNetlistFile === 'function') {
+      const datNetlistFiles = [];
       for (const nf of candidateFiles) {
-        if (nf && /\.(zip|txt)$/i.test(nf.name) && nf !== stagedFiles.odb && nf !== found.files.odb) {
+        if (nf && /\.(zip|txt|xml|cir|sp|spi|dat)$/i.test(nf.name) && nf !== stagedFiles.odb) {
           try {
             if (await proc.isNetlistFile(nf)) {
-              stagedFiles.netlist = nf;
-              addedCount++;
-              break;
+              if (/\.dat$/i.test(nf.name)) {
+                datNetlistFiles.push(nf);
+              } else {
+                stagedFiles.netlist = nf;
+                addedCount++;
+                break;
+              }
             }
           } catch (_) {}
         }
+      }
+      if (!stagedFiles.netlist && datNetlistFiles.length) {
+        stagedFiles.netlist =
+          datNetlistFiles.length > 1
+            ? {
+                name: `allegro_dat_bundle (${datNetlistFiles.length} files)`,
+                isNetlistBundle: true,
+                format: 'allegro_dat',
+                files: datNetlistFiles,
+                size: datNetlistFiles.reduce((acc, df) => acc + (df.size || 0), 0),
+              }
+            : datNetlistFiles[0];
+        addedCount++;
       }
     }
 
