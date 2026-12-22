@@ -303,9 +303,16 @@ function makeFile(name, hex) {
   // Normalize source filename before comparing parsed outputs across archives
   const norm = (r) => ({ ...r, pcb: { ...r.pcb, source: 'normalized' } });
 
-  // Verify duplicate custom_sym_0 last-write-wins (r99 => ~2.5146 mm vs r10 => ~0.254 mm)
+  // Verify duplicate custom_sym_0 last-write-wins (3.5 mm width overrides initial 1.0 mm).
+  // Custom symbols with S surfaces now emit exact polygons in polys instead of bbox rects in pads.
   const topCu = zipUnprefRes.pcb.layers.find((l) => l.name === 'top_cu');
-  const padWidth = topCu && topCu.pads.length ? topCu.pads[0][3] : null;
+  let padWidth = null;
+  if (topCu && topCu.polys.length && topCu.polys[0].c.length) {
+    const xs = topCu.polys[0].c[0].pts.map((p) => p[0]);
+    padWidth = Math.max(...xs) - Math.min(...xs);
+  } else if (topCu && topCu.pads.length) {
+    padWidth = topCu.pads[0][3];
+  }
 
   console.log(JSON.stringify({
     tarMatchesUnpref: JSON.stringify(norm(tarRes)) === JSON.stringify(norm(zipUnprefRes)),

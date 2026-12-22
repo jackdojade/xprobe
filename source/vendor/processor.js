@@ -853,6 +853,55 @@ function parseStandardSymbol(name, isMm) {
     if (id > 0 && id < od) return { t: 'd', w: roundNum(od), h: roundNum(id) };
     return { t: 'c', w: roundNum(od), h: roundNum(od) };
   }
+  if ((m = s.match(/^th[rs](\d+(?:\.\d+)?)x(\d+(?:\.\d+)?)x(-?\d+(?:\.\d+)?)x(\d+)x(\d+(?:\.\d+)?)$/i))) {
+    const od = parseFloat(m[1]) * scale;
+    const id = parseFloat(m[2]) * scale;
+    const angleDeg = parseFloat(m[3]);
+    const numSpokes = parseInt(m[4], 10);
+    const gap = parseFloat(m[5]) * scale;
+    if (od <= 0) return { t: 'c', w: 0.2, h: 0.2 };
+    if (id <= 0 || id >= od) return { t: 'c', w: roundNum(od), h: roundNum(od) };
+    if (numSpokes <= 0 || gap <= 0) return { t: 'd', w: roundNum(od), h: roundNum(id) };
+    const R = od * 0.5;
+    const r = id * 0.5;
+    const halfGap = gap * 0.5;
+    const sector = (2 * Math.PI) / numSpokes;
+    const baseRad = (-angleDeg * Math.PI) / 180.0;
+    const angGapOut = Math.asin(Math.min(0.9999, halfGap / R));
+    const angGapIn = Math.asin(Math.min(0.9999, halfGap / r));
+    const surfaces = [];
+    for (let k = 0; k < numSpokes; k++) {
+      const aBase = baseRad + k * sector;
+      const aNext = baseRad + (k + 1) * sector;
+      const oa0 = aBase + angGapOut;
+      const oa1 = aNext - angGapOut;
+      if (oa1 <= oa0 + 1e-6) continue;
+      const pts = [];
+      const oSteps = Math.max(2, Math.ceil(((oa1 - oa0) * 180) / Math.PI / 12.0));
+      for (let j = 0; j <= oSteps; j++) {
+        const a = oa0 + ((oa1 - oa0) * j) / oSteps;
+        pts.push([roundNum(R * Math.cos(a)), roundNum(R * Math.sin(a))]);
+      }
+      const ia0 = aBase + angGapIn;
+      const ia1 = aNext - angGapIn;
+      if (ia1 > ia0 + 1e-6) {
+        const iSteps = Math.max(2, Math.ceil(((ia1 - ia0) * 180) / Math.PI / 12.0));
+        for (let j = 0; j <= iSteps; j++) {
+          const a = ia1 - ((ia1 - ia0) * j) / iSteps;
+          pts.push([roundNum(r * Math.cos(a)), roundNum(r * Math.sin(a))]);
+        }
+      } else {
+        const aMid = aBase + sector * 0.5;
+        pts.push([roundNum(r * Math.cos(aMid)), roundNum(r * Math.sin(aMid))]);
+      }
+      pts.push([pts[0][0], pts[0][1]]);
+      if (pts.length >= 4) surfaces.push([{ i: 1, pts }]);
+    }
+    if (surfaces.length) {
+      return { t: 'r', w: roundNum(od), h: roundNum(od), surfaces };
+    }
+    return { t: 'd', w: roundNum(od), h: roundNum(id) };
+  }
   return { t: 'custom', name: s };
 }
 
@@ -899,31 +948,65 @@ function parseCustomSymbol(text) {
   const lines = text.split(/\r?\n/);
   const isMm = detectOdbUnitsIsMm(lines);
   const scale = isMm ? 1.0 : INCH_TO_MM;
-  const polys = [];
+  const localSyms = new Map();
+  const surfaces = [];
+  const subPads = [];
   const xs = [];
   const ys = [];
   let i = 0;
   while (i < lines.length) {
     const ln = lines[i].trim();
-    if (ln.startsWith('S ')) {
+    if (ln.startsWith('$')) {
+      const parts = ln.split(/\s+/);
+      if (parts.length >= 2) {
+        const idx = parseInt(parts[0].slice(1), 10);
+        const parsed = parseStandardSymbol(parts[1], isMm);
+        if (parsed.t !== 'custom' && !Number.isNaN(idx)) {
+          localSyms.set(idx, parsed);
+        }
+      }
+    } else if (ln.startsWith('S ')) {
       const [contours, nextI] = parseSurfaceContours(lines, i, scale);
       i = nextI;
-      for (const c of contours) {
-        if (c.i === 1) {
-          polys.push(c.pts);
-          for (const [px, py] of c.pts) {
-            xs.push(px);
-            ys.push(py);
+      if (contours.length) {
+        surfaces.push(contours);
+        for (const c of contours) {
+          if (c.i === 1) {
+            for (const [px, py] of c.pts) {
+              xs.push(px);
+              ys.push(py);
+            }
           }
+        }
+      }
+    } else if (ln.startsWith('P ')) {
+      const semi = ln.indexOf(';');
+      const head = (semi >= 0 ? ln.slice(0, semi) : ln).trim().split(/\s+/);
+      if (head.length >= 7 && (head[4] === 'P' || head[4] === 'N')) {
+        const px = parseFloat(head[1]) * scale;
+        const py = parseFloat(head[2]) * scale;
+        const symIdx = parseInt(head[3], 10);
+        const subPol = head[4];
+        const [subRotDeg, subMirrorX] = parseOrient(head.slice(6));
+        const subSym = localSyms.get(symIdx);
+        if (subSym) {
+          subPads.push({ x: px, y: py, pol: subPol, sym: subSym, rotDeg: subRotDeg, mirrorX: subMirrorX });
+          const hw = (subSym.w || 0) * 0.5;
+          const hh = (subSym.h || subSym.w || 0) * 0.5;
+          xs.push(px - hw, px + hw);
+          ys.push(py - hh, py + hh);
         }
       }
     }
     i++;
   }
-  if (xs.length && ys.length) {
-    const w = Math.max(...xs) - Math.min(...xs);
-    const h = Math.max(...ys) - Math.min(...ys);
-    return { t: 'r', w: roundNum(Math.max(w, 0.05)), h: roundNum(Math.max(h, 0.05)), polys };
+  if (surfaces.length || subPads.length) {
+    const w = xs.length ? Math.max(...xs) - Math.min(...xs) : 0.2;
+    const h = ys.length ? Math.max(...ys) - Math.min(...ys) : 0.2;
+    const out = { t: 'r', w: roundNum(Math.max(w, 0.05)), h: roundNum(Math.max(h, 0.05)) };
+    if (surfaces.length) out.surfaces = surfaces;
+    if (subPads.length) out.subPads = subPads;
+    return out;
   }
   return { t: 'c', w: 0.2, h: 0.2 };
 }
@@ -944,6 +1027,16 @@ function rotatePoint(x, y, cwDeg, mirrorX = false) {
   const c = Math.cos(rad);
   const s = Math.sin(rad);
   return [rx * c - y * s, rx * s + y * c];
+}
+
+// ODB++ feature orientation (codes 4..7, 9): rotate CW around origin first, then mirror across X.
+function transformOdbFeaturePt(x, y, cwDeg, mirrorX = false) {
+  const rad = (-cwDeg * Math.PI) / 180.0;
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  const rx = x * c - y * s;
+  const ry = x * s + y * c;
+  return [mirrorX ? -rx : rx, ry];
 }
 
 function parseMatrix(text) {
@@ -1349,9 +1442,8 @@ function parseLayerFeatures(text, layerName, layerType, featToNetArr, featViaSet
           const x = parseFloat(head[1]) * scale;
           const y = parseFloat(head[2]) * scale;
           const symIdx = parseInt(head[3], 10);
-          const [rotDeg] = parseOrient(head.slice(6));
+          const [rotDeg, mirrorX] = parseOrient(head.slice(6));
           const sym = symTable.get(symIdx) || { t: 'c', w: 0.2, h: 0.2 };
-          const st = sym.t === 'c' ? 0 : sym.t === 'r' ? 1 : sym.t === 'd' ? 3 : 2;
           let isVia = isDrillLayer || (featViaSet !== null && featViaSet.has(featIdx));
           if (!isVia && padUsageToken !== null && attrStr && attrStr.includes(padUsageToken)) {
             const attrTokens = attrStr.split(',');
@@ -1359,8 +1451,57 @@ function parseLayerFeatures(text, layerName, layerType, featToNetArr, featViaSet
               if (attrTokens[a].trim() === padUsageToken) { isVia = true; break; }
             }
           }
-          const pad = [roundNum(x), roundNum(y), st, sym.w, sym.h, roundNum(rotDeg, 1), pol === 'P' ? netIdx : 0, pol === 'P' && isVia ? 1 : 0];
-          tracker.addPad(pol, pad, pads);
+          const emitTransformedSurfaces = (surfaces, ox, oy, oRotDeg, oMirX, effPol) => {
+            for (let si = 0; si < surfaces.length; si++) {
+              const srcContours = surfaces[si];
+              const xContours = [];
+              for (let ci = 0; ci < srcContours.length; ci++) {
+                const sc = srcContours[ci];
+                const xpts = new Array(sc.pts.length);
+                for (let pi = 0; pi < sc.pts.length; pi++) {
+                  const [rx, ry] = transformOdbFeaturePt(sc.pts[pi][0], sc.pts[pi][1], oRotDeg, oMirX);
+                  xpts[pi] = [roundNum(ox + rx), roundNum(oy + ry)];
+                }
+                let area2 = 0;
+                for (let pi = 0; pi < xpts.length - 1; pi++) {
+                  area2 += xpts[pi][0] * xpts[pi + 1][1] - xpts[pi + 1][0] * xpts[pi][1];
+                }
+                const wantPositive = sc.i === 1;
+                if ((wantPositive && area2 < 0) || (!wantPositive && area2 > 0)) {
+                  xpts.reverse();
+                }
+                xContours.push({ i: sc.i, pts: xpts });
+              }
+              if (xContours.length) {
+                tracker.addPoly(effPol, { n: effPol === 'P' ? netIdx : 0, c: xContours }, polys);
+              }
+            }
+          };
+          if (sym.surfaces || sym.subPads) {
+            if (sym.surfaces && sym.surfaces.length) {
+              emitTransformedSurfaces(sym.surfaces, x, y, rotDeg, mirrorX, pol);
+            }
+            if (sym.subPads && sym.subPads.length) {
+              for (let sp = 0; sp < sym.subPads.length; sp++) {
+                const sub = sym.subPads[sp];
+                const effPol = pol === 'N' ? (sub.pol === 'N' ? 'P' : 'N') : sub.pol;
+                const [dx, dy] = transformOdbFeaturePt(sub.x, sub.y, rotDeg, mirrorX);
+                const sRot = (sub.mirrorX ? -rotDeg : rotDeg) + sub.rotDeg;
+                const sMir = mirrorX ? !sub.mirrorX : sub.mirrorX;
+                if (sub.sym.surfaces && sub.sym.surfaces.length) {
+                  emitTransformedSurfaces(sub.sym.surfaces, x + dx, y + dy, sRot, sMir, effPol);
+                } else {
+                  const sSt = sub.sym.t === 'c' ? 0 : sub.sym.t === 'r' ? 1 : sub.sym.t === 'd' ? 3 : 2;
+                  const sPad = [roundNum(x + dx), roundNum(y + dy), sSt, sub.sym.w, sub.sym.h, roundNum(sRot, 1), effPol === 'P' ? netIdx : 0, effPol === 'P' && isVia ? 1 : 0];
+                  tracker.addPad(effPol, sPad, pads);
+                }
+              }
+            }
+          } else {
+            const st = sym.t === 'c' ? 0 : sym.t === 'r' ? 1 : sym.t === 'd' ? 3 : 2;
+            const pad = [roundNum(x), roundNum(y), st, sym.w, sym.h, roundNum(rotDeg, 1), pol === 'P' ? netIdx : 0, pol === 'P' && isVia ? 1 : 0];
+            tracker.addPad(pol, pad, pads);
+          }
         }
       }
       featIdx++;
