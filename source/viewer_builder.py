@@ -55,8 +55,10 @@ from viewer_ui import (  # noqa: E402
     STANDALONE_VIEWER_TEMPLATE,
 )
 
-APP_VERSION = "1.15.13"
-STANDALONE_VIEWER_TITLE = "xprobe"
+APP_VERSION = "1.16.0"
+STANDALONE_VIEWER_TITLE = "xprobe — Offline Schematic, PCB, 3D & Live AR Cross-Probe Viewer"
+PUBLIC_SITE_URL = "https://xprobe.jackdojade.top"
+PUBLIC_REPO_URL = "https://github.com/jackdojade/xprobe"
 STANDALONE_PWA_DIRNAME = "viewer"
 DEFAULT_VIEWER_DIR = REPO_ROOT / STANDALONE_PWA_DIRNAME
 
@@ -103,7 +105,108 @@ def _load_local_env() -> dict[str, str]:
     return env_vals
 
 
-_PWA_HEAD_TAGS = """  <meta name="theme-color" content="#131314" />
+_PWA_META_DESCRIPTION = (
+    "Free offline Schematic, PCB, 3D model, and Live AR cross-probe viewer for KiCad, EAGLE, "
+    "EasyEDA, OrCAD, Allegro, VisECAD, ODB++, IPC-2581, GenCAD, and Gerber. Runs 100% locally in your browser."
+)
+
+_PWA_HOWTO_IMAGES: tuple[tuple[str, str, str], ...] = (
+    (
+        "howto/mode-cross-probe.webp",
+        "xprobe Cross-Probe Mode",
+        "Synchronized Schematic and PCB cross-probing in xprobe",
+    ),
+    (
+        "howto/mode-schematic.webp",
+        "xprobe Schematic Mode",
+        "Multi-sheet schematic viewer with full-text search and net highlighting",
+    ),
+    (
+        "howto/mode-pcb.webp",
+        "xprobe PCB Mode",
+        "2D PCB layout viewer supporting ODB++, IPC-2581, GenCAD, Gerber, and native CAD files",
+    ),
+    (
+        "howto/mode-3d.webp",
+        "xprobe 3D Model Mode",
+        "WebGL2 3D PCB and mechanical model viewer supporting STEP, GLB, glTF, STL, and VRML",
+    ),
+    (
+        "howto/mode-ar.webp",
+        "xprobe Live AR Mode",
+        "Offline OpenCV.js Live AR camera overlay for probing physical circuit boards",
+    ),
+)
+
+
+def _pwa_json_ld(version: str = APP_VERSION, site_url: str = PUBLIC_SITE_URL) -> str:
+    base = site_url.rstrip("/")
+    payload = {
+        "@context": "https://schema.org",
+        "@type": ["SoftwareApplication", "WebApplication"],
+        "name": "xprobe",
+        "alternateName": "xprobe Schematic & PCB Cross-Probe Viewer",
+        "url": f"{base}/",
+        "description": _PWA_META_DESCRIPTION,
+        "applicationCategory": "DeveloperApplication",
+        "applicationSubCategory": "Electronic Design Automation (EDA)",
+        "operatingSystem": "Web, macOS, Windows, Linux, Android, iOS, iPadOS",
+        "browserRequirements": "Requires a modern browser with WebGL2 and WebAssembly support",
+        "softwareVersion": version,
+        "license": "https://www.apache.org/licenses/LICENSE-2.0",
+        "isAccessibleForFree": True,
+        "offers": {
+            "@type": "Offer",
+            "price": "0",
+            "priceCurrency": "USD",
+        },
+        "author": {
+            "@type": "Person",
+            "name": "Viktar Hryhoryeu",
+            "email": "contact@jackdojade.top",
+            "url": "https://github.com/jackdojade",
+        },
+        "codeRepository": PUBLIC_REPO_URL,
+        "downloadUrl": f"{PUBLIC_REPO_URL}/releases",
+        "image": f"{base}/icons/icon-512.png",
+        "screenshot": [f"{base}/{rel}" for rel, _, _ in _PWA_HOWTO_IMAGES],
+        "featureList": [
+            "Offline Schematic and PCB bidirectional cross-probing",
+            "Native CAD support: KiCad 4-10, EAGLE/Fusion XML, EasyEDA, OrCAD Capture, Cadence Allegro v16, Specctra, Siemens VisECAD",
+            "Standard CAD export support: Schematic PDF, ODB++, IPC-2581, GenCAD, Gerber/Excellon, BOM, and netlists",
+            "WebGL2 3D PCB and CAD model viewer (STEP, GLB, glTF, STL, PLY, VRML, U3D, 3D PDF)",
+            "Offline Live AR camera tracking overlay with OpenCV.js",
+            "100% local in-memory processing with zero cloud uploads or telemetry",
+        ],
+    }
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
+
+
+def _pwa_head_tags(version: str = APP_VERSION, site_url: str = PUBLIC_SITE_URL) -> str:
+    base = site_url.rstrip("/")
+    canonical_url = f"{base}/"
+    og_image_url = f"{base}/howto/mode-cross-probe.webp"
+    og_image_alt = "xprobe offline Schematic, PCB, 3D model, and Live AR cross-probe viewer"
+    desc_escaped = html_escape(_PWA_META_DESCRIPTION, quote=True)
+    title_escaped = html_escape(STANDALONE_VIEWER_TITLE, quote=True)
+    json_ld = _pwa_json_ld(version=version, site_url=site_url)
+    return f"""  <meta name="description" content="{desc_escaped}" />
+  <meta name="keywords" content="xprobe, PCB viewer, schematic viewer, cross-probe, KiCad viewer, ODB++ viewer, IPC-2581 viewer, Gerber viewer, GenCAD, EAGLE, EasyEDA, OrCAD, Allegro, VisECAD, 3D PCB, Live AR PCB, offline EDA, PWA" />
+  <meta name="robots" content="index, follow" />
+  <link rel="canonical" href="{canonical_url}" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="xprobe" />
+  <meta property="og:title" content="{title_escaped}" />
+  <meta property="og:description" content="{desc_escaped}" />
+  <meta property="og:url" content="{canonical_url}" />
+  <meta property="og:image" content="{og_image_url}" />
+  <meta property="og:image:alt" content="{og_image_alt}" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="{title_escaped}" />
+  <meta name="twitter:description" content="{desc_escaped}" />
+  <meta name="twitter:image" content="{og_image_url}" />
+  <meta name="twitter:image:alt" content="{og_image_alt}" />
+  <meta name="theme-color" content="#131314" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="xprobe" />
@@ -111,7 +214,110 @@ _PWA_HEAD_TAGS = """  <meta name="theme-color" content="#131314" />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
-  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />"""
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
+  <script type="application/ld+json">{json_ld}</script>"""
+
+
+_PWA_HEAD_TAGS = _pwa_head_tags()
+
+
+def _pwa_robots_txt(site_url: str = PUBLIC_SITE_URL) -> str:
+    base = site_url.rstrip("/")
+    return f"""# xprobe robots.txt — allow search engines and AI answer-engine crawlers
+User-agent: *
+Allow: /
+
+User-agent: Googlebot
+Allow: /
+
+User-agent: Bingbot
+Allow: /
+
+User-agent: Google-Extended
+Allow: /
+
+User-agent: GPTBot
+Allow: /
+
+User-agent: OAI-SearchBot
+Allow: /
+
+User-agent: ChatGPT-User
+Allow: /
+
+User-agent: ClaudeBot
+Allow: /
+
+User-agent: Claude-SearchBot
+Allow: /
+
+User-agent: PerplexityBot
+Allow: /
+
+User-agent: Applebot-Extended
+Allow: /
+
+Sitemap: {base}/sitemap.xml
+"""
+
+
+def _pwa_sitemap_xml(site_url: str = PUBLIC_SITE_URL) -> str:
+    base = site_url.rstrip("/")
+    image_nodes = "\n".join(
+        f"""    <image:image>
+      <image:loc>{base}/{rel}</image:loc>
+      <image:title>{html_escape(img_title)}</image:title>
+      <image:caption>{html_escape(img_caption)}</image:caption>
+    </image:image>"""
+        for rel, img_title, img_caption in _PWA_HOWTO_IMAGES
+    )
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+        xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
+  <url>
+    <loc>{base}/</loc>
+    <changefreq>weekly</changefreq>
+    <priority>1.0</priority>
+{image_nodes}
+  </url>
+</urlset>
+"""
+
+
+def _pwa_llms_txt(version: str = APP_VERSION, site_url: str = PUBLIC_SITE_URL) -> str:
+    base = site_url.rstrip("/")
+    return f"""# xprobe
+
+> xprobe (v{version}) is a free, open-source (Apache-2.0), offline-first Schematic, PCB, 3D model, and Live AR cross-probe viewer for hardware engineers. All parsing, rendering, camera tracking, and cross-probing run locally in device memory with zero cloud uploads or telemetry.
+
+## Core Capabilities
+
+- **Schematic <-> PCB Cross-Probing:** Click any component, pin, or net on the schematic or PCB layout to highlight and jump to the matching element across views.
+- **2D PCB & Multi-Sheet Schematic Inspection:** Layer visibility controls, copper/silkscreen/drill rendering, full-text component and net search, BOM integration, and panel step selection.
+- **3D Model & PCB Viewer:** Hardware-accelerated WebGL2 rendering for 3D PCB assemblies and mechanical models.
+- **Live AR Overlay:** Real-time camera alignment over physical circuit boards using bundled offline OpenCV.js to locate parts and nets on the bench.
+- **Privacy & Offline Architecture:** 100% local in-memory (RAM) processing, strict Content Security Policy, no remote backend, and full offline PWA Service Worker support.
+
+## Supported File Formats
+
+- **Native CAD:** KiCad 6-10 (`.kicad_sch`, `.kicad_pcb`), legacy KiCad 4/5 (`.sch`, `.lib`, `-cache.lib`, `.kicad_pcb`), EAGLE / Fusion XML (`.sch`, `.brd`), EasyEDA (`.esch`, `.epcb`), Cadence OrCAD Capture OLE2 (`.DSN`), Cadence Allegro v16 (`.brd`, `.mcm`, `.dra`), Specctra (`.dsn`), and Siemens VisECAD (`*_SCH.ccz`, `*_PCB.ccz`).
+- **Standard CAD Exports:** Schematic `.pdf`, ODB++, IPC-2581, GenCAD, Gerber / Excellon, Pick-and-Place, BOM (`.xlsx`, `.csv`, `.tsv`), and netlists.
+- **3D Models:** `.glb`, `.gltf`, `.step`, `.stpz`, `.u3d`, 3D `.pdf`, `.wrl`, `.ply`, `.stl`, `.brep`, `.xao`, `.emn`/`.emp`.
+
+## Platforms & Installation
+
+- **Web App (PWA):** Open {base}/ in any modern browser and install for offline use.
+- **Standalone Offline Installers (GitHub Releases):** macOS (`.dmg`), Windows (`.vbs`), Linux (`.sh`), Android (`.apk`), iOS / iPadOS (`.mobileconfig`), and static web package (`xprobe_Web_v{version}.zip`).
+
+## Links
+
+- [Live Web App]({base}/): Launch xprobe directly in the browser (no account or upload required)
+- [GitHub Repository]({PUBLIC_REPO_URL}): Source code, documentation, and issue tracker
+- [GitHub Releases]({PUBLIC_REPO_URL}/releases): Download standalone offline installers for desktop and mobile
+- [Apache-2.0 License]({base}/LICENSE): Open-source license terms
+- [Third-Party Notices]({base}/THIRD_PARTY_LICENSES.txt): Bundled library and font attributions
+- [Contact](mailto:contact@jackdojade.top): Viktar Hryhoryeu
+"""
 
 _PWA_HEADERS_FILE = """/*
   Strict-Transport-Security: max-age=31536000; includeSubDomains
@@ -264,6 +470,7 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname.startsWith('/cdn-cgi/')) return;
   if (url.pathname.endsWith('/version.json')) return;
   if (url.pathname.endsWith('/sw.js')) return;
+  if (url.pathname.endsWith('/robots.txt') || url.pathname.endsWith('/sitemap.xml') || url.pathname.endsWith('/llms.txt')) return;
 
   // Atomic cache-first for precached app shell: consistent offline version until user installs update
   const isShellDoc =
@@ -751,7 +958,7 @@ def render_standalone_viewer_html(
         STANDALONE_VIEWER_TEMPLATE
         .replace("__HTML_HEADER_COMMENT__", _html_header_comment(version))
         .replace("__TITLE__", html_escape(doc_title))
-        .replace("__PWA_HEAD_TAGS__", _PWA_HEAD_TAGS if pwa else "")
+        .replace("__PWA_HEAD_TAGS__", _pwa_head_tags(version=version) if pwa else "")
         .replace("__APP_VERSION__", html_escape(version))
         .replace("__CROSSPROBE_CSS__", CROSSPROBE_CSS.strip())
         .replace("__CROSSPROBE_PANEL_HTML__", active_panel.strip())
@@ -2072,6 +2279,9 @@ def write_standalone_pwa(
     (pwa_dir / "index.html").write_text(index_html, encoding="utf-8")
     app_js_template = render_standalone_pwa_js(version=version, build="__APP_BUILD__")
     (pwa_dir / "_headers").write_text(_PWA_HEADERS_FILE, encoding="utf-8")
+    (pwa_dir / "robots.txt").write_text(_pwa_robots_txt(), encoding="utf-8")
+    (pwa_dir / "sitemap.xml").write_text(_pwa_sitemap_xml(), encoding="utf-8")
+    (pwa_dir / "llms.txt").write_text(_pwa_llms_txt(version=version), encoding="utf-8")
 
     # 2. Offline processor (minified into viewer/) & vendored pdf.js + icons
     required_assets = [

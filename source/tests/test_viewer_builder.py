@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import gzip
 import io
+import json
 import plistlib
 import re
 import shutil
@@ -14,6 +15,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
@@ -663,6 +665,93 @@ class PwaSplitCacheTests(unittest.TestCase):
 
             self.assertNotEqual(shell1, shell2, "Shell-only edit must rotate SHELL_CACHE_NAME")
             self.assertEqual(vendor1, vendor2, "Shell-only edit must keep VENDOR_CACHE_NAME identical")
+
+
+class PwaSeoAndAeoTests(unittest.TestCase):
+    def test_pwa_html_includes_seo_og_twitter_and_json_ld(self) -> None:
+        html = viewer_builder.render_standalone_viewer_html(None, pwa=True, version="1.16.0")
+        self.assertIn('<meta name="description" content="', html)
+        self.assertIn('<meta name="robots" content="index, follow" />', html)
+        self.assertIn('<link rel="canonical" href="https://xprobe.jackdojade.top/" />', html)
+        self.assertIn('<meta property="og:type" content="website" />', html)
+        self.assertIn('<meta property="og:site_name" content="xprobe" />', html)
+        self.assertIn('<meta property="og:url" content="https://xprobe.jackdojade.top/" />', html)
+        self.assertIn(
+            '<meta property="og:image" content="https://xprobe.jackdojade.top/howto/mode-cross-probe.webp" />',
+            html,
+        )
+        self.assertIn('<meta name="twitter:card" content="summary_large_image" />', html)
+        self.assertIn(
+            '<meta name="twitter:image" content="https://xprobe.jackdojade.top/howto/mode-cross-probe.webp" />',
+            html,
+        )
+
+        m = re.search(
+            r'<script\s+type="application/ld\+json">([\s\S]*?)</script>',
+            html,
+            flags=re.IGNORECASE,
+        )
+        self.assertIsNotNone(m, "Expected JSON-LD structured data block in PWA index.html")
+        data = json.loads(m.group(1))
+        self.assertEqual(data["@context"], "https://schema.org")
+        self.assertIn("SoftwareApplication", data["@type"])
+        self.assertEqual(data["name"], "xprobe")
+        self.assertEqual(data["url"], "https://xprobe.jackdojade.top/")
+        self.assertEqual(data["softwareVersion"], "1.16.0")
+        self.assertEqual(data["codeRepository"], "https://github.com/jackdojade/xprobe")
+        self.assertEqual(data["license"], "https://www.apache.org/licenses/LICENSE-2.0")
+        self.assertTrue(data["isAccessibleForFree"])
+        self.assertEqual(len(data["screenshot"]), 5)
+
+    def test_non_pwa_html_omits_pwa_seo_head_tags(self) -> None:
+        html = viewer_builder.render_standalone_viewer_html({"project": "test"}, pwa=False)
+        self.assertNotIn('rel="canonical"', html)
+        self.assertNotIn('application/ld+json', html)
+        self.assertNotIn('property="og:url"', html)
+
+    def test_write_standalone_pwa_emits_robots_sitemap_and_llms_txt(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            out_dir = base / "viewer"
+            viewer_builder.write_standalone_pwa(
+                out_dir=out_dir,
+                release_dir=base / "release",
+                version="1.16.0",
+                build_installers=False,
+            )
+
+            robots = (out_dir / "robots.txt").read_text(encoding="utf-8")
+            for crawler in ("User-agent: *", "GPTBot", "OAI-SearchBot", "ClaudeBot", "PerplexityBot", "Google-Extended"):
+                self.assertIn(crawler, robots)
+            self.assertIn("Sitemap: https://xprobe.jackdojade.top/sitemap.xml", robots)
+
+            sitemap_text = (out_dir / "sitemap.xml").read_text(encoding="utf-8")
+            root = ET.fromstring(sitemap_text)
+            self.assertTrue(root.tag.endswith("urlset"))
+            locs = [el.text for el in root.iter() if el.tag.endswith("loc")]
+            self.assertIn("https://xprobe.jackdojade.top/", locs)
+            self.assertIn("https://xprobe.jackdojade.top/howto/mode-cross-probe.webp", locs)
+
+            llms = (out_dir / "llms.txt").read_text(encoding="utf-8")
+            self.assertIn("# xprobe", llms)
+            self.assertIn("v1.16.0", llms)
+            self.assertIn("https://xprobe.jackdojade.top/", llms)
+            self.assertIn("https://github.com/jackdojade/xprobe", llms)
+            self.assertIn("ODB++", llms)
+            self.assertIn("KiCad", llms)
+
+            sw_js = (out_dir / "sw.js").read_text(encoding="utf-8")
+            self.assertIn("'/robots.txt'", sw_js)
+            self.assertIn("'/sitemap.xml'", sw_js)
+            self.assertIn("'/llms.txt'", sw_js)
+
+            # Web deployment package must include all three SEO/AEO files
+            zip_path = viewer_builder._write_web_deployment_package(out_dir, base / "web.zip", version="1.16.0")
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                names = set(zf.namelist())
+                self.assertIn("robots.txt", names)
+                self.assertIn("sitemap.xml", names)
+                self.assertIn("llms.txt", names)
 
 
 if __name__ == "__main__":
