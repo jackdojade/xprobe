@@ -208,6 +208,21 @@ function isIpc2581FileName(name) {
   return /\.(xml|cvg)$/i.test(String(name || ''));
 }
 
+function isLikelyPnpFileName(name) {
+  const low = String(name || '').toLowerCase();
+  if (/\.(pos|cpl|xy|xyrs)$/i.test(low)) return true;
+  return /(?:^|[^a-z0-9])(pnp|cpl|pos|position|positions|placement|centroid|pick[-_\s]*(?:and[-_\s]*)?place|xy|xyrs)(?:[^a-z0-9]|$)/i.test(low);
+}
+
+function isBomFileName(name) {
+  const low = String(name || '').toLowerCase();
+  if (low.endsWith('.xlsx')) return true;
+  if (low.endsWith('.csv') || low.endsWith('.tsv')) {
+    return !isLikelyPnpFileName(low);
+  }
+  return false;
+}
+
 function isNativeSchFileName(name) {
   return /\.(kicad_sch|esch|sch)$/i.test(String(name || ''));
 }
@@ -258,7 +273,7 @@ function discoverDesignFiles(fileList) {
       files: { sch: null, odb: null, bom: null, netlist: null, schCcz: null, pcbCcz: null, model3d: null, model3dLib: null },
       cczUnknown: [],
       cceFiles: [],
-      missing: ['SCH (Schematic PDF)', 'PCB (Fabrication output file)', 'BOM (Excel .xlsx)', 'NETLIST (Netlist file)'],
+      missing: ['SCH (Schematic PDF)', 'PCB (Fabrication output file)', 'BOM (.xlsx / .csv / .tsv)', 'NETLIST (Netlist file)'],
     };
   }
 
@@ -340,8 +355,18 @@ function discoverDesignFiles(fileList) {
     }
   }
 
-  const xlsxCandidates = files.filter((f) => f.name.toLowerCase().endsWith('.xlsx'));
-  const bom = xlsxCandidates.find((f) => f.name.toUpperCase().includes('BOM')) || xlsxCandidates[0] || null;
+  const bomCandidates = files.filter((f) => isBomFileName(f.name));
+  const bomPriority = (name) => {
+    const low = String(name || '').toLowerCase();
+    const isXlsx = low.endsWith('.xlsx');
+    const hasBomName = low.includes('bom');
+    if (isXlsx && hasBomName) return 1;
+    if (!isXlsx && hasBomName) return 2;
+    if (isXlsx) return 3;
+    return 4;
+  };
+  bomCandidates.sort((a, b) => bomPriority(a.name) - bomPriority(b.name));
+  const bom = bomCandidates[0] || null;
 
   const netlist = files.find((f) => /\.(edn|edf|net|frp|asc|tel|d356|356|ipc)$/i.test(f.name)) || null;
 
@@ -369,7 +394,7 @@ function discoverDesignFiles(fileList) {
     if (!sch) missing.push('SCH (KiCad / EAGLE / EasyEDA / PDF)');
     if (!odb) missing.push('PCB (KiCad / EAGLE / EasyEDA / Specctra / Fabrication output)');
     if (!sch && !odb) {
-      if (!bom) missing.push('BOM (BOM Excel: *.xlsx)');
+      if (!bom) missing.push('BOM (*.xlsx, *.csv, *.tsv)');
       if (!netlist) missing.push('NETLIST (Netlist file)');
     } else if (sch && !odb && !netlist && !isNativeSch) {
       missing.push('NETLIST (Netlist file)');
@@ -1137,6 +1162,59 @@ function parseOdbComponents(text, side, packages, netNames, odbBomOut = null) {
   return comps;
 }
 
+function normalizeLayerPolarity(raw) {
+  return String(raw || 'P').trim().toUpperCase().startsWith('N') ? 'N' : 'P';
+}
+
+function createPolarityStepTracker() {
+  const steps = [];
+  let hasNegative = false;
+  const ensureStep = (pol) => {
+    const p = pol === 'N' ? 'N' : 'P';
+    if (p === 'N') hasNegative = true;
+    const last = steps.length ? steps[steps.length - 1] : null;
+    if (last && last.polarity === p) return last;
+    const next = { polarity: p, pads: [], lines: [], arcs: [], polys: [] };
+    steps.push(next);
+    return next;
+  };
+  return {
+    addPad(pol, pad, posPads) {
+      const p = pol === 'N' ? 'N' : 'P';
+      if (p !== 'N' && posPads) posPads.push(pad);
+      ensureStep(p).pads.push(pad);
+    },
+    addLine(pol, line, posLines) {
+      const p = pol === 'N' ? 'N' : 'P';
+      if (p !== 'N' && posLines) posLines.push(line);
+      ensureStep(p).lines.push(line);
+    },
+    addArc(pol, arc, posArcs) {
+      const p = pol === 'N' ? 'N' : 'P';
+      if (p !== 'N' && posArcs) posArcs.push(arc);
+      ensureStep(p).arcs.push(arc);
+    },
+    addPoly(pol, poly, posPolys) {
+      const p = pol === 'N' ? 'N' : 'P';
+      if (p !== 'N' && posPolys) posPolys.push(poly);
+      ensureStep(p).polys.push(poly);
+    },
+    getBucketFor(pol, posBucket) {
+      const p = pol === 'N' ? 'N' : 'P';
+      const self = this;
+      return {
+        pads: { push(v) { self.addPad(p, v, posBucket ? posBucket.pads : null); } },
+        lines: { push(v) { self.addLine(p, v, posBucket ? posBucket.lines : null); } },
+        arcs: { push(v) { self.addArc(p, v, posBucket ? posBucket.arcs : null); } },
+        polys: { push(v) { self.addPoly(p, v, posBucket ? posBucket.polys : null); } },
+      };
+    },
+    finish() {
+      return hasNegative ? steps : null;
+    },
+  };
+}
+
 function parseLayerFeatures(text, layerName, layerType, featToNetArr, featViaSet, customSymbols) {
   const lines = text.split(/\r?\n/);
   const isMm = detectOdbUnitsIsMm(lines);
@@ -1150,6 +1228,7 @@ function parseLayerFeatures(text, layerName, layerType, featToNetArr, featViaSet
   const segs = [];
   const arcs = [];
   const polys = [];
+  const tracker = createPolarityStepTracker();
   const isDrillLayer = layerType.toUpperCase() === 'DRILL';
 
   let featIdx = 0;
@@ -1199,7 +1278,7 @@ function parseLayerFeatures(text, layerName, layerType, featToNetArr, featViaSet
       const head = headStr.trim().split(/\s+/);
       if (head.length >= 7) {
         const pol = head[4];
-        if (pol === 'P') {
+        if (pol === 'P' || pol === 'N') {
           const x = parseFloat(head[1]) * scale;
           const y = parseFloat(head[2]) * scale;
           const symIdx = parseInt(head[3], 10);
@@ -1213,7 +1292,8 @@ function parseLayerFeatures(text, layerName, layerType, featToNetArr, featViaSet
               if (attrTokens[a].trim() === padUsageToken) { isVia = true; break; }
             }
           }
-          pads.push([roundNum(x), roundNum(y), st, sym.w, sym.h, roundNum(rotDeg, 1), netIdx, isVia ? 1 : 0]);
+          const pad = [roundNum(x), roundNum(y), st, sym.w, sym.h, roundNum(rotDeg, 1), pol === 'P' ? netIdx : 0, pol === 'P' && isVia ? 1 : 0];
+          tracker.addPad(pol, pad, pads);
         }
       }
       featIdx++;
@@ -1221,21 +1301,24 @@ function parseLayerFeatures(text, layerName, layerType, featToNetArr, featViaSet
       const netIdx = (featToNetArr && featToNetArr[featIdx] !== undefined) ? featToNetArr[featIdx] : 0;
       const semi = ln.indexOf(';');
       const head = (semi >= 0 ? ln.slice(0, semi) : ln).trim().split(/\s+/);
-      if (head.length >= 7 && head[6] === 'P') {
+      if (head.length >= 7 && (head[6] === 'P' || head[6] === 'N')) {
+        const pol = head[6];
         const xs = parseFloat(head[1]) * scale;
         const ys = parseFloat(head[2]) * scale;
         const xe = parseFloat(head[3]) * scale;
         const ye = parseFloat(head[4]) * scale;
         const symIdx = parseInt(head[5], 10);
         const sym = symTable.get(symIdx) || { t: 'c', w: 0.1, h: 0.1 };
-        segs.push([roundNum(xs), roundNum(ys), roundNum(xe), roundNum(ye), sym.w, netIdx]);
+        const seg = [roundNum(xs), roundNum(ys), roundNum(xe), roundNum(ye), sym.w, pol === 'P' ? netIdx : 0];
+        tracker.addLine(pol, seg, segs);
       }
       featIdx++;
     } else if (c0 === 65 && ln.charCodeAt(1) === 32) { // 'A '
       const netIdx = (featToNetArr && featToNetArr[featIdx] !== undefined) ? featToNetArr[featIdx] : 0;
       const semi = ln.indexOf(';');
       const head = (semi >= 0 ? ln.slice(0, semi) : ln).trim().split(/\s+/);
-      if (head.length >= 10 && head[8] === 'P') {
+      if (head.length >= 10 && (head[8] === 'P' || head[8] === 'N')) {
+        const pol = head[8];
         const xs = parseFloat(head[1]) * scale;
         const ys = parseFloat(head[2]) * scale;
         const xe = parseFloat(head[3]) * scale;
@@ -1245,7 +1328,8 @@ function parseLayerFeatures(text, layerName, layerType, featToNetArr, featViaSet
         const symIdx = parseInt(head[7], 10);
         const cw = head.length > 10 && head[10] === 'Y' ? 1 : 0;
         const sym = symTable.get(symIdx) || { t: 'c', w: 0.1, h: 0.1 };
-        arcs.push([roundNum(xs), roundNum(ys), roundNum(xe), roundNum(ye), roundNum(xc), roundNum(yc), cw, sym.w, netIdx]);
+        const arc = [roundNum(xs), roundNum(ys), roundNum(xe), roundNum(ye), roundNum(xc), roundNum(yc), cw, sym.w, pol === 'P' ? netIdx : 0];
+        tracker.addArc(pol, arc, arcs);
       }
       featIdx++;
     } else if (c0 === 83 && ln.charCodeAt(1) === 32) { // 'S '
@@ -1255,8 +1339,8 @@ function parseLayerFeatures(text, layerName, layerType, featToNetArr, featViaSet
       const pol = head.length > 1 ? head[1] : 'P';
       const [contours, nextI] = parseSurfaceContours(lines, i, scale);
       i = nextI;
-      if (pol === 'P' && contours.length) {
-        polys.push({ n: netIdx, c: contours });
+      if ((pol === 'P' || pol === 'N') && contours.length) {
+        tracker.addPoly(pol, { n: pol === 'P' ? netIdx : 0, c: contours }, polys);
       }
       featIdx++;
     } else if (c0 === 84 && ln.charCodeAt(1) === 32) { // 'T '
@@ -1264,7 +1348,8 @@ function parseLayerFeatures(text, layerName, layerType, featToNetArr, featViaSet
     }
     i++;
   }
-  return { pads, lines: segs, arcs, polys };
+  const polaritySteps = tracker.finish();
+  return polaritySteps ? { pads, lines: segs, arcs, polys, polarity_steps: polaritySteps } : { pads, lines: segs, arcs, polys };
 }
 
 function inferMiscSide(layerName, matrixPos, firstCopperPos, lastCopperPos, context = '') {
@@ -1509,9 +1594,11 @@ async function parseOdbFile(file) {
   for (let i = 0; i < layerCandidates.length; i++) {
     const geom = parsedLayerGeoms[i];
     if (!geom) continue;
-    const hasGeom = geom.pads.length > 0 || geom.lines.length > 0 || geom.arcs.length > 0 || geom.polys.length > 0;
-    if (!hasGeom) continue;
     const { mIdx, ml, ltype, lname, lnameLow } = layerCandidates[i];
+    const layerPolarity = normalizeLayerPolarity(ml.POLARITY);
+    const hasSteps = Array.isArray(geom.polarity_steps) && geom.polarity_steps.length > 0;
+    const hasGeom = geom.pads.length > 0 || geom.lines.length > 0 || geom.arcs.length > 0 || geom.polys.length > 0 || hasSteps || layerPolarity === 'N';
+    if (!hasGeom) continue;
 
     let color, group, label, side;
     if (copperTypes.has(ltype)) {
@@ -1543,20 +1630,23 @@ async function parseOdbFile(file) {
       side = inferMiscSide(lname, mIdx, firstCopperPos, lastCopperPos, ml.CONTEXT || '');
     }
 
-    layersOut.push({
+    const layerObj = {
       name: lname,
       label,
       type: ltype,
       group,
       side,
       color,
+      polarity: layerPolarity,
       start_layer: ml.START_NAME || '',
       end_layer: ml.END_NAME || '',
       pads: geom.pads,
       lines: geom.lines,
       arcs: geom.arcs,
       polys: geom.polys,
-    });
+    };
+    if (hasSteps) layerObj.polarity_steps = geom.polarity_steps;
+    layersOut.push(layerObj);
   }
 
   const allX = [];
@@ -1678,6 +1768,53 @@ function chainProfileSegments(rawPolylines, tol = 0.05) {
         chain.push([head[0], head[1]]);
       }
       contours.push({ i: 1, pts: chain });
+    }
+  }
+  if (contours.length > 1) {
+    const contourAbsArea = (pts) => {
+      let a = 0;
+      const n = pts.length;
+      for (let i = 0, j = n - 1; i < n; j = i++) {
+        a += (pts[j][0] + pts[i][0]) * (pts[j][1] - pts[i][1]);
+      }
+      return Math.abs(a) * 0.5;
+    };
+    const pointInContour = (px, py, pts) => {
+      let inside = false;
+      const n = pts.length;
+      for (let i = 0, j = n - 1; i < n; j = i++) {
+        const xi = pts[i][0], yi = pts[i][1];
+        const xj = pts[j][0], yj = pts[j][1];
+        if (((yi > py) !== (yj > py)) && (px < ((xj - xi) * (py - yi)) / (yj - yi) + xi)) {
+          inside = !inside;
+        }
+      }
+      return inside;
+    };
+    const meta = contours.map((c) => {
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (const [x, y] of c.pts) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+      return { area: contourAbsArea(c.pts), minX, minY, maxX, maxY };
+    });
+    for (let k = 0; k < contours.length; k++) {
+      const pts = contours[k].pts;
+      if (!pts.length) continue;
+      const [tx, ty] = pts[0];
+      const ak = meta[k].area;
+      let depth = 0;
+      for (let m = 0; m < contours.length; m++) {
+        if (m === k) continue;
+        const mm = meta[m];
+        if (mm.area <= ak + 1e-6) continue;
+        if (tx < mm.minX || tx > mm.maxX || ty < mm.minY || ty > mm.maxY) continue;
+        if (pointInContour(tx, ty, contours[m].pts)) depth++;
+      }
+      contours[k].i = (depth % 2 === 1) ? 0 : 1;
     }
   }
   return contours;
@@ -2628,7 +2765,8 @@ async function parseIpc2581File(file) {
     if (!lname) continue;
     const func = (lEl.attrs.layerFunction || 'DOCUMENT').toUpperCase();
     const rawSide = (lEl.attrs.side || 'NONE').toUpperCase();
-    layerMeta.set(lname, { name: lname, func, side: rawSide });
+    const polarity = normalizeLayerPolarity(lEl.attrs.polarity);
+    layerMeta.set(lname, { name: lname, func, side: rawSide, polarity });
     layerOrder.push(lname);
   }
 
@@ -3035,14 +3173,17 @@ async function parseIpc2581File(file) {
 
     let bucket = layerBuckets.get(lRef);
     if (!bucket) {
-      bucket = { name: lRef, pads: [], lines: [], arcs: [], polys: [] };
+      bucket = { name: lRef, pads: [], lines: [], arcs: [], polys: [], tracker: createPolarityStepTracker() };
       layerBuckets.set(lRef, bucket);
     }
 
     for (const setEl of xmlChildren(lf, 'Set')) {
-      const setNetName = setEl.attrs.net || '';
-      const netIdx = netReg.getOrAdd(setNetName);
-      const isVia = String(setEl.attrs.padUsage || '').toUpperCase() === 'VIA';
+      const setPol = normalizeLayerPolarity(setEl.attrs.polarity);
+      const isPositiveSet = setPol !== 'N';
+      const setNetName = isPositiveSet ? (setEl.attrs.net || '') : '';
+      const netIdx = isPositiveSet ? netReg.getOrAdd(setNetName) : 0;
+      const isVia = isPositiveSet && String(setEl.attrs.padUsage || '').toUpperCase() === 'VIA';
+      const targetBucket = bucket.tracker.getBucketFor(setPol, bucket);
 
       for (const ch of setEl.children) {
         if (ch.tag === 'Pad') {
@@ -3055,27 +3196,29 @@ async function parseIpc2581File(file) {
 
           for (const pc of ch.children) {
             if (pc.tag === 'Location' || pc.tag === 'Xform' || pc.tag === 'PinRef') continue;
-            emitGeometryNode(pc, cadScale, bucket, px, py, prot, pmir, netIdx, isVia, 0);
+            emitGeometryNode(pc, cadScale, targetBucket, px, py, prot, pmir, netIdx, isVia, 0);
           }
 
-          const pinRef = xmlChild(ch, 'PinRef');
-          if (pinRef && pinRef.attrs.componentRef && pinRef.attrs.pin) {
-            const comp = compMap.get(pinRef.attrs.componentRef);
-            if (comp) {
-              const pinName = pinRef.attrs.pin;
-              const pNet = setNetName || logicalPinNet.get(`${comp.refdes}\0${pinName}`) || '';
-              const existing = comp._pinMap.get(pinName);
-              if (!existing || (isCopper && !existing._copper) || (!existing.net && pNet)) {
-                comp._pinMap.set(pinName, {
-                  pin: pinName,
-                  x: roundNum(px),
-                  y: roundNum(py),
-                  net: pNet !== '$NONE$' ? pNet : '',
-                  _copper: isCopper,
-                });
-              }
-              if (pNet && pNet !== '$NONE$' && !comp.nets.includes(pNet)) {
-                comp.nets.push(pNet);
+          if (isPositiveSet) {
+            const pinRef = xmlChild(ch, 'PinRef');
+            if (pinRef && pinRef.attrs.componentRef && pinRef.attrs.pin) {
+              const comp = compMap.get(pinRef.attrs.componentRef);
+              if (comp) {
+                const pinName = pinRef.attrs.pin;
+                const pNet = setNetName || logicalPinNet.get(`${comp.refdes}\0${pinName}`) || '';
+                const existing = comp._pinMap.get(pinName);
+                if (!existing || (isCopper && !existing._copper) || (!existing.net && pNet)) {
+                  comp._pinMap.set(pinName, {
+                    pin: pinName,
+                    x: roundNum(px),
+                    y: roundNum(py),
+                    net: pNet !== '$NONE$' ? pNet : '',
+                    _copper: isCopper,
+                  });
+                }
+                if (pNet && pNet !== '$NONE$' && !comp.nets.includes(pNet)) {
+                  comp.nets.push(pNet);
+                }
               }
             }
           }
@@ -3084,9 +3227,9 @@ async function parseIpc2581File(file) {
             const hx = (parseFloat(ch.attrs.x || '0') || 0) * cadScale;
             const hy = (parseFloat(ch.attrs.y || '0') || 0) * cadScale;
             const hd = (parseFloat(ch.attrs.diameter || '0') || 0) * cadScale;
-            const hVia = String(ch.attrs.platingStatus || '').toUpperCase() === 'VIA' ? 1 : 0;
+            const hVia = isPositiveSet && String(ch.attrs.platingStatus || '').toUpperCase() === 'VIA' ? 1 : 0;
             if (hd > 0) {
-              bucket.pads.push([roundNum(hx), roundNum(hy), 0, roundNum(hd), roundNum(hd), 0, netIdx, hVia]);
+              targetBucket.pads.push([roundNum(hx), roundNum(hy), 0, roundNum(hd), roundNum(hd), 0, netIdx, hVia]);
               recordEmittedPrimitive(null, 0);
             }
           }
@@ -3099,7 +3242,7 @@ async function parseIpc2581File(file) {
           const fmir = String(xf?.attrs?.mirror || 'false').toLowerCase() === 'true';
           for (const fc of ch.children) {
             if (fc.tag === 'Location' || fc.tag === 'Xform') continue;
-            emitGeometryNode(fc, cadScale, bucket, fx, fy, frot, fmir, netIdx, isVia, 0);
+            emitGeometryNode(fc, cadScale, targetBucket, fx, fy, frot, fmir, netIdx, isVia, 0);
           }
         }
       }
@@ -3130,10 +3273,21 @@ async function parseIpc2581File(file) {
 
   // Assemble ordered layers
   const orderedNames = [...layerOrder, ...Array.from(layerBuckets.keys()).filter((k) => !layerMeta.has(k))];
-  const copperNames = orderedNames.filter((k) => {
+  const finishedStepsByName = new Map();
+  for (const [k, b] of layerBuckets.entries()) {
+    const steps = b.tracker ? b.tracker.finish() : null;
+    if (steps && steps.length) finishedStepsByName.set(k, steps);
+  }
+  const hasLayerContent = (k) => {
     const lm = layerMeta.get(k);
     const b = layerBuckets.get(k);
-    return lm && copperFuncs.has(lm.func) && b && (b.pads.length || b.lines.length || b.arcs.length || b.polys.length);
+    const steps = finishedStepsByName.get(k);
+    if (b && (b.pads.length || b.lines.length || b.arcs.length || b.polys.length || (steps && steps.length))) return true;
+    return Boolean(lm && lm.polarity === 'N' && copperFuncs.has(lm.func));
+  };
+  const copperNames = orderedNames.filter((k) => {
+    const lm = layerMeta.get(k);
+    return lm && copperFuncs.has(lm.func) && hasLayerContent(k);
   });
   const topCopperName = copperNames[0] || '';
   const botCopperName = copperNames.length >= 2 ? copperNames[copperNames.length - 1] : '';
@@ -3144,9 +3298,10 @@ async function parseIpc2581File(file) {
   let docColorIdx = 0;
 
   for (const lname of orderedNames) {
-    const b = layerBuckets.get(lname);
-    if (!b || (!b.pads.length && !b.lines.length && !b.arcs.length && !b.polys.length)) continue;
-    const lm = layerMeta.get(lname) || { name: lname, func: 'DOCUMENT', side: 'NONE' };
+    if (!hasLayerContent(lname)) continue;
+    const b = layerBuckets.get(lname) || { name: lname, pads: [], lines: [], arcs: [], polys: [] };
+    const steps = finishedStepsByName.get(lname) || null;
+    const lm = layerMeta.get(lname) || { name: lname, func: 'DOCUMENT', side: 'NONE', polarity: 'P' };
     const func = lm.func;
     if (skipFuncs.has(func)) continue;
 
@@ -3181,20 +3336,23 @@ async function parseIpc2581File(file) {
       side = lm.side === 'TOP' ? 'top' : lm.side === 'BOTTOM' ? 'bot' : 'both';
     }
 
-    layersOut.push({
+    const layerObj = {
       name: lname,
       label,
       type: ltype,
       group,
       side,
       color,
+      polarity: lm.polarity || 'P',
       start_layer: '',
       end_layer: '',
       pads: b.pads,
       lines: b.lines,
       arcs: b.arcs,
       polys: b.polys,
-    });
+    };
+    if (steps && steps.length) layerObj.polarity_steps = steps;
+    layersOut.push(layerObj);
   }
 
   const bbox = computePcbBbox(profileContours, layersOut);
@@ -3417,7 +3575,21 @@ function classifyGerberLayer(fileName, tfFunction) {
       const side = f2 === 'bot' || (!f2 && f1 === 'bot') ? 'bot' : 'top';
       return { group: 'component', type: 'COMPONENT', side, order: side === 'bot' ? 240 : -40, isProfile: false };
     }
-    if (f0 === 'plated' || f0 === 'nonplated') return { group: 'drill', type: 'DRILL', side: 'both', order: 500, isProfile: false };
+    if (f0 === 'plated' || f0 === 'nonplated') {
+      const mFrom = (parts[1] || '').match(/^l?(\d+)$/i);
+      const mTo = (parts[2] || '').match(/^l?(\d+)$/i);
+      const spanFrom = mFrom ? parseInt(mFrom[1], 10) : 0;
+      const spanTo = mTo ? parseInt(mTo[1], 10) : 0;
+      return {
+        group: 'drill',
+        type: 'DRILL',
+        side: 'both',
+        order: 500,
+        isProfile: false,
+        spanFrom: spanFrom > 0 ? spanFrom : 0,
+        spanTo: spanTo > 0 ? spanTo : 0,
+      };
+    }
     const side = f1 === 'top' ? 'top' : f1 === 'bot' ? 'bot' : 'both';
     return { group: 'document', type: 'DOCUMENT', side, order: 700, isProfile: false };
   }
@@ -3445,13 +3617,20 @@ function parseExcellonDrill(text) {
   let trailingZero = true;
   let intDigits = 2;
   let decDigits = 4;
+  let absMode = true;
   let tfFunc = '';
   const tools = new Map();
   let curTool = null;
   let nextAperIsVia = false;
   const pads = [];
   const segs = [];
+  const arcs = [];
   let inHeader = true;
+
+  // Modal position & routing state machine (G00/G01/G02/G03/G05, M15/M16/M17)
+  let routeMode = false;
+  let interpMode = 0; // 0 = rapid (G00), 1 = linear (G01), 2 = CW arc (G02), 3 = CCW arc (G03)
+  let toolDown = false;
   let curX = 0;
   let curY = 0;
 
@@ -3461,11 +3640,22 @@ function parseExcellonDrill(text) {
     const sign = raw.startsWith('-') ? -1 : 1;
     const digits = raw.replace(/^[+-]/, '');
     if (!digits) return 0;
-      return sign * (parseInt(trailingZero ? digits : digits.padEnd(intDigits + decDigits, '0'), 10) / Math.pow(10, decDigits)) * scale;
+    return sign * (parseInt(trailingZero ? digits : digits.padEnd(intDigits + decDigits, '0'), 10) / Math.pow(10, decDigits)) * scale;
   };
-  const pXY = (s, dx, dy) => {
-    const xm = s.match(/X([+-]?[\d.]+)/i), ym = s.match(/Y([+-]?[\d.]+)/i);
-    return [xm ? roundNum(parseCoord(xm[1])) : dx, ym ? roundNum(parseCoord(ym[1])) : dy, !!(xm || ym)];
+
+  const applyUnits = (newScale, defaultInt, defaultDec, ln) => {
+    if (!hasUnits) {
+      for (const t of tools.values()) {
+        t.d = roundNum(t.rawD * newScale);
+      }
+    }
+    scale = newScale;
+    hasUnits = true;
+    const fmt = ln.match(/(0+)\.(0+)/);
+    intDigits = fmt ? fmt[1].length : defaultInt;
+    decDigits = fmt ? fmt[2].length : defaultDec;
+    if (ln.includes('LZ')) trailingZero = false;
+    else if (ln.includes('TZ')) trailingZero = true;
   };
 
   for (const raw of lines) {
@@ -3481,46 +3671,132 @@ function parseExcellonDrill(text) {
     }
     if (ln === 'M48') { inHeader = true; continue; }
     if (ln === '%' || ln === 'M95') { inHeader = false; continue; }
-    if (/^M30\b/.test(ln)) break;
+    if (/^M30\b/i.test(ln)) break;
 
-    const isM = /^METRIC|^M71\b/i.test(ln);
-    if (isM || /^INCH|^M72\b/i.test(ln)) {
-      scale = isM ? 1.0 : INCH_TO_MM; hasUnits = true; intDigits = isM ? 3 : 2; decDigits = isM ? 3 : 4;
-      const fm = ln.match(/(0+)\.(0+)/);
-      if (fm) { intDigits = fm[1].length; decDigits = fm[2].length; }
-      if (ln.includes('LZ')) trailingZero = false;
-      else if (ln.includes('TZ')) trailingZero = true;
+    if (/^METRIC\b/i.test(ln) || /^M71\b/i.test(ln)) {
+      applyUnits(1.0, 3, 3, ln);
       continue;
     }
+    if (/^INCH\b/i.test(ln) || /^M72\b/i.test(ln)) {
+      applyUnits(INCH_TO_MM, 2, 4, ln);
+      continue;
+    }
+    if (/^G90\b/i.test(ln)) { absMode = true; continue; }
+    if (/^G91\b/i.test(ln)) { absMode = false; continue; }
 
     const tDef = ln.match(/^T(\d+)[A-Z0-9.]*C([\d.]+)/i);
     if (tDef) {
-      tools.set(+tDef[1], { d: roundNum((parseFloat(tDef[2]) || 0) * (hasUnits ? scale : 1)), isVia: nextAperIsVia });
+      const rawD = parseFloat(tDef[2]) || 0;
+      const d = rawD * (hasUnits ? scale : 1.0);
+      tools.set(parseInt(tDef[1], 10), { d: roundNum(d), rawD, isVia: nextAperIsVia });
       nextAperIsVia = false;
       continue;
     }
     if (inHeader) continue;
 
-    const tSel = ln.match(/^T(\d+)\s*$/i);
-    if (tSel) { curTool = tools.get(+tSel[1]) || null; continue; }
+    if (/^M15\b/i.test(ln)) { toolDown = true; continue; }
+    if (/^M1[67]\b/i.test(ln)) { toolDown = false; continue; }
 
-    const g85 = ln.search(/G85/i);
-    if (g85 >= 0) {
-      const [x1, y1] = pXY(ln.slice(0, g85), curX, curY), [x2, y2] = pXY(ln.slice(g85 + 3), x1, y1);
-      if (Number.isFinite(x2)) curX = x2;
-      if (Number.isFinite(y2)) curY = y2;
-      if (curTool && curTool.d > 0 && Number.isFinite(x1) && Number.isFinite(y1) && Number.isFinite(x2) && Number.isFinite(y2)) segs.push([x1, y1, x2, y2, curTool.d, 0]);
+    const tSel = ln.match(/^T(\d+)(?:[FS][\d.]+)*\s*$/i);
+    if (tSel) {
+      curTool = tools.get(parseInt(tSel[1], 10)) || null;
       continue;
     }
 
-    const [x, y, has] = pXY(ln, curX, curY);
-    if (has) {
-      if (Number.isFinite(x)) curX = x;
-      if (Number.isFinite(y)) curY = y;
-      if (curTool && curTool.d > 0 && Number.isFinite(x) && Number.isFinite(y)) pads.push([x, y, 0, curTool.d, curTool.d, 0, 0, curTool.isVia ? 1 : 0]);
+    // G85 canned linear slot: [X1][Y1]G85[X2][Y2]
+    if (/G85/i.test(ln)) {
+      const [leftPart, rightPart = ''] = ln.split(/G85/i);
+      const lx = leftPart.match(/X([+-]?[\d.]+)/i);
+      const ly = leftPart.match(/Y([+-]?[\d.]+)/i);
+      const x1 = lx ? (absMode ? parseCoord(lx[1]) : curX + parseCoord(lx[1])) : curX;
+      const y1 = ly ? (absMode ? parseCoord(ly[1]) : curY + parseCoord(ly[1])) : curY;
+      const rx = rightPart.match(/X([+-]?[\d.]+)/i);
+      const ry = rightPart.match(/Y([+-]?[\d.]+)/i);
+      const x2 = rx ? (absMode ? parseCoord(rx[1]) : x1 + parseCoord(rx[1])) : x1;
+      const y2 = ry ? (absMode ? parseCoord(ry[1]) : y1 + parseCoord(ry[1])) : y1;
+      if (Number.isFinite(x1) && Number.isFinite(y1) && Number.isFinite(x2) && Number.isFinite(y2)) {
+        if (curTool && curTool.d > 0) {
+          segs.push([roundNum(x1), roundNum(y1), roundNum(x2), roundNum(y2), curTool.d, 0]);
+        }
+        curX = x2;
+        curY = y2;
+      }
+      continue;
+    }
+
+    // Routing / drill mode G-codes (may stand alone or prefix coordinates)
+    let work = ln;
+    const gMatch = work.match(/^(G0?[01235])(?![0-9])/i);
+    if (gMatch) {
+      const gc = gMatch[1].toUpperCase();
+      if (gc === 'G00' || gc === 'G0') { routeMode = true; interpMode = 0; }
+      else if (gc === 'G01' || gc === 'G1') { routeMode = true; interpMode = 1; }
+      else if (gc === 'G02' || gc === 'G2') { routeMode = true; interpMode = 2; }
+      else if (gc === 'G03' || gc === 'G3') { routeMode = true; interpMode = 3; }
+      else if (gc === 'G05' || gc === 'G5') { routeMode = false; toolDown = false; interpMode = 0; }
+      work = work.slice(gc.length).trim();
+    }
+    if (!work) continue;
+
+    const xm = work.match(/X([+-]?[\d.]+)/i);
+    const ym = work.match(/Y([+-]?[\d.]+)/i);
+    if (!xm && !ym) continue;
+
+    const dx = xm ? parseCoord(xm[1]) : NaN;
+    const dy = ym ? parseCoord(ym[1]) : NaN;
+    const nx = Number.isFinite(dx) ? (absMode ? dx : curX + dx) : curX;
+    const ny = Number.isFinite(dy) ? (absMode ? dy : curY + dy) : curY;
+
+    if (Number.isFinite(nx) && Number.isFinite(ny)) {
+      if (routeMode) {
+        if (toolDown && curTool && curTool.d > 0) {
+          if (interpMode === 1) {
+            if (Math.hypot(nx - curX, ny - curY) > 1e-6) {
+              segs.push([roundNum(curX), roundNum(curY), roundNum(nx), roundNum(ny), curTool.d, 0]);
+            }
+          } else if (interpMode === 2 || interpMode === 3) {
+            const cw = interpMode === 2 ? 1 : 0;
+            const am = work.match(/A([+-]?[\d.]+)/i);
+            const im = work.match(/I([+-]?[\d.]+)/i);
+            const jm = work.match(/J([+-]?[\d.]+)/i);
+            let xc = NaN;
+            let yc = NaN;
+            if (im || jm) {
+              const offI = im ? parseCoord(im[1]) : 0;
+              const offJ = jm ? parseCoord(jm[1]) : 0;
+              xc = curX + offI;
+              yc = curY + offJ;
+            } else if (am) {
+              const rad = parseCoord(am[1]);
+              const vx = nx - curX;
+              const vy = ny - curY;
+              const chord = Math.hypot(vx, vy);
+              if (chord > 1e-6 && Number.isFinite(rad) && Math.abs(rad) > 1e-6) {
+                const absR = Math.max(Math.abs(rad), chord * 0.5);
+                const h = Math.sqrt(Math.max(0, absR * absR - (chord * 0.5) * (chord * 0.5)));
+                const mx = (curX + nx) * 0.5;
+                const my = (curY + ny) * 0.5;
+                // CW minor arc center is to the right of (cur -> next); CCW minor arc center is to the left
+                const sideSign = (cw ? 1 : -1) * (rad >= 0 ? 1 : -1);
+                xc = mx + sideSign * (vy / chord) * h;
+                yc = my - sideSign * (vx / chord) * h;
+              }
+            }
+            if (Number.isFinite(xc) && Number.isFinite(yc)) {
+              arcs.push([roundNum(curX), roundNum(curY), roundNum(nx), roundNum(ny), roundNum(xc), roundNum(yc), cw, curTool.d, 0]);
+            } else if (Math.hypot(nx - curX, ny - curY) > 1e-6) {
+              segs.push([roundNum(curX), roundNum(curY), roundNum(nx), roundNum(ny), curTool.d, 0]);
+            }
+          }
+        }
+      } else if (curTool && curTool.d > 0) {
+        pads.push([roundNum(nx), roundNum(ny), 0, curTool.d, curTool.d, 0, 0, curTool.isVia ? 1 : 0]);
+      }
+      curX = nx;
+      curY = ny;
     }
   }
-  return { tfFunc, pads, lines: segs, arcs: [], polys: [] };
+  return { tfFunc, pads, lines: segs, arcs, polys: [] };
 }
 
 function resolveGerberArcCenter(sx, sy, ex, ey, offI, offJ, cw, isMultiQuad) {
@@ -3548,6 +3824,7 @@ function parseSingleGerber(text, netReg, x2CompMap = null) {
   let xInt = 4, xDec = 6, yInt = 4, yDec = 6;
   let zeroMode = 'L'; // L = omit leading zeros, T = omit trailing zeros
   let absMode = true;
+  let layerPolarity = 'P';
 
   // Gerber X2/X3 attribute dictionaries: file (TF), aperture (TA), and object (TO)
   const fileAttrs = new Map();
@@ -3582,6 +3859,7 @@ function parseSingleGerber(text, netReg, x2CompMap = null) {
   const segs = [];
   const arcs = [];
   const polys = [];
+  const tracker = createPolarityStepTracker();
   const profileRaw = [];
 
   const MAX_APER = 500, MAX_AB_DEPTH = 8, MAX_SR = 4096, MAX_PRIMS = 250000;
@@ -3710,6 +3988,9 @@ function parseSingleGerber(text, netReg, x2CompMap = null) {
 
     if (prefix === 'TF') {
       fileAttrs.set(key, val);
+      if (key === '.FilePolarity') {
+        layerPolarity = normalizeLayerPolarity(val);
+      }
     } else if (prefix === 'TA') {
       aperAttrs.set(key, val);
     } else if (prefix === 'TO') {
@@ -3780,9 +4061,11 @@ function parseSingleGerber(text, netReg, x2CompMap = null) {
 
   const flushRegion = () => {
     if (regionPts.length >= 3 && nPrims < MAX_PRIMS) {
-      if (isEffDark()) {
-        polys.push({ n: curNetIdx, c: [{ i: 1, pts: regionPts }] });
-        nPrims++;
+      const effDark = isEffDark();
+      const pol = effDark ? 'P' : 'N';
+      tracker.addPoly(pol, { n: effDark ? curNetIdx : 0, c: [{ i: 1, pts: regionPts }] }, polys);
+      nPrims++;
+      if (effDark) {
         addCompPts(regionPts, false);
       } else {
         attachClearContour(regionPts);
@@ -3814,6 +4097,8 @@ function parseSingleGerber(text, netReg, x2CompMap = null) {
     else if (t.startsWith('MOIN')) scale = INCH_TO_MM;
     else if (t.startsWith('LPD')) darkPolarity = true;
     else if (t.startsWith('LPC')) darkPolarity = false;
+    else if (t.startsWith('IPNEG')) layerPolarity = 'N';
+    else if (t.startsWith('IPPOS')) layerPolarity = 'P';
     else if (t.startsWith('LM')) {
       const m = t.match(/^LM(XY|YX|X|Y|N)/i);
       if (m) { const md = m[1].toUpperCase(); aperMirrorX = md.includes('X'); aperMirrorY = md.includes('Y'); }
@@ -3840,6 +4125,13 @@ function parseSingleGerber(text, netReg, x2CompMap = null) {
         apertures.set(dc, ap);
       }
     } else if (/^(TF|TA|TO|TD)\b/.test(t)) handleAttr(t);
+    else if (t.includes('IPNEG') || t.includes('IPPOS')) {
+      for (const tk of t.split('*')) {
+        const s = tk.trim();
+        if (s === 'IPNEG') layerPolarity = 'N';
+        else if (s === 'IPPOS') layerPolarity = 'P';
+      }
+    }
   };
 
   const handleCmd = (cmd) => {
@@ -3938,26 +4230,32 @@ function parseSingleGerber(text, netReg, x2CompMap = null) {
           restoreState(saved);
         }
       }
-    } else if (isEffDark() && nPrims < MAX_PRIMS) {
+    } else if (nPrims < MAX_PRIMS) {
+      const effDark = isEffDark();
+      const pol = effDark ? 'P' : 'N';
       const mScale = matScaleMag(curMat);
       if (op === 1) {
         const lw = curAper ? clampAperDim(Math.max(curAper.w * mScale, 0.05), 0.05) : 0.1;
         if (interpMode === 1 || (!im && !jm)) {
           const [tx1, ty1] = matApply(curMat, curX, curY), [tx2, ty2] = matApply(curMat, nx, ny);
           const x1 = roundNum(tx1), y1 = roundNum(ty1), x2 = roundNum(tx2), y2 = roundNum(ty2);
-          segs.push([x1, y1, x2, y2, lw, curNetIdx]);
-          profileRaw.push([[x1, y1], [x2, y2]]);
+          tracker.addLine(pol, [x1, y1, x2, y2, lw, effDark ? curNetIdx : 0], segs);
           nPrims++;
-          addCompPts([[x1, y1], [x2, y2]], false);
+          if (effDark) {
+            profileRaw.push([[x1, y1], [x2, y2]]);
+            addCompPts([[x1, y1], [x2, y2]], false);
+          }
         } else {
           const cwL = interpMode === 2, [xc, yc] = resolveGerberArcCenter(curX, curY, nx, ny, offI, offJ, cwL, multiQuad);
           const [tsx, tsy] = matApply(curMat, curX, curY), [tex, tey] = matApply(curMat, nx, ny), [tcx, tcy] = matApply(curMat, xc, yc);
           const cwW = matDet(curMat) < 0 ? !cwL : cwL, x1 = roundNum(tsx), y1 = roundNum(tsy);
-          arcs.push([x1, y1, roundNum(tex), roundNum(tey), roundNum(tcx), roundNum(tcy), cwW ? 1 : 0, lw, curNetIdx]);
-          const arcPts = interpolateArc(tsx, tsy, tex, tey, tcx, tcy, cwW, 15.0);
-          profileRaw.push([[x1, y1], ...arcPts]);
+          tracker.addArc(pol, [x1, y1, roundNum(tex), roundNum(tey), roundNum(tcx), roundNum(tcy), cwW ? 1 : 0, lw, effDark ? curNetIdx : 0], arcs);
           nPrims++;
-          addCompPts([[x1, y1], ...arcPts], true);
+          if (effDark) {
+            const arcPts = interpolateArc(tsx, tsy, tex, tey, tcx, tcy, cwW, 15.0);
+            profileRaw.push([[x1, y1], ...arcPts]);
+            addCompPts([[x1, y1], ...arcPts], true);
+          }
         }
       } else if (op === 3 && curAper) {
         const sx = aperMirrorX ? -aperScale : aperScale, sy = aperMirrorY ? -aperScale : aperScale;
@@ -3965,9 +4263,9 @@ function parseSingleGerber(text, netReg, x2CompMap = null) {
         const [tx, ty] = matApply(curMat, nx + cs * ox * sx - sn * oy * sy, ny + sn * ox * sx + cs * oy * sy);
         const px = roundNum(tx), py = roundNum(ty), pw = clampAperDim(curAper.w * aperScale * mScale), ph = clampAperDim(curAper.h * aperScale * mScale);
         const totalRot = roundNum((((aperRotDeg + matRotDeg(curMat)) % 360) + 360) % 360, 2);
-        pads.push([px, py, curAper.st, pw, ph, totalRot, curNetIdx, curAper.isVia ? 1 : 0]);
+        tracker.addPad(pol, [px, py, curAper.st, pw, ph, totalRot, effDark ? curNetIdx : 0, effDark && curAper.isVia ? 1 : 0], pads);
         nPrims++;
-        if (curObjComp) {
+        if (effDark && curObjComp) {
           const cObj = ensureLayerComp(curObjComp);
           if (cObj) {
             applyCompObjAttrs(cObj);
@@ -4057,16 +4355,20 @@ function parseSingleGerber(text, netReg, x2CompMap = null) {
   if (srActive) flushSr();
   if (inRegion) flushRegion();
 
-  return {
+  const polaritySteps = tracker.finish();
+  const out = {
     tfFunc: fileAttrs.get('.FileFunction') || '',
     fileAttrs,
     compMap: layerComps,
+    polarity: layerPolarity,
     pads,
     lines: segs,
     arcs,
     polys,
     profileRaw,
   };
+  if (polaritySteps) out.polarity_steps = polaritySteps;
+  return out;
 }
 
 function looksLikePnp(text, fileName = '') {
@@ -4411,6 +4713,156 @@ function pointInPolyYSlabs(lx, ly, minY, slabInvH, numSlabs, slabOffsets, slabEd
   return inside;
 }
 
+function pointInPad2D(x, y, pad) {
+  const px = pad[0], py = pad[1], st = pad[2], w = pad[3], h = pad[4], rotDeg = pad[5] || 0;
+  let dx = x - px;
+  let dy = y - py;
+  const maxR = Math.max(w, h) * 0.5;
+  if (dx < -maxR || dx > maxR || dy < -maxR || dy > maxR) return false;
+  if (rotDeg) {
+    const rad = (rotDeg * Math.PI) / 180;
+    const c = Math.cos(rad), s = Math.sin(rad);
+    const rx = dx * c - dy * s;
+    const ry = dx * s + dy * c;
+    dx = rx;
+    dy = ry;
+  }
+  const hw = w * 0.5;
+  const hh = h * 0.5;
+  if (st === 0) {
+    return dx * dx + dy * dy <= hw * hw;
+  }
+  if (st === 1) {
+    return Math.abs(dx) <= hw && Math.abs(dy) <= hh;
+  }
+  if (st === 3) {
+    const r2 = dx * dx + dy * dy;
+    return r2 <= hw * hw && r2 >= hh * hh;
+  }
+  // st === 2: oblong / stadium
+  if (w >= h) {
+    const halfSeg = (w - h) * 0.5;
+    const clx = Math.max(-halfSeg, Math.min(halfSeg, dx));
+    const ex = dx - clx;
+    return ex * ex + dy * dy <= hh * hh;
+  }
+  const halfSeg = (h - w) * 0.5;
+  const cly = Math.max(-halfSeg, Math.min(halfSeg, dy));
+  const ey = dy - cly;
+  return dx * dx + ey * ey <= hw * hw;
+}
+
+function pointNearArc2D(x, y, arc) {
+  const xs = arc[0], ys = arc[1], xe = arc[2], ye = arc[3], xc = arc[4], yc = arc[5], cw = arc[6], w = arc[7];
+  const hw = (w || 0.1) * 0.5;
+  const r = Math.hypot(xs - xc, ys - yc);
+  const d = Math.hypot(x - xc, y - yc);
+  if (Math.abs(d - r) > hw) return false;
+  if (Math.hypot(xs - xe, ys - ye) < 1e-6) return true; // full circle
+  const twoPi = Math.PI * 2;
+  const norm = (a) => ((a % twoPi) + twoPi) % twoPi;
+  const sa = norm(Math.atan2(ys - yc, xs - xc));
+  const ea = norm(Math.atan2(ye - yc, xe - xc));
+  const pa = norm(Math.atan2(y - yc, x - xc));
+  const inSweep = cw
+    ? (sa >= ea ? (pa <= sa && pa >= ea) : (pa <= sa || pa >= ea))
+    : (ea >= sa ? (pa >= sa && pa <= ea) : (pa >= sa || pa <= ea));
+  if (inSweep) return true;
+  const d1Sq = (x - xs) * (x - xs) + (y - ys) * (y - ys);
+  const d2Sq = (x - xe) * (x - xe) + (y - ye) * (y - ye);
+  return d1Sq <= hw * hw || d2Sq <= hw * hw;
+}
+
+function pointInPolyContours2D(x, y, contours) {
+  let inside = false;
+  for (let ci = 0; ci < contours.length; ci++) {
+    const c = contours[ci];
+    if (!c.pts || c.pts.length < 3) continue;
+    if (pointInPoly2D(x, y, c.pts)) {
+      inside = c.i === 1 ? !inside : false;
+    }
+  }
+  return inside;
+}
+
+function buildClearStepCache(step) {
+  const polys = [];
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  const expand = (x0, y0, x1, y1) => {
+    if (x0 < minX) minX = x0;
+    if (y0 < minY) minY = y0;
+    if (x1 > maxX) maxX = x1;
+    if (y1 > maxY) maxY = y1;
+  };
+  for (let i = 0; i < (step.polys ? step.polys.length : 0); i++) {
+    const poly = step.polys[i];
+    if (!poly.c || !poly.c.length) continue;
+    let px0 = Infinity, py0 = Infinity, px1 = -Infinity, py1 = -Infinity;
+    for (let ci = 0; ci < poly.c.length; ci++) {
+      const pts = poly.c[ci].pts;
+      if (!pts) continue;
+      for (let k = 0; k < pts.length; k++) {
+        const vx = pts[k][0], vy = pts[k][1];
+        if (vx < px0) px0 = vx;
+        if (vx > px1) px1 = vx;
+        if (vy < py0) py0 = vy;
+        if (vy > py1) py1 = vy;
+      }
+    }
+    if (px1 >= px0 && py1 >= py0) {
+      polys.push({ c: poly.c, minX: px0, minY: py0, maxX: px1, maxY: py1 });
+      expand(px0, py0, px1, py1);
+    }
+  }
+  for (let i = 0; i < (step.pads ? step.pads.length : 0); i++) {
+    const p = step.pads[i];
+    const r = Math.max(p[3], p[4]) * 0.5;
+    expand(p[0] - r, p[1] - r, p[0] + r, p[1] + r);
+  }
+  for (let i = 0; i < (step.lines ? step.lines.length : 0); i++) {
+    const s = step.lines[i];
+    const hw = (s[4] || 0.1) * 0.5;
+    expand(Math.min(s[0], s[2]) - hw, Math.min(s[1], s[3]) - hw, Math.max(s[0], s[2]) + hw, Math.max(s[1], s[3]) + hw);
+  }
+  for (let i = 0; i < (step.arcs ? step.arcs.length : 0); i++) {
+    const a = step.arcs[i];
+    const r = Math.hypot(a[0] - a[4], a[1] - a[5]) + (a[7] || 0.1) * 0.5;
+    expand(a[4] - r, a[5] - r, a[4] + r, a[5] + r);
+  }
+  return { step, polys, minX, minY, maxX, maxY };
+}
+
+function pointHitsClearStepCache(x, y, cache) {
+  if (x < cache.minX || x > cache.maxX || y < cache.minY || y > cache.maxY) return false;
+  const polys = cache.polys;
+  for (let i = 0; i < polys.length; i++) {
+    const p = polys[i];
+    if (x < p.minX || x > p.maxX || y < p.minY || y > p.maxY) continue;
+    if (pointInPolyContours2D(x, y, p.c)) return true;
+  }
+  const pads = cache.step.pads;
+  if (pads) {
+    for (let i = 0; i < pads.length; i++) {
+      if (pointInPad2D(x, y, pads[i])) return true;
+    }
+  }
+  const lines = cache.step.lines;
+  if (lines) {
+    for (let i = 0; i < lines.length; i++) {
+      const s = lines[i];
+      const hw = (s[4] || 0.1) * 0.5;
+      if (pointToSegDistSq(x, y, s[0], s[1], s[2], s[3]) <= hw * hw) return true;
+    }
+  }
+  const arcs = cache.step.arcs;
+  if (arcs) {
+    for (let i = 0; i < arcs.length; i++) {
+      if (pointNearArc2D(x, y, arcs[i])) return true;
+    }
+  }
+  return false;
+}
+
 function assignLayerPolygonNets(lyr) {
   if (!lyr.polys || !lyr.polys.length) return;
   let hasUnlabeledPoly = false;
@@ -4418,6 +4870,31 @@ function assignLayerPolygonNets(lyr) {
     if (!(lyr.polys[i].n > 0)) { hasUnlabeledPoly = true; break; }
   }
   if (!hasUnlabeledPoly) return;
+
+  // Map dark polygons to their step index and precompute clear step caches if polarity_steps exist
+  let polyStepIdxMap = null;
+  let clearCaches = null;
+  if (Array.isArray(lyr.polarity_steps) && lyr.polarity_steps.length > 0) {
+    polyStepIdxMap = new Map();
+    clearCaches = [];
+    let darkPolyCursor = 0;
+    for (let si = 0; si < lyr.polarity_steps.length; si++) {
+      const step = lyr.polarity_steps[si];
+      if (step.polarity === 'N') {
+        const cache = buildClearStepCache(step);
+        if (cache.maxX >= cache.minX) clearCaches.push({ stepIdx: si, cache });
+      } else if (step.polys) {
+        for (let pi = 0; pi < step.polys.length; pi++) {
+          polyStepIdxMap.set(step.polys[pi], si);
+          if (darkPolyCursor < lyr.polys.length) {
+            polyStepIdxMap.set(lyr.polys[darkPolyCursor], si);
+          }
+          darkPolyCursor++;
+        }
+      }
+    }
+    if (!clearCaches.length) clearCaches = null;
+  }
 
   const ptX = [];
   const ptY = [];
@@ -4526,6 +5003,49 @@ function assignLayerPolygonNets(lyr) {
     if (!(maxY > minY) || !(maxX > minX)) continue;
     if (maxX < ptsMinX || minX > ptsMaxX || maxY < ptsMinY || minY > ptsMaxY) continue;
 
+    // Collect hole contours (c.i === 0) with bboxes if present;
+    // also note if a later island contour (c.i === 1) could re-enter a hole.
+    let holes = null;
+    let hasNestedIsland = false;
+    if (poly.c.length > 1) {
+      let seenHole = false;
+      for (let ci = 0; ci < poly.c.length; ci++) {
+        const hc = poly.c[ci];
+        if (!hc.pts || hc.pts.length < 3) continue;
+        if (hc.i === 1) {
+          if (seenHole) hasNestedIsland = true;
+          continue;
+        }
+        if (hc.i !== 0) continue;
+        seenHole = true;
+        let hMinX = Infinity, hMinY = Infinity, hMaxX = -Infinity, hMaxY = -Infinity;
+        for (let hi = 0; hi < hc.pts.length; hi++) {
+          const hx = hc.pts[hi][0], hy = hc.pts[hi][1];
+          if (hx < hMinX) hMinX = hx;
+          if (hx > hMaxX) hMaxX = hx;
+          if (hy < hMinY) hMinY = hy;
+          if (hy > hMaxY) hMaxY = hy;
+        }
+        if (hMaxX > hMinX && hMaxY > hMinY) {
+          if (!holes) holes = [];
+          holes.push({ pts: hc.pts, minX: hMinX, minY: hMinY, maxX: hMaxX, maxY: hMaxY });
+        }
+      }
+    }
+
+    // Collect later clear steps overlapping this polygon's bbox
+    let laterClearCaches = null;
+    if (clearCaches) {
+      const polyStepIdx = polyStepIdxMap.has(poly) ? polyStepIdxMap.get(poly) : -1;
+      for (let ci = 0; ci < clearCaches.length; ci++) {
+        const cc = clearCaches[ci];
+        if (cc.stepIdx <= polyStepIdx) continue;
+        if (cc.cache.maxX < minX || cc.cache.minX > maxX || cc.cache.maxY < minY || cc.cache.minY > maxY) continue;
+        if (!laterClearCaches) laterClearCaches = [];
+        laterClearCaches.push(cc.cache);
+      }
+    }
+
     let gx0 = invCellW > 0 ? Math.floor((minX - ptsMinX) * invCellW) : 0;
     let gx1 = invCellW > 0 ? Math.floor((maxX - ptsMinX) * invCellW) : 0;
     if (gx0 < 0) gx0 = 0; else if (gx0 >= cols) gx0 = cols - 1;
@@ -4563,6 +5083,22 @@ function assignLayerPolygonNets(lyr) {
             slabOffsets, slabData.slabEdgeIds,
             slabData.eXi, slabData.eYi, slabData.eYj, slabData.eInvSlope
           )) {
+            if (holes) {
+              let inHole = false;
+              for (let hi = 0; hi < holes.length; hi++) {
+                const h = holes[hi];
+                if (lx < h.minX || lx > h.maxX || ly < h.minY || ly > h.maxY) continue;
+                if (pointInPoly2D(lx, ly, h.pts)) { inHole = true; break; }
+              }
+              if (inHole && (!hasNestedIsland || !pointInPolyContours2D(lx, ly, poly.c))) continue;
+            }
+            if (laterClearCaches) {
+              let inClear = false;
+              for (let ci = 0; ci < laterClearCaches.length; ci++) {
+                if (pointHitsClearStepCache(lx, ly, laterClearCaches[ci])) { inClear = true; break; }
+              }
+              if (inClear) continue;
+            }
             const nIdx = gridNet[idx];
             const origIdx = gridOrigIdx[idx];
             const rec = netVotes.get(nIdx);
@@ -5193,7 +5729,9 @@ async function parseGerberFile(file) {
     if (cls.isProfile && geom.profileRaw && geom.profileRaw.length) {
       profileSegments.push(...geom.profileRaw);
     }
-    if (!geom.pads.length && !geom.lines.length && !geom.arcs.length && !geom.polys.length) continue;
+    const hasSteps = Array.isArray(geom.polarity_steps) && geom.polarity_steps.length > 0;
+    const layerPolarity = geom.polarity || 'P';
+    if (!geom.pads.length && !geom.lines.length && !geom.arcs.length && !geom.polys.length && !hasSteps && layerPolarity !== 'N') continue;
     const cleanName = item.name.replace(/\.[^.]+$/, '');
     parsedLayers.push({ name: cleanName, cls, geom });
   }
@@ -5209,9 +5747,19 @@ async function parseGerberFile(file) {
   let drillIdx = 0;
   let docColorIdx = 0;
 
+  const resolveDrillSpanLayer = (idx) => {
+    if (!(idx >= 1)) return '';
+    if (copperList.length > 0) {
+      return idx <= copperList.length ? copperList[idx - 1].name : '';
+    }
+    return `L${idx}`;
+  };
+
   for (const item of parsedLayers) {
     const { cls, geom } = item;
     let color, label;
+    let startLayer = '';
+    let endLayer = '';
     if (cls.group === 'copper') {
       color = COPPER_COLORS[copperIdx % COPPER_COLORS.length];
       copperIdx++;
@@ -5220,6 +5768,12 @@ async function parseGerberFile(file) {
       color = DRILL_COLORS[drillIdx % DRILL_COLORS.length];
       drillIdx++;
       label = `${item.name} (Drill)`;
+      if (cls.spanFrom > 0 && cls.spanTo > 0) {
+        const lo = Math.min(cls.spanFrom, cls.spanTo);
+        const hi = Math.max(cls.spanFrom, cls.spanTo);
+        startLayer = resolveDrillSpanLayer(lo);
+        endLayer = resolveDrillSpanLayer(hi);
+      }
     } else {
       const low = item.name.toLowerCase();
       if (cls.group === 'silk_screen') color = cls.side === 'bot' ? (MISC_LAYER_COLORS.silk_bottom || '#94a3b8') : (MISC_LAYER_COLORS.silk_top || '#e2e8f0');
@@ -5233,20 +5787,29 @@ async function parseGerberFile(file) {
       const pretty = cls.type.replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
       label = `${item.name} (${pretty})`;
     }
-    layersOut.push({
+    const hasSteps = Array.isArray(geom.polarity_steps) && geom.polarity_steps.length > 0;
+    const rawPolarity = geom.polarity || 'P';
+    // Gerber X2 exporters (e.g. KiCad) mark solder mask opening files as
+    // TF.FilePolarity,Negative even though their dark %LPD*% flashes denote
+    // mask openings (matching ODB++ POSITIVE mask layers) with no %LPC* cutouts.
+    const layerPolarity = (cls.group === 'solder_mask' && rawPolarity === 'N' && !hasSteps) ? 'P' : rawPolarity;
+    const layerObj = {
       name: item.name,
       label,
       type: cls.type,
       group: cls.group,
       side: cls.side,
       color,
-      start_layer: '',
-      end_layer: '',
+      polarity: layerPolarity,
+      start_layer: startLayer,
+      end_layer: endLayer,
       pads: geom.pads,
       lines: geom.lines,
       arcs: geom.arcs,
       polys: geom.polys,
-    });
+    };
+    if (hasSteps) layerObj.polarity_steps = geom.polarity_steps;
+    layersOut.push(layerObj);
   }
 
   // Two-phase merge of per-layer Gerber X2/X3 component records:
@@ -6783,6 +7346,270 @@ function colIdxFromRef(cellRef) {
   return idx;
 }
 
+function isBomRefHeader(norm, compact) {
+  if (!norm) return false;
+  if (norm.includes('designator')) return true;
+  if (norm.includes('refdes') || compact === 'refdes' || compact === 'refdesig') return true;
+  if (!norm.includes('cross') && /\breference(?:s|\s*designators?)?\b/i.test(norm)) return true;
+  if (/^ref\.?$/i.test(norm) || compact === 'ref' || compact === 'refs') return true;
+  return false;
+}
+
+function isBomDnpHeader(norm, compact) {
+  if (!norm) return false;
+  return (
+    compact === 'dnp' ||
+    compact === 'dni' ||
+    compact === 'nm' ||
+    compact === 'nostuff' ||
+    compact === 'status' ||
+    norm.includes('do not populate') ||
+    norm.includes('do not place') ||
+    norm.includes('do not install') ||
+    norm.includes('no mount') ||
+    norm.includes('no stuff') ||
+    norm.includes('dnp') ||
+    norm.includes('dni') ||
+    norm.includes('populat') ||
+    norm.includes('fitted') ||
+    compact === 'fit' ||
+    norm.includes('mount') ||
+    norm.includes('install') ||
+    norm.includes('stuff') ||
+    norm.includes('exclude')
+  );
+}
+
+function parseBomStatusValue(headerNorm, rawVal) {
+  const v = String(rawVal || '').trim().toLowerCase();
+  if (!v) return '';
+  const isNegativeHeader =
+    headerNorm.includes('dnp') ||
+    headerNorm.includes('dni') ||
+    headerNorm.includes('do not') ||
+    headerNorm.includes('no mount') ||
+    headerNorm.includes('no stuff') ||
+    headerNorm.includes('nostuff') ||
+    headerNorm.includes('unpop') ||
+    headerNorm.includes('exclude') ||
+    headerNorm.includes('omit') ||
+    headerNorm === 'nm';
+
+  const explicitDnpVals = new Set([
+    'dnp', 'dni', 'nm', 'nf', 'nc', 'nostuff', 'no stuff',
+    'do not populate', 'do not place', 'do not install',
+    'not populated', 'not fitted', 'not mounted', 'not installed',
+    'unpopulated', 'unstuffed', 'omit', 'exclude', 'excluded',
+  ]);
+  const explicitPopVals = new Set([
+    'populated', 'pop', 'fitted', 'fit', 'mounted', 'mount',
+    'installed', 'stuffed', 'std', 'standard', 'ok',
+  ]);
+  const truthyVals = new Set(['yes', 'y', 'true', '1', 'x']);
+  const falsyVals = new Set(['no', 'n', 'false', '0']);
+
+  if (explicitDnpVals.has(v)) return 'DNP';
+  if (explicitPopVals.has(v)) return 'POPULATED';
+  if (isNegativeHeader) {
+    if (truthyVals.has(v)) return 'DNP';
+    if (falsyVals.has(v)) return 'POPULATED';
+  } else {
+    if (falsyVals.has(v)) return 'DNP';
+    if (truthyVals.has(v)) return 'POPULATED';
+  }
+  return '';
+}
+
+function parseBomRows(rows) {
+  let headerIdx = -1;
+  const colMap = {};
+  let dnpHeaderNorm = '';
+
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    let hasHeader = false;
+    for (const val of row.values()) {
+      const norm = String(val || '').trim().toLowerCase();
+      const compact = norm.replace(/[^a-z0-9]/g, '');
+      if (isBomRefHeader(norm, compact)) {
+        hasHeader = true;
+        break;
+      }
+    }
+    if (hasHeader) {
+      headerIdx = i;
+      const sortedCols = Array.from(row.keys()).sort((a, b) => a - b);
+      for (const ci of sortedCols) {
+        const norm = String(row.get(ci) || '').trim().toLowerCase();
+        const compact = norm.replace(/[^a-z0-9]/g, '');
+        if (colMap.refdes === undefined && isBomRefHeader(norm, compact)) {
+          colMap.refdes = ci;
+        } else if (
+          colMap.mpn === undefined &&
+          (norm.includes('generic') ||
+            norm.includes('mpn') ||
+            norm.includes('mfr part') ||
+            norm.includes('mfg part') ||
+            norm.includes('manufacturer part'))
+        ) {
+          colMap.mpn = ci;
+        } else if (
+          colMap.partNum === undefined &&
+          !norm.includes('generic') &&
+          (norm.includes('part number') || norm.includes('part no') || compact === 'partnum' || compact === 'pn')
+        ) {
+          colMap.partNum = ci;
+        } else if (
+          colMap.mfg === undefined &&
+          !norm.includes('part') &&
+          (norm.includes('manufacturer') || norm.includes('mfg') || norm.includes('mfr'))
+        ) {
+          colMap.mfg = ci;
+        } else if (colMap.desc === undefined && (norm.includes('description') || compact === 'desc')) {
+          colMap.desc = ci;
+        } else if (colMap.value === undefined && (norm.includes('value') || compact === 'val' || norm === 'comment')) {
+          colMap.value = ci;
+        } else if (
+          colMap.pkg === undefined &&
+          (norm.includes('footprint') || norm.includes('package') || compact === 'pkg' || norm.includes('case'))
+        ) {
+          colMap.pkg = ci;
+        } else if (colMap.dnp === undefined && isBomDnpHeader(norm, compact)) {
+          colMap.dnp = ci;
+          dnpHeaderNorm = norm;
+        }
+      }
+      break;
+    }
+  }
+  if (headerIdx < 0 || colMap.refdes === undefined) return null;
+
+  const out = Object.create(null);
+  for (let i = headerIdx + 1; i < rows.length; i++) {
+    const row = rows[i];
+    const refdesVal = row.get(colMap.refdes);
+    if (!refdesVal) continue;
+    const refs = expandRefdesList(refdesVal);
+    if (!refs.length) continue;
+    const partNum = colMap.partNum !== undefined ? (row.get(colMap.partNum) || '') : '';
+    let mpn = colMap.mpn !== undefined ? (row.get(colMap.mpn) || '') : '';
+    if (!mpn && partNum) mpn = partNum;
+    const val = colMap.value !== undefined ? (row.get(colMap.value) || '') : '';
+    const desc = colMap.desc !== undefined ? (row.get(colMap.desc) || '') : '';
+    const mfg = colMap.mfg !== undefined ? (row.get(colMap.mfg) || '') : '';
+    const explicitPkg = colMap.pkg !== undefined ? (row.get(colMap.pkg) || '') : '';
+    const rawDnp = colMap.dnp !== undefined ? (row.get(colMap.dnp) || '') : '';
+    const parsedStatus = colMap.dnp !== undefined ? parseBomStatusValue(dnpHeaderNorm, rawDnp) : '';
+    const tolM = desc.match(/\b(\d+(?:\.\d+)?%)(?=\s|$|[,;)])/);
+    const voltM = desc.match(/\b(\d+(?:\.\d+)?V)\b/i);
+    const pkgM = desc.match(/\b(0201|0402|0603|0805|1206|SOT\d+|WSON-\d+|SC\d+)\b/i);
+
+    for (const ref of refs) {
+      if (isUnsafeKey(ref)) continue;
+      out[ref] = {
+        mpn,
+        mfg,
+        value: val,
+        tolerance: tolM ? tolM[1] : '',
+        voltage: voltM ? voltM[1].toUpperCase() : '',
+        dielectric: '',
+        package: explicitPkg || (pkgM ? pkgM[1].toUpperCase() : ''),
+        desc,
+        status: parsedStatus || 'POPULATED',
+        block: '',
+        library: '',
+        cell: '',
+        in_bom: true,
+        in_edif: false,
+        pin_count: 0,
+      };
+    }
+  }
+  return out;
+}
+
+function parseDelimitedRows(rawText, delimiter) {
+  const text = String(rawText || '').replace(/^\uFEFF/, '');
+  const rows = [];
+  let rowMap = new Map();
+  let colIdx = 0;
+  let cur = '';
+  let inQuote = false;
+  let totalCells = 0;
+
+  const pushCell = () => {
+    totalCells++;
+    if (totalCells > MAX_XLSX_CELLS) {
+      throw new Error(`BOM delimited cell count exceeds safety limit (${MAX_XLSX_CELLS}).`);
+    }
+    const trimmed = cur.trim();
+    if (trimmed !== '') {
+      rowMap.set(colIdx, trimmed);
+    }
+    colIdx++;
+    cur = '';
+  };
+
+  const pushRow = () => {
+    if (rowMap.size) {
+      rows.push(rowMap);
+      if (rows.length > MAX_XLSX_ROWS) {
+        throw new Error(`BOM delimited row count exceeds safety limit (${MAX_XLSX_ROWS}).`);
+      }
+    }
+    rowMap = new Map();
+    colIdx = 0;
+  };
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuote) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          cur += '"';
+          i++;
+        } else {
+          inQuote = false;
+        }
+      } else {
+        cur += ch;
+      }
+    } else if (ch === '"' && cur.length === 0) {
+      inQuote = true;
+    } else if (ch === delimiter) {
+      pushCell();
+    } else if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && text[i + 1] === '\n') i++;
+      pushCell();
+      pushRow();
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.length > 0 || colIdx > 0) {
+    pushCell();
+    pushRow();
+  }
+  return rows;
+}
+
+async function parseBomDelimitedFile(file) {
+  const buf = await file.arrayBuffer();
+  const text = decodeCczBytes(new Uint8Array(buf)).replace(/^\uFEFF/, '');
+  const lowName = String(file?.name || '').toLowerCase();
+  let delimiter = lowName.endsWith('.tsv') ? '\t' : ',';
+  if (!lowName.endsWith('.tsv')) {
+    const sample = text.split(/\r?\n/).slice(0, 10).join('\n');
+    const commas = (sample.match(/,/g) || []).length;
+    const tabs = (sample.match(/\t/g) || []).length;
+    const semis = (sample.match(/;/g) || []).length;
+    if (tabs > commas && tabs >= semis) delimiter = '\t';
+    else if (commas === 0 && semis > 0) delimiter = ';';
+  }
+  const rows = parseDelimitedRows(text, delimiter);
+  return parseBomRows(rows) || {};
+}
+
 async function parseBomXlsxFile(file) {
   const buf = await file.arrayBuffer();
   const zip = await parseZip(buf);
@@ -6801,115 +7628,71 @@ async function parseBomXlsxFile(file) {
     }
   }
 
-  const sheetName = zip.names
-    .filter((n) => n.startsWith('xl/worksheets/sheet') && n.endsWith('.xml'))
-    .sort()[0];
-  if (!sheetName) return {};
+  const sheetNames = zip.names
+    .filter((n) => n.startsWith('xl/worksheets/') && n.endsWith('.xml'))
+    .sort((a, b) => {
+      const ma = a.match(/sheet(\d+)\.xml$/i);
+      const mb = b.match(/sheet(\d+)\.xml$/i);
+      if (ma && mb) return parseInt(ma[1], 10) - parseInt(mb[1], 10);
+      if (ma) return -1;
+      if (mb) return 1;
+      return a.localeCompare(b);
+    });
+  if (!sheetNames.length) return {};
 
-  const sheetXml = await zip.readText(sheetName);
-  const sdoc = parser.parseFromString(sheetXml, 'application/xml');
-  const rowEls = sdoc.getElementsByTagName('row');
-  if (rowEls.length > MAX_XLSX_ROWS) {
-    throw new Error(`BOM XLSX row count exceeds safety limit (${MAX_XLSX_ROWS}).`);
-  }
-  const rows = [];
-  let totalCells = 0;
-
-  for (let i = 0; i < rowEls.length; i++) {
-    const rowMap = new Map();
-    const cEls = rowEls[i].getElementsByTagName('c');
-    totalCells += cEls.length;
-    if (totalCells > MAX_XLSX_CELLS) {
-      throw new Error(`BOM XLSX cell count exceeds safety limit (${MAX_XLSX_CELLS}).`);
+  for (const sheetName of sheetNames) {
+    const sheetXml = await zip.readText(sheetName);
+    if (!sheetXml) continue;
+    const sdoc = parser.parseFromString(sheetXml, 'application/xml');
+    const rowEls = sdoc.getElementsByTagName('row');
+    if (rowEls.length > MAX_XLSX_ROWS) {
+      throw new Error(`BOM XLSX row count exceeds safety limit (${MAX_XLSX_ROWS}).`);
     }
-    for (let j = 0; j < cEls.length; j++) {
-      const c = cEls[j];
-      const idx = colIdxFromRef(c.getAttribute('r') || '');
-      const t = c.getAttribute('t');
-      const vEl = c.getElementsByTagName('v')[0];
-      const isEl = c.getElementsByTagName('is')[0];
-      let val = '';
-      if (vEl && vEl.textContent !== null) {
-        val = t === 's' ? (shared[parseInt(vEl.textContent, 10)] || '') : vEl.textContent;
-      } else if (isEl) {
-        const ts = isEl.getElementsByTagName('t');
-        for (let k = 0; k < ts.length; k++) val += ts[k].textContent || '';
+    const rows = [];
+    let totalCells = 0;
+
+    for (let i = 0; i < rowEls.length; i++) {
+      const rowMap = new Map();
+      const cEls = rowEls[i].getElementsByTagName('c');
+      totalCells += cEls.length;
+      if (totalCells > MAX_XLSX_CELLS) {
+        throw new Error(`BOM XLSX cell count exceeds safety limit (${MAX_XLSX_CELLS}).`);
       }
-      rowMap.set(idx, val.trim());
-    }
-    if (rowMap.size) {
-      rows.push(rowMap);
-    }
-  }
-
-  let headerIdx = -1;
-  const colMap = {};
-  for (let i = 0; i < rows.length; i++) {
-    const row = rows[i];
-    let hasHeader = false;
-    for (const val of row.values()) {
-      const cname = val.toLowerCase();
-      if (cname.includes('designator') || cname.includes('refdes')) {
-        hasHeader = true;
-        break;
+      for (let j = 0; j < cEls.length; j++) {
+        const c = cEls[j];
+        const idx = colIdxFromRef(c.getAttribute('r') || '');
+        const t = c.getAttribute('t');
+        const vEl = c.getElementsByTagName('v')[0];
+        const isEl = c.getElementsByTagName('is')[0];
+        let val = '';
+        if (vEl && vEl.textContent !== null) {
+          val = t === 's' ? (shared[parseInt(vEl.textContent, 10)] || '') : vEl.textContent;
+        } else if (isEl) {
+          const ts = isEl.getElementsByTagName('t');
+          for (let k = 0; k < ts.length; k++) val += ts[k].textContent || '';
+        }
+        rowMap.set(idx, val.trim());
+      }
+      if (rowMap.size) {
+        rows.push(rowMap);
       }
     }
-    if (hasHeader) {
-      headerIdx = i;
-      const sortedCols = Array.from(row.keys()).sort((a, b) => a - b);
-      for (const ci of sortedCols) {
-        const cname = row.get(ci).toLowerCase();
-        if (cname.includes('designator') || cname.includes('refdes')) colMap.refdes = ci;
-        else if (cname.includes('generic') || cname.includes('mpn')) colMap.mpn = ci;
-        else if (cname.includes('part number') && !cname.includes('generic') && colMap.partNum === undefined) colMap.partNum = ci;
-        else if (cname.includes('manufacturer') || cname.includes('mfg')) colMap.mfg = ci;
-        else if (cname.includes('description')) colMap.desc = ci;
-        else if (cname.includes('value')) colMap.value = ci;
-      }
-      break;
+
+    const parsed = parseBomRows(rows);
+    if (parsed && Object.keys(parsed).length > 0) {
+      return parsed;
     }
   }
-  if (headerIdx < 0 || colMap.refdes === undefined) return {};
+  return {};
+}
 
-  const out = Object.create(null);
-  for (let i = headerIdx + 1; i < rows.length; i++) {
-    const row = rows[i];
-    const refdesVal = row.get(colMap.refdes);
-    if (!refdesVal) continue;
-    const refs = expandRefdesList(refdesVal);
-    if (!refs.length) continue;
-    const partNum = colMap.partNum !== undefined ? (row.get(colMap.partNum) || '') : '';
-    let mpn = colMap.mpn !== undefined ? (row.get(colMap.mpn) || '') : '';
-    if (!mpn && partNum) mpn = partNum;
-    const val = colMap.value !== undefined ? (row.get(colMap.value) || '') : '';
-    const desc = colMap.desc !== undefined ? (row.get(colMap.desc) || '') : '';
-    const mfg = colMap.mfg !== undefined ? (row.get(colMap.mfg) || '') : '';
-    const tolM = desc.match(/\b(\d+(?:\.\d+)?%)\b/);
-    const voltM = desc.match(/\b(\d+(?:\.\d+)?V)\b/i);
-    const pkgM = desc.match(/\b(0201|0402|0603|0805|1206|SOT\d+|WSON-\d+|SC\d+)\b/i);
-
-    for (const ref of refs) {
-      if (isUnsafeKey(ref)) continue;
-      out[ref] = {
-        mpn,
-        mfg,
-        value: val,
-        tolerance: tolM ? tolM[1] : '',
-        voltage: voltM ? voltM[1].toUpperCase() : '',
-        dielectric: '',
-        package: pkgM ? pkgM[1].toUpperCase() : '',
-        desc,
-        status: 'POPULATED',
-        block: '',
-        library: '',
-        cell: '',
-        in_bom: true,
-        in_edif: false,
-        pin_count: 0,
-      };
-    }
+async function parseBomFile(file) {
+  if (!file) return {};
+  const lowName = String(file.name || '').toLowerCase();
+  if (lowName.endsWith('.csv') || lowName.endsWith('.tsv')) {
+    return await parseBomDelimitedFile(file);
   }
-  return out;
+  return await parseBomXlsxFile(file);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -9413,9 +10196,9 @@ function readCczAttribs(el, kwMap) {
 
 function decodeCczBytes(bytes) {
   try {
-    return new TextDecoder('iso-8859-1').decode(bytes);
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   } catch (_) {
-    return new TextDecoder('utf-8').decode(bytes);
+    return new TextDecoder('iso-8859-1').decode(bytes);
   }
 }
 
@@ -10098,13 +10881,14 @@ async function processSchematicCcz(file, validComponents, validNets, compPinsMap
     if (ref && inst) instToRef.set(inst, ref);
   }
 
+  const schNetPinsMap = new Map();
   const netEls = root.getElementsByTagName('Net');
   for (let i = 0; i < netEls.length; i++) {
     const nEl = netEls[i];
     const netName = (nEl.getAttribute('name') || '').trim();
     if (!netName || isUnsafeKey(netName)) continue;
     schNetsSet.add(netName);
-    const pairs = [];
+    let pinSet = schNetPinsMap.get(netName);
     for (let cp = nEl.firstElementChild; cp; cp = cp.nextElementSibling) {
       if (cp.tagName !== 'CompPin') continue;
       const attrs = readCczAttribs(cp, kwMap);
@@ -10115,13 +10899,19 @@ async function processSchematicCcz(file, validComponents, validNets, compPinsMap
       if (ref && pinNum) {
         schPinToNet.set(`${ref}|${pinNum}`, netName);
         if (portName) schPinToNet.set(`${ref}|${portName}`, netName);
-        pairs.push([ref, pinNum]);
+        if (!pinSet) {
+          pinSet = new Set();
+          schNetPinsMap.set(netName, pinSet);
+        }
+        pinSet.add(`${ref}.${pinNum}`);
       }
       if (inst && portName) {
         schPinToNet.set(`${inst}|${portName}`, netName);
       }
     }
-    if (pairs.length) schNetPins[netName] = pairs;
+  }
+  for (const [netName, pinSet] of schNetPinsMap.entries()) {
+    if (pinSet.size) schNetPins[netName] = Array.from(pinSet).sort();
   }
 
   // 2. Collect all schematic sheet geometries (geomType="17") and sort by @PRINTORDER
@@ -13589,6 +14379,52 @@ async function parseNativeCadWithWorker(file, expectedRole = null) {
 // 7. Full Offline Dataset Pipeline
 // ─────────────────────────────────────────────────────────────────────────────
 
+function mergeBomEntry(existing, incoming) {
+  if (!existing) {
+    return { ...incoming, status: incoming.status || 'POPULATED' };
+  }
+  const merged = { ...existing };
+  const stringFields = [
+    'mpn', 'mfg', 'value', 'tolerance', 'voltage', 'dielectric',
+    'package', 'desc', 'block', 'library', 'cell', 'dxdb_lib',
+    'keywords', 'view',
+  ];
+  for (const key of stringFields) {
+    const nextVal = incoming[key];
+    if (typeof nextVal === 'string' && nextVal.trim() !== '') {
+      merged[key] = nextVal;
+    }
+  }
+  merged.in_bom = Boolean(existing.in_bom || incoming.in_bom);
+  if ('in_edif' in existing || 'in_edif' in incoming) {
+    merged.in_edif = Boolean(existing.in_edif || incoming.in_edif);
+  }
+  if ('in_ccz' in existing || 'in_ccz' in incoming) {
+    merged.in_ccz = Boolean(existing.in_ccz || incoming.in_ccz);
+  }
+  const existingPins = Number(existing.pin_count) || 0;
+  const incomingPins = Number(incoming.pin_count) || 0;
+  merged.pin_count = Math.max(existingPins, incomingPins);
+  if (existing.status === 'DNP' || incoming.status === 'DNP') {
+    merged.status = 'DNP';
+  } else {
+    merged.status = incoming.status || existing.status || 'POPULATED';
+  }
+  if ((!merged.edif_pins || !merged.edif_pins.length) && Array.isArray(incoming.edif_pins) && incoming.edif_pins.length) {
+    merged.edif_pins = incoming.edif_pins;
+  }
+  return merged;
+}
+
+function mergeBomMap(targetBom, incomingBom) {
+  if (!incomingBom) return;
+  for (const [ref, entry] of Object.entries(incomingBom)) {
+    if (isUnsafeKey(ref) || !entry) continue;
+    const existing = Object.prototype.hasOwnProperty.call(targetBom, ref) ? targetBom[ref] : null;
+    targetBom[ref] = mergeBomEntry(existing, entry);
+  }
+}
+
 function mergePartMetaIntoBom(bom, partsMap, originFlag = 'in_edif') {
   for (const [ref, epart] of Object.entries(partsMap || {})) {
     if (isUnsafeKey(ref)) continue;
@@ -13746,7 +14582,7 @@ async function processDesignFilesOffline(files, onProgress) {
       parseNetlistWithWorker(files.netlist),
       parse3dWithWorker(files.model3d, files.model3dLib || null),
       hasPcbCcz ? parsePcbCczFile(files.pcbCcz, stageLabels.length > 1 ? null : report) : Promise.resolve(null),
-      files.bom ? parseBomXlsxFile(files.bom) : Promise.resolve(null),
+      files.bom ? parseBomFile(files.bom) : Promise.resolve(null),
     ]);
 
     if (parsedPcb) {
@@ -13760,14 +14596,7 @@ async function processDesignFilesOffline(files, onProgress) {
     }
 
     if (xlsxBom) {
-      for (const [ref, entry] of Object.entries(xlsxBom)) {
-        if (isUnsafeKey(ref)) continue;
-        if (Object.prototype.hasOwnProperty.call(bom, ref)) {
-          bom[ref] = { ...bom[ref], ...entry, status: entry.status || bom[ref].status };
-        } else {
-          bom[ref] = entry;
-        }
-      }
+      mergeBomMap(bom, xlsxBom);
     }
 
     let schematic = emptySchematicStub();
@@ -13920,7 +14749,7 @@ async function processDesignFilesOffline(files, onProgress) {
 
   const runBom = async () => {
     if (!files.bom) return null;
-    return await parseBomXlsxFile(files.bom);
+    return await parseBomFile(files.bom);
   };
 
   const runModel3d = () => parse3dWithWorker(files.model3d, files.model3dLib || null);
@@ -13942,14 +14771,7 @@ async function processDesignFilesOffline(files, onProgress) {
     enrichGerberPcb(pcb, bom, parsedOdb?._pnpItems || [], parsedEdif.ipc356Pads, edifParts, edifNetPins);
   }
   if (xlsxBom) {
-    for (const [ref, entry] of Object.entries(xlsxBom)) {
-      if (isUnsafeKey(ref)) continue;
-      if (Object.prototype.hasOwnProperty.call(bom, ref)) {
-        bom[ref] = { ...bom[ref], ...entry, status: entry.status || bom[ref].status };
-      } else {
-        bom[ref] = entry;
-      }
-    }
+    mergeBomMap(bom, xlsxBom);
   }
 
   mergePartMetaIntoBom(bom, edifParts, 'in_edif');
@@ -16799,6 +17621,10 @@ async function clearLocalOpfsData() {
 global.__XPROBE_PROCESSOR__ = {
   discoverDesignFiles,
   classifyCczFile,
+  decodeCczBytes,
+  parseBomFile,
+  parseBomXlsxFile,
+  mergeBomEntry,
   isOdbZipFile,
   isGerberZipFile,
   isGerberFileName,
