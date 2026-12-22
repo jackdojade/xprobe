@@ -5640,12 +5640,17 @@ function parseIpcD356Text(rawText) {
       }
       if (/^P\s+UNITS\s+MM/i.test(raw)) { coordScale = 0.001; continue; }
       if (/^P\s+UNITS\s+IN/i.test(raw)) { coordScale = 0.00254; continue; }
-      const mAlias = raw.match(/^P\s+(NNAME\S+)\s+(.+)$/i);
+      const mAlias = raw.match(/^P\s+(NNAME(\S+))\s+(.+)$/i);
       if (mAlias) {
         const aliasKey = mAlias[1].trim();
-        const aliasVal = mAlias[2].trim();
+        const shortKey = mAlias[2].trim();
+        const aliasVal = mAlias[3].trim();
         nnameMap.set(aliasKey, aliasVal);
         nnameMap.set(aliasKey.toUpperCase(), aliasVal);
+        if (shortKey) {
+          nnameMap.set(shortKey, aliasVal);
+          nnameMap.set(shortKey.toUpperCase(), aliasVal);
+        }
       }
       continue;
     }
@@ -8128,8 +8133,39 @@ function parseOrcadSexprTree(text) {
       stack[stack.length - 1].push(val);
       i = j < n ? j + 1 : n;
     } else {
-      let j = i;
-      while (j < n && text[j] > ' ' && !'()"\''.includes(text[j])) j++;
+      let j = i, tokDepth = 0;
+      const hasInlineBalancedParens = (start) => {
+        let d = 0;
+        for (let k = start; k < n && text[k] > ' ' && text[k] !== '"' && text[k] !== "'"; k++) {
+          if (text[k] === '(') d++;
+          else if (text[k] === ')') {
+            if (d === 0) return false;
+            d--;
+            if (d === 0) return true;
+          }
+        }
+        return false;
+      };
+      while (j < n && text[j] > ' ' && !'"\''.includes(text[j])) {
+        const tc = text[j];
+        if (tc === '(') {
+          if (tokDepth > 0 || (stack.length >= 2 && j > i && hasInlineBalancedParens(j))) {
+            tokDepth++;
+            j++;
+            continue;
+          }
+          break;
+        }
+        if (tc === ')') {
+          if (tokDepth > 0) {
+            tokDepth--;
+            j++;
+            continue;
+          }
+          break;
+        }
+        j++;
+      }
       const tok = text.slice(i, j);
       if (tok !== '*' || stack.length > 1) stack[stack.length - 1].push(tok);
       i = j;

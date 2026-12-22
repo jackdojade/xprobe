@@ -630,6 +630,64 @@ class NetlistParserRegistryTests(unittest.TestCase):
         self.assertEqual(res["edifParts"]["R1"]["package"], "R_0603")
         self.assertEqual(res["edifNetPins"]["VCC"], ["R1.1"])
 
+    def test_regression_ipcd356_kicad_short_alias_and_orcad_paren_nets(self) -> None:
+        res = _run_node(
+            NODE_HARNESS_PREAMBLE
+            + """
+(async () => {
+  // KiCad IPC-D-356A defines P NNAMEM0000 and references M0000 in 317/327 records
+  const kicadIpc = [
+    'P  VER IPC-D-356A',
+    'P  UNITS CUST 0',
+    'P  NNAMEM0000 /GPIO_1V8_MFP3_LOCK',
+    'P  NNAMEM0001 /I2C_3V3_SDA',
+    '317M0000            VIA        MD0079PA00X+034350Y-034154X0177Y0000R000 S3',
+    '327M0000            R16   -1          A01X+034017Y-039606X0281Y0252R000 S2',
+    '327M0001            U1    -2          A01X+034017Y-039606X0281Y0252R000 S2',
+    '999',
+  ].join('\\n');
+  const ipc = await proc.parseNetlistFile(makeFile('kicad_ipc.d356', kicadIpc));
+
+  // KiCad OrcadPCB2 exports unquoted net names containing embedded parentheses
+  const orcadParens = [
+    '( { EESchema Netlist Version 1.1 }',
+    '  ( /0dad8cb8-79d2-454b-a9cd-4eafc6ecaf71 SOT-23 Q2 NX3008NBK',
+    '    ( 2 Net-(Q2-S) )',
+    '  )',
+    '  ( /1dad8cb8-79d2-454b-a9cd-4eafc6ecaf71 SOT-23 Q3 NX3008NBK',
+    '    ( 2 Net-(Q3-S) )',
+    '  )',
+    '  ( /2dad8cb8-79d2-454b-a9cd-4eafc6ecaf71 CONN J3 QTH-060',
+    '    ( 04 unconnected-(J3-Pad04) )',
+    '    ( 09 unconnected-(J3-Pad09) )',
+    '  )',
+    '  ( R0402 R1 10uF(16V)',
+    '    ( 1 Net-(Q2-S) )',
+    '    ( 2 Net-(U1-Pad1)-BUF )',
+    '  )',
+    ')',
+  ].join('\\n');
+  const orcad = await proc.parseNetlistFile(makeFile('kicad_orcad.net', orcadParens));
+  console.log(JSON.stringify({ ipcNets: ipc.edifNetPins, orcadNets: orcad.edifNetPins, r1Val: orcad.edifParts.R1?.value }));
+})();
+"""
+        )
+        self.assertIn("/GPIO_1V8_MFP3_LOCK", res["ipcNets"])
+        self.assertIn("/I2C_3V3_SDA", res["ipcNets"])
+        self.assertNotIn("M0000", res["ipcNets"])
+        self.assertNotIn("M0001", res["ipcNets"])
+        self.assertEqual(res["ipcNets"]["/GPIO_1V8_MFP3_LOCK"], ["R16.1"])
+        self.assertEqual(res["ipcNets"]["/I2C_3V3_SDA"], ["U1.2"])
+
+        self.assertEqual(res["orcadNets"]["Net-(Q2-S)"], ["Q2.2", "R1.1"])
+        self.assertEqual(res["orcadNets"]["Net-(Q3-S)"], ["Q3.2"])
+        self.assertEqual(res["orcadNets"]["unconnected-(J3-Pad04)"], ["J3.04"])
+        self.assertEqual(res["orcadNets"]["unconnected-(J3-Pad09)"], ["J3.09"])
+        self.assertEqual(res["orcadNets"]["Net-(U1-Pad1)-BUF"], ["R1.2"])
+        self.assertNotIn("Net-", res["orcadNets"])
+        self.assertNotIn("unconnected-", res["orcadNets"])
+        self.assertEqual(res["r1Val"], "10uF(16V)")
+
 
 if __name__ == "__main__":
     unittest.main()
