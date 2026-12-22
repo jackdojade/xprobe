@@ -25020,7 +25020,7 @@ GEMINI_SHELL_JS = r"""
     '<div class="gem-hint-modes">' +
     '<div>&bull; <strong>Native CAD:</strong> KiCad 6&ndash;10 (<code>.kicad_sch</code> + <code>.kicad_pcb</code>), legacy KiCad 4/5 (<code>.sch</code> + optional <code>.lib</code>/<code>-cache.lib</code> + <code>.kicad_pcb</code>), EAGLE/Fusion XML (<code>.sch</code> + <code>.brd</code>), EasyEDA (<code>.esch</code> + <code>.epcb</code>), OrCAD <code>.DSN</code> + Allegro v16 <code>.brd</code> (<code>.mcm</code>/<code>.dra</code>), or Specctra <code>.dsn</code> <em>(BOM, netlist, and 3D are optional)</em>.</div>' +
     '<div>&bull; <strong>VisECAD:</strong> <code>*_SCH.ccz</code> + <code>*_PCB.ccz</code> for Cross-Probe, or <strong>either standalone <code>*.ccz</code> file</strong> <em>(3D model optional)</em></div>' +
-    '<div>&bull; <strong>Generic:</strong> <code>*_SCH .pdf</code> + <code>Fabrication output file</code> for Cross-Probe <em>(BOM, netlist &amp; 3D model optional)</em>, or standalone SCH / PCB</div>' +
+    '<div>&bull; <strong>Generic:</strong> <code>*_SCH .pdf</code> + <code>Fabrication output file</code> for Cross-Probe <em>(BOM, netlist &amp; 3D model optional)</em>, <code>SCH .pdf</code> + <code>Netlist</code> for SCH-only, or standalone PCB</div>' +
     '<div>&bull; <strong>3D Model <em>(optional)</em>:</strong> <code>.glb/.gltf</code>, <code>.step/.stpz</code>, <code>.u3d</code>, <code>3D .pdf</code>, <code>.wrl</code>, <code>.ply</code>, <code>.stl</code>, <code>.brep</code>, <code>.xao</code>, <code>.emn/.emp</code> — standalone or cross-probed with SCH / PCB</div>' +
     '</div>';
 
@@ -25100,7 +25100,7 @@ GEMINI_SHELL_JS = r"""
       else if (filesObj.pcbCcz && !filesObj.schCcz) singleReady = 'visecad-pcb';
     } else if (!fullReady && mode === 'original') {
       if (filesObj.sch && filesObj.odb) singleReady = 'original-partial-cross';
-      else if (filesObj.sch && !filesObj.odb) singleReady = (isNativeSchFile || filesObj.netlist) ? 'original-sch' : 'original-sch-visual';
+      else if (filesObj.sch && !filesObj.odb && (isNativeSchFile || filesObj.netlist)) singleReady = 'original-sch';
       else if (filesObj.odb && !filesObj.sch) singleReady = 'original-pcb';
       else if (filesObj.model3d && !filesObj.sch && !filesObj.odb) singleReady = 'model-3d';
     }
@@ -25122,7 +25122,10 @@ GEMINI_SHELL_JS = r"""
     if (filesObj.schCcz && !filesObj.pcbCcz && key === 'pcbCcz') return true;
     if (filesObj.pcbCcz && !filesObj.schCcz && key === 'schCcz') return true;
     if (filesObj.sch && filesObj.odb && (key === 'bom' || key === 'netlist')) return true;
-    if (filesObj.sch && !filesObj.odb && (key === 'odb' || key === 'bom' || key === 'netlist')) return true;
+    const isNativeSchFile = Boolean(filesObj.sch && /\.(kicad_sch|esch|sch|xml)$/i.test(filesObj.sch.name || ''));
+    if (filesObj.sch && !filesObj.odb && isNativeSchFile && (key === 'odb' || key === 'bom' || key === 'netlist')) return true;
+    if (filesObj.sch && !filesObj.odb && filesObj.netlist && (key === 'odb' || key === 'bom')) return true;
+    if (filesObj.sch && !filesObj.odb && !filesObj.netlist && key === 'bom') return true;
     if (filesObj.odb && !filesObj.sch && (key === 'sch' || key === 'bom' || key === 'netlist')) return true;
     if (filesObj.model3d && !filesObj.sch && !filesObj.odb && (key === 'sch' || key === 'odb' || key === 'bom' || key === 'netlist')) return true;
     return false;
@@ -25160,6 +25163,17 @@ GEMINI_SHELL_JS = r"""
     return `Encrypted VisECAD file detected (${names}): .cce files are encrypted and cannot be read directly. Load unencrypted *_SCH.ccz or *_PCB.ccz files instead.`;
   }
 
+  function buildStandaloneSchWarningHtml(filesObj) {
+    if (!filesObj || !filesObj.sch || filesObj.odb || filesObj.netlist || filesObj.schCcz || filesObj.pcbCcz) return '';
+    if (/\.(kicad_sch|esch|sch|xml)$/i.test(filesObj.sch.name || '')) return '';
+    return (
+      `<div class="gem-alert-warn" role="alert">` +
+      `<strong>Connectivity source required for <code>${esc(filesObj.sch.name)}</code>:</strong> A standalone schematic PDF lacks verified pin-to-net connectivity and cannot be loaded by itself.<br/>` +
+      `<strong>Add a companion file:</strong> Drop a supported <strong>Netlist</strong> (<code>EDIF</code>, <code>KiCad</code>, <code>OrCAD PCB II</code>, <code>Allegro</code>, <code>CADSTAR</code>, <code>PADS</code>, <code>IPC-D-356</code>) or <strong>Fabrication</strong> file (<code>ODB++</code>, <code>IPC-2581</code>, <code>GenCAD</code>) above to enable loading.` +
+      `</div>`
+    );
+  }
+
   function renderStagedStatus(extraAlertHtml = '', opts = {}) {
     const summary = getStagedSummary(stagedFiles);
     let readyTitle = '';
@@ -25170,9 +25184,10 @@ GEMINI_SHELL_JS = r"""
     } else if (summary.singleReady === 'visecad-pcb') {
       readyTitle = 'VisECAD PCB CCZ ready (PCB-only or add SCH CCZ)';
     } else if (summary.singleReady === 'original-sch') {
-      readyTitle = 'Schematic PDF + Netlist ready (SCH-only or add Fabrication output file)';
-    } else if (summary.singleReady === 'original-sch-visual') {
-      readyTitle = 'Schematic PDF ready (SCH-only or add Netlist / Fabrication output file)';
+      const isNativeSch = Boolean(stagedFiles.sch && /\.(kicad_sch|esch|sch|xml)$/i.test(stagedFiles.sch.name || ''));
+      readyTitle = isNativeSch
+        ? 'Native Schematic ready (SCH-only or add PCB / Fabrication output file)'
+        : 'Schematic PDF + Netlist ready (SCH-only or add Fabrication output file)';
     } else if (summary.singleReady === 'original-pcb') {
       readyTitle = 'Fabrication output file ready (PCB-only or add SCH)';
     } else if (summary.singleReady === 'original-partial-cross') {
@@ -25194,6 +25209,7 @@ GEMINI_SHELL_JS = r"""
 
     const remaining = summary.total - summary.count;
     const checklistHtml = renderChecklistHtml(stagedFiles, true);
+    const schWarnHtml = buildStandaloneSchWarningHtml(stagedFiles);
     const canProcess = Boolean(summary.fullReady || summary.singleReady);
 
     let headerHtml = '';
@@ -25207,7 +25223,7 @@ GEMINI_SHELL_JS = r"""
     } else if (summary.singleReady === 'visecad-pcb') {
       headerHtml = `<strong style="color:var(--gem-ink);">PCB-only ready</strong> &mdash; select Load files, or drop <code>*_SCH.ccz</code> above for Cross-Probe:`;
       stageAnnouncement = `PCB-only ready: ${readyTitle}. Use the Load files button to load, or add a schematic CCZ file for Cross-Probe.`;
-    } else if (summary.singleReady === 'original-sch' || summary.singleReady === 'original-sch-visual') {
+    } else if (summary.singleReady === 'original-sch') {
       headerHtml = `<strong style="color:var(--gem-ink);">Schematic-only ready</strong> &mdash; select Load files, or drop optional files above:`;
       stageAnnouncement = `Schematic-only ready: ${readyTitle}. Use the Load files button to load, or add optional files.`;
     } else if (summary.singleReady === 'original-pcb') {
@@ -25219,6 +25235,9 @@ GEMINI_SHELL_JS = r"""
     } else if (summary.singleReady === 'model-3d') {
       headerHtml = `<strong style="color:var(--gem-ink);">3D Model ready</strong> &mdash; select Load files, or drop <code>SCH</code> / <code>PCB</code> above for Cross-Probe:`;
       stageAnnouncement = `3D Model ready: ${readyTitle}. Use the Load files button to load, or add schematic or PCB files.`;
+    } else if (schWarnHtml) {
+      headerHtml = `<strong style="color:var(--gem-ink);">Connectivity source required</strong> &mdash; add a Netlist or Fabrication file to enable loading:`;
+      stageAnnouncement = `Connectivity source required for ${stagedFiles.sch.name}. A standalone schematic PDF lacks verified pin-to-net connectivity. Add a supported Netlist (EDIF, KiCad, OrCAD PCB II, Allegro, CADSTAR, PADS, IPC-D-356) or Fabrication file (ODB++, IPC-2581, GenCAD) to enable loading.`;
     } else {
       headerHtml = `<strong>${summary.count} of ${summary.total} ${summary.mode === 'visecad' ? 'VisECAD' : 'design'} files staged</strong>` +
         (remaining > 0 ? ` &mdash; add ${remaining} more to enable loading:` : ':');
@@ -25238,6 +25257,7 @@ GEMINI_SHELL_JS = r"""
     folderStatus.innerHTML =
       headBlockHtml +
       checklistHtml +
+      schWarnHtml +
       extraAlertHtml;
 
     if (!opts.skipAnnounce && stageAnnouncement) {

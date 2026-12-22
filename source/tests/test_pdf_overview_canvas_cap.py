@@ -210,7 +210,15 @@ class PdfOverviewCanvasCapTests(unittest.TestCase):
                   async text() { return bytes.toString('latin1'); },
                 };
 
-                const res = await proc.processDesignFilesOffline({ sch: fileObj });
+                const netlistText = `(export (version "E") (components (comp (ref "R1") (value "10k"))) (nets (net (code "1") (name "VCC") (node (ref "R1") (pin "1")))))`;
+                const netlistObj = {
+                  name: `${c.name}.net`,
+                  size: netlistText.length,
+                  async arrayBuffer() { return new TextEncoder().encode(netlistText).buffer; },
+                  async text() { return netlistText; },
+                };
+
+                const res = await proc.processDesignFilesOffline({ sch: fileObj, netlist: netlistObj });
                 const rt = res.schematic._pdfRuntime;
                 const pageEntry = await rt.renderPage(1);
                 const overviewAllocs = allocations.slice();
