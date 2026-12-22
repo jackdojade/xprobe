@@ -1919,6 +1919,197 @@ async function isGencadFile(file) {
   }
 }
 
+function transformGencadPoint(x, y, ccwDeg, mirrorX = false, mirrorY = false) {
+  const lx = mirrorX ? -x : x;
+  const ly = mirrorY ? -y : y;
+  if (!ccwDeg) return [lx, ly];
+  const rad = (ccwDeg * Math.PI) / 180.0;
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  return [lx * c - ly * s, lx * s + ly * c];
+}
+
+function parseGencadMirrorFlags(rawTok) {
+  const t = String(rawTok || '').trim().toUpperCase();
+  if (!t || t === '0' || t === 'NO' || t === 'NONE' || t === 'N') {
+    return { mirrorX: false, mirrorY: false, explicit: false };
+  }
+  if (t === 'MIRRORX' || t === '1' || t === 'X') {
+    return { mirrorX: true, mirrorY: false, explicit: true };
+  }
+  if (t === 'MIRRORY' || t === '2' || t === 'Y') {
+    return { mirrorX: false, mirrorY: true, explicit: true };
+  }
+  if (t === 'MIRRORXY' || t === 'MIRRORYX' || t === 'BOTH' || t === '3' || t === 'XY') {
+    return { mirrorX: true, mirrorY: true, explicit: true };
+  }
+  return { mirrorX: false, mirrorY: false, explicit: false };
+}
+
+function interpolateGencadArc(xs, ys, xe, ye, xc, yc, cw = false, maxSegDeg = 12.0) {
+  return [[roundNum(xs), roundNum(ys)], ...interpolateArc(xs, ys, xe, ye, xc, yc, cw, maxSegDeg)];
+}
+
+function resolveGencadScale(toks) {
+  if (!toks || toks.length < 2) return null;
+  const u = String(toks[1] || '').trim().toUpperCase();
+  if (u === 'MM' || u === 'MILLIMETER' || u === 'MILLIMETERS') return 1.0;
+  if (u === 'MM100') return 0.01;
+  if (u === 'INCH' || u === 'INCHES') return INCH_TO_MM;
+  if (u === 'THOU' || u === 'MIL' || u === 'MILS') return 0.0254;
+  if (u === 'CM') return 10.0;
+  if (u === 'USER' && toks.length >= 3) {
+    const denom = parseFloat(toks[2]);
+    if (Number.isFinite(denom) && denom > 0) return INCH_TO_MM / denom;
+  }
+  if ((u === 'USERM' || u === 'USERMM') && toks.length >= 3) {
+    const denom = parseFloat(toks[2]);
+    if (Number.isFinite(denom) && denom > 0) return 1.0 / denom;
+  }
+  return null;
+}
+
+function inferGencadNonCopperSide(name) {
+  if (
+    /(?:^|[._-])(BOT|BOTTOM|BACK|B)(?:$|[._-])/.test(name) ||
+    name === 'SMB' ||
+    name === 'SPB' ||
+    name === 'SSB' ||
+    name === 'ASB' ||
+    name.startsWith('B.')
+  ) {
+    return 'bot';
+  }
+  if (
+    /(?:^|[._-])(TOP|FRONT|F|COMP)(?:$|[._-])/.test(name) ||
+    name === 'SMT' ||
+    name === 'SPT' ||
+    name === 'SST' ||
+    name === 'AST' ||
+    name.startsWith('F.')
+  ) {
+    return 'top';
+  }
+  return 'top';
+}
+
+function classifyGencadLayer(rawName) {
+  const name = String(rawName || '').trim().toUpperCase();
+  if (!name) return { kind: 'ignore', name: '' };
+
+  if (name === 'ALL' || name === 'ALL_LAYERS' || name === 'ALLCOPPER' || name === 'ALL_COPPER') {
+    return { kind: 'wildcard', target: 'ALL', name };
+  }
+  if (
+    name === 'INNER' ||
+    name === 'INNERS' ||
+    name === 'INNER_LAYERS' ||
+    name === 'ALL_INNER' ||
+    name === 'INTERNAL' ||
+    name === 'INTERNAL_LAYERS'
+  ) {
+    return { kind: 'wildcard', target: 'INNER', name };
+  }
+  if (name === 'NONE' || name === 'DRILL' || name === 'DRILLS' || name === 'HOLE' || name === 'HOLES' || name === 'NC_DRILL') {
+    return { kind: 'ignore', name };
+  }
+
+  if (
+    /(?:^|[._-])(SOLDER_?MASK|SOLD_?MASK|MASK|SMT|SMB)(?:$|[._-])/.test(name) ||
+    name === 'SOLDERMASK' ||
+    name === 'SOLDER_MASK'
+  ) {
+    return { kind: 'non_copper', name, type: 'SOLDER_MASK', group: 'solder_mask', side: inferGencadNonCopperSide(name) };
+  }
+  if (
+    /(?:^|[._-])(SOLDER_?PASTE|PASTE_?MASK|PASTE|SPT|SPB)(?:$|[._-])/.test(name) ||
+    name === 'SOLDERPASTE' ||
+    name === 'SOLDER_PASTE'
+  ) {
+    return { kind: 'non_copper', name, type: 'SOLDER_PASTE', group: 'solder_paste', side: inferGencadNonCopperSide(name) };
+  }
+  if (/(?:^|[._-])(SILK_?SCREEN|SILK|SILKS|SST|SSB)(?:$|[._-])/.test(name)) {
+    return { kind: 'non_copper', name, type: 'SILK_SCREEN', group: 'silk_screen', side: inferGencadNonCopperSide(name) };
+  }
+  if (
+    /(?:^|[._-])(ASSEMBLY|ASSY|AST|ASB|FAB|COURTYARD|CRTYD|KEEPOUT|DOC|DOCUMENT|MECH|MECHANICAL|OUTLINE|EDGE|BOARD|DIELECTRIC|ADHESIVE|GLUE)(?:$|[._-])/.test(
+      name
+    )
+  ) {
+    return { kind: 'non_copper', name, type: 'DOCUMENT', group: 'document', side: inferGencadNonCopperSide(name) };
+  }
+
+  return { kind: 'copper', name };
+}
+
+function flipGencadLayerSide(rawName, stackupTop, stackupBot) {
+  const name = String(rawName || '').trim().toUpperCase();
+  if (!name) return name;
+  const cls = classifyGencadLayer(name);
+  if (cls.kind === 'wildcard' || cls.kind === 'ignore') return name;
+  if (cls.kind === 'copper') {
+    if (name === stackupTop || name === 'TOP') return stackupBot;
+    if (name === stackupBot || name === 'BOTTOM' || name === 'BOT') return stackupTop;
+    return name;
+  }
+  // Flip top/bottom on non-copper layers (mask, paste, silkscreen, document)
+  if (name === 'SMT') return 'SMB';
+  if (name === 'SMB') return 'SMT';
+  if (name === 'SPT') return 'SPB';
+  if (name === 'SPB') return 'SPT';
+  if (name === 'SST') return 'SSB';
+  if (name === 'SSB') return 'SST';
+  if (name === 'AST') return 'ASB';
+  if (name === 'ASB') return 'AST';
+  if (name.startsWith('F.')) return 'B.' + name.slice(2);
+  if (name.startsWith('B.')) return 'F.' + name.slice(2);
+  if (/(?:^|[._-])TOP(?:$|[._-])/.test(name)) {
+    return name.replace(/(^|[._-])TOP($|[._-])/, '$1BOTTOM$2');
+  }
+  if (/(?:^|[._-])(BOTTOM|BOT)(?:$|[._-])/.test(name)) {
+    return name.replace(/(^|[._-])(BOTTOM|BOT)($|[._-])/, '$1TOP$3');
+  }
+  return name;
+}
+
+function buildGencadCopperStackup(discoveredCopper) {
+  const isTopLike = (k) => k === 'TOP' || k === 'F.CU' || k === 'L1' || k === 'TOP_COPPER' || k === 'COMPONENT' || k === 'COMP';
+  const isBotLike = (k) => k === 'BOTTOM' || k === 'BOT' || k === 'B.CU' || k === 'BOTTOM_COPPER' || k === 'SOLDER';
+
+  const orderIdx = new Map();
+  let topLayer = '';
+  let botLayer = '';
+  const innerList = [];
+
+  for (const raw of discoveredCopper) {
+    const k = String(raw || '').trim().toUpperCase();
+    if (!k || orderIdx.has(k)) continue;
+    orderIdx.set(k, orderIdx.size);
+    if (isTopLike(k)) {
+      if (!topLayer) topLayer = k;
+    } else if (isBotLike(k)) {
+      if (!botLayer) botLayer = k;
+    } else {
+      innerList.push(k);
+    }
+  }
+
+  if (!topLayer) topLayer = botLayer === 'B.CU' ? 'F.CU' : 'TOP';
+  if (!botLayer) botLayer = topLayer === 'F.CU' ? 'B.CU' : 'BOTTOM';
+
+  innerList.sort((a, b) => {
+    const ma = a.match(/(\d+)/);
+    const mb = b.match(/(\d+)/);
+    const ra = ma ? parseInt(ma[1], 10) : 500;
+    const rb = mb ? parseInt(mb[1], 10) : 500;
+    if (ra !== rb) return ra - rb;
+    return (orderIdx.get(a) || 0) - (orderIdx.get(b) || 0);
+  });
+
+  const stackup = [topLayer, ...innerList, botLayer];
+  return { stackup, topLayer, botLayer, innerLayers: innerList };
+}
+
 async function parseGencadFile(file) {
   let text = '';
   const lowName = String(file.name || '').toLowerCase();
@@ -1948,28 +2139,28 @@ async function parseGencadFile(file) {
   }
   const lines = text.split(/\r?\n/);
 
+  // ── PASS 1: Collect raw definitions, units, and discover copper stackup ───
   let scale = INCH_TO_MM;
   let boardStep = String(file.name || 'gencad').replace(/\.[^.]+$/, '');
-  const boardRawLines = [];
-  const padDefs = new Map();
-  const padstacks = new Map();
-  const shapes = new Map();
+  const rawBoardItems = [];
+  const rawPads = [];
+  const rawPadstacks = [];
+  const rawShapes = [];
   const devices = new Map();
-  const trackWidths = new Map();
+  const rawTrackWidths = new Map();
   const netReg = createNetRegistry();
   const compPinNet = new Map(); // `${ref}\0${pin}` -> netName
   const rawComponents = [];
-  const routeLayers = new Map(); // layerNameUpper -> { pads, lines, arcs, polys }
-  const drillPads = [];
+  const rawRouteItems = [];
+  const discoveredCopper = [];
+  const discoveredCopperSet = new Set();
 
-  const getLayerBucket = (rawLyr) => {
-    const key = String(rawLyr || 'TOP').trim().toUpperCase();
-    let b = routeLayers.get(key);
-    if (!b) {
-      b = { name: key, pads: [], lines: [], arcs: [], polys: [] };
-      routeLayers.set(key, b);
+  const recordDiscoveredLayer = (rawLyr) => {
+    const cls = classifyGencadLayer(rawLyr);
+    if (cls.kind === 'copper' && !discoveredCopperSet.has(cls.name)) {
+      discoveredCopperSet.add(cls.name);
+      discoveredCopper.push(cls.name);
     }
-    return b;
   };
 
   let sec = '';
@@ -1979,54 +2170,19 @@ async function parseGencadFile(file) {
   let curComp = null;
   let curDev = null;
   let curSignal = '';
-  let curRouteNetIdx = 0;
-  let curRouteWidth = 0.2;
-  let curRouteLayer = 'TOP';
 
-  const finalizePad = () => {
-    if (!curPad) return;
-    if (curPad.hasCircle) {
-      padDefs.set(curPad.name, {
-        t: 'c',
-        w: roundNum(curPad.r * 2 * scale),
-        h: roundNum(curPad.r * 2 * scale),
-        drill: roundNum(curPad.drill * scale),
-        ox: roundNum(curPad.cx * scale),
-        oy: roundNum(curPad.cy * scale),
-      });
-    } else if (curPad.hasRect) {
-      padDefs.set(curPad.name, {
-        t: 'r',
-        w: roundNum(Math.abs(curPad.rw) * scale),
-        h: roundNum(Math.abs(curPad.rh) * scale),
-        drill: roundNum(curPad.drill * scale),
-        ox: roundNum((curPad.rx + curPad.rw * 0.5) * scale),
-        oy: roundNum((curPad.ry + curPad.rh * 0.5) * scale),
-      });
-    } else if (Number.isFinite(curPad.minX)) {
-      const w = (curPad.maxX - curPad.minX) * scale;
-      const h = (curPad.maxY - curPad.minY) * scale;
-      const t = curPad.hasArc ? 'o' : 'r';
-      padDefs.set(curPad.name, {
-        t,
-        w: roundNum(Math.max(w, 0.05)),
-        h: roundNum(Math.max(h, 0.05)),
-        drill: roundNum(curPad.drill * scale),
-        ox: roundNum(((curPad.minX + curPad.maxX) * 0.5) * scale),
-        oy: roundNum(((curPad.minY + curPad.maxY) * 0.5) * scale),
-      });
-    } else {
-      const d = Math.max(curPad.drill * scale, 0.3);
-      padDefs.set(curPad.name, { t: 'c', w: roundNum(d), h: roundNum(d), drill: roundNum(curPad.drill * scale), ox: 0, oy: 0 });
+  const flushRawPad = () => {
+    if (curPad) {
+      rawPads.push(curPad);
+      curPad = null;
     }
-    curPad = null;
   };
 
   for (let i = 0; i < lines.length; i++) {
     const ln = lines[i].trim();
     if (!ln || ln.startsWith('#') || ln.startsWith(';')) continue;
     if (ln.startsWith('$END')) {
-      if (sec === '$PADS') finalizePad();
+      if (sec === '$PADS') flushRawPad();
       sec = '';
       curPadstack = null;
       curShape = null;
@@ -2035,6 +2191,7 @@ async function parseGencadFile(file) {
       continue;
     }
     if (ln.startsWith('$')) {
+      if (sec === '$PADS') flushRawPad();
       sec = ln.split(/\s+/)[0].toUpperCase();
       continue;
     }
@@ -2044,37 +2201,42 @@ async function parseGencadFile(file) {
 
     if (sec === '$HEADER') {
       if (kw === 'UNITS' && toks.length >= 2) {
-        const u = toks[1].toUpperCase();
-        if (u === 'MM' || u === 'MILLIMETER' || u === 'MILLIMETERS') scale = 1.0;
-        else if (u === 'INCH' || u === 'INCHES') scale = INCH_TO_MM;
-        else if (u === 'THOU' || u === 'MIL' || u === 'MILS') scale = 0.0254;
-        else if (u === 'CM') scale = 10.0;
-        else if (u === 'USER' && toks.length >= 3) {
-          const denom = parseFloat(toks[2]);
-          if (denom > 0) scale = INCH_TO_MM / denom;
-        }
+        const resolved = resolveGencadScale(toks);
+        if (resolved !== null) scale = resolved;
       } else if (kw === 'DRAWING' && toks.length >= 2) {
         const d = toks[1].replace(/\\/g, '/').split('/').pop().replace(/\.[^.]+$/, '');
         if (d) boardStep = d;
       }
     } else if (sec === '$BOARD') {
       if (kw === 'LINE' && toks.length >= 5) {
-        boardRawLines.push([
-          [parseFloat(toks[1]) * scale, parseFloat(toks[2]) * scale],
-          [parseFloat(toks[3]) * scale, parseFloat(toks[4]) * scale],
-        ]);
+        rawBoardItems.push({
+          kw: 'LINE',
+          x1: parseFloat(toks[1]),
+          y1: parseFloat(toks[2]),
+          x2: parseFloat(toks[3]),
+          y2: parseFloat(toks[4]),
+        });
       } else if (kw === 'ARC' && toks.length >= 7) {
-        const xs = parseFloat(toks[1]) * scale;
-        const ys = parseFloat(toks[2]) * scale;
-        const xe = parseFloat(toks[3]) * scale;
-        const ye = parseFloat(toks[4]) * scale;
-        const xc = parseFloat(toks[5]) * scale;
-        const yc = parseFloat(toks[6]) * scale;
-        boardRawLines.push([[roundNum(xs), roundNum(ys)], ...interpolateArc(xs, ys, xe, ye, xc, yc, false, 12.0)]);
+        rawBoardItems.push({
+          kw: 'ARC',
+          xs: parseFloat(toks[1]),
+          ys: parseFloat(toks[2]),
+          xe: parseFloat(toks[3]),
+          ye: parseFloat(toks[4]),
+          xc: parseFloat(toks[5]),
+          yc: parseFloat(toks[6]),
+        });
+      } else if (kw === 'CIRCLE' && toks.length >= 4) {
+        rawBoardItems.push({
+          kw: 'CIRCLE',
+          cx: parseFloat(toks[1]),
+          cy: parseFloat(toks[2]),
+          r: Math.abs(parseFloat(toks[3]) || 0),
+        });
       }
     } else if (sec === '$PADS') {
       if (kw === 'PAD' && toks.length >= 3) {
-        finalizePad();
+        flushRawPad();
         curPad = {
           name: toks[1],
           kind: (toks[2] || '').toUpperCase(),
@@ -2120,65 +2282,48 @@ async function parseGencadFile(file) {
       }
     } else if (sec === '$PADSTACKS') {
       if (kw === 'PADSTACK' && toks.length >= 2) {
-        curPadstack = { name: toks[1], drill: (parseFloat(toks[2] || '0') || 0) * scale, pads: [] };
-        padstacks.set(curPadstack.name, curPadstack);
+        curPadstack = { name: toks[1], rawDrill: parseFloat(toks[2] || '0') || 0, pads: [] };
+        rawPadstacks.push(curPadstack);
       } else if (kw === 'PAD' && curPadstack && toks.length >= 3) {
+        const lyr = toks[2].toUpperCase();
+        recordDiscoveredLayer(lyr);
         curPadstack.pads.push({
           padName: toks[1],
-          layer: toks[2].toUpperCase(),
+          layer: lyr,
           rot: parseFloat(toks[3] || '0') || 0,
           mirror: toks[4] || '0',
         });
       }
     } else if (sec === '$SHAPES') {
       if (kw === 'SHAPE' && toks.length >= 2) {
-        curShape = { name: toks[1], lines: [], circles: [], pins: [], minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
-        shapes.set(curShape.name, curShape);
+        curShape = { name: toks[1], lines: [], arcs: [], circles: [], pins: [] };
+        rawShapes.push(curShape);
       } else if (curShape) {
-        const expandBox = (x, y) => {
-          if (!Number.isFinite(x) || !Number.isFinite(y)) return;
-          if (x < curShape.minX) curShape.minX = x;
-          if (x > curShape.maxX) curShape.maxX = x;
-          if (y < curShape.minY) curShape.minY = y;
-          if (y > curShape.maxY) curShape.maxY = y;
-        };
         if (kw === 'LINE' && toks.length >= 5) {
-          const x1 = parseFloat(toks[1]) * scale, y1 = parseFloat(toks[2]) * scale;
-          const x2 = parseFloat(toks[3]) * scale, y2 = parseFloat(toks[4]) * scale;
-          curShape.lines.push([x1, y1, x2, y2]);
-          expandBox(x1, y1);
-          expandBox(x2, y2);
+          curShape.lines.push([parseFloat(toks[1]), parseFloat(toks[2]), parseFloat(toks[3]), parseFloat(toks[4])]);
         } else if (kw === 'CIRCLE' && toks.length >= 4) {
-          const cx = parseFloat(toks[1]) * scale, cy = parseFloat(toks[2]) * scale, r = Math.abs(parseFloat(toks[3]) * scale);
-          curShape.circles.push([cx, cy, r]);
-          expandBox(cx - r, cy - r);
-          expandBox(cx + r, cy + r);
+          curShape.circles.push([parseFloat(toks[1]), parseFloat(toks[2]), Math.abs(parseFloat(toks[3]) || 0)]);
         } else if (kw === 'ARC' && toks.length >= 7) {
-          const xs = parseFloat(toks[1]) * scale, ys = parseFloat(toks[2]) * scale;
-          const pts = [[roundNum(xs), roundNum(ys)], ...interpolateArc(
-            xs, ys,
-            parseFloat(toks[3]) * scale, parseFloat(toks[4]) * scale,
-            parseFloat(toks[5]) * scale, parseFloat(toks[6]) * scale,
-            false, 15.0
-          )];
-          for (let k = 0; k < pts.length - 1; k++) {
-            curShape.lines.push([pts[k][0], pts[k][1], pts[k + 1][0], pts[k + 1][1]]);
-            expandBox(pts[k][0], pts[k][1]);
-          }
-          if (pts.length) expandBox(pts[pts.length - 1][0], pts[pts.length - 1][1]);
+          curShape.arcs.push([
+            parseFloat(toks[1]),
+            parseFloat(toks[2]),
+            parseFloat(toks[3]),
+            parseFloat(toks[4]),
+            parseFloat(toks[5]),
+            parseFloat(toks[6]),
+          ]);
         } else if (kw === 'PIN' && toks.length >= 6) {
-          const px = parseFloat(toks[3]) * scale;
-          const py = parseFloat(toks[4]) * scale;
+          const lyr = (toks[5] || 'TOP').toUpperCase();
+          recordDiscoveredLayer(lyr);
           curShape.pins.push({
             pin: toks[1],
             padRef: toks[2],
-            x: px,
-            y: py,
-            layer: (toks[5] || 'TOP').toUpperCase(),
+            x: parseFloat(toks[3]),
+            y: parseFloat(toks[4]),
+            layer: lyr,
             rot: parseFloat(toks[6] || '0') || 0,
             mirror: toks[7] || '0',
           });
-          expandBox(px, py);
         }
       }
     } else if (sec === '$DEVICES') {
@@ -2208,6 +2353,8 @@ async function parseGencadFile(file) {
           rot: 0,
           shapeName: '',
           mirrorX: false,
+          mirrorY: false,
+          mirrorExplicit: false,
           flip: false,
           value: '',
         };
@@ -2215,17 +2362,20 @@ async function parseGencadFile(file) {
       } else if (curComp) {
         if (kw === 'DEVICE' && toks.length >= 2) curComp.device = toks[1];
         else if (kw === 'PLACE' && toks.length >= 3) {
-          curComp.x = parseFloat(toks[1]) * scale;
-          curComp.y = parseFloat(toks[2]) * scale;
+          curComp.x = parseFloat(toks[1]) || 0;
+          curComp.y = parseFloat(toks[2]) || 0;
         } else if (kw === 'LAYER' && toks.length >= 2) {
           curComp.layer = toks[1].toUpperCase();
+          recordDiscoveredLayer(curComp.layer);
         } else if (kw === 'ROTATION' && toks.length >= 2) {
           curComp.rot = parseFloat(toks[1]) || 0;
         } else if (kw === 'SHAPE' && toks.length >= 2) {
           curComp.shapeName = toks[1];
-          const mTok = (toks[2] || '').toUpperCase();
+          const mf = parseGencadMirrorFlags(toks[2]);
           const fTok = (toks[3] || '').toUpperCase();
-          curComp.mirrorX = mTok === 'MIRRORX' || mTok === '1';
+          curComp.mirrorX = mf.mirrorX;
+          curComp.mirrorY = mf.mirrorY;
+          curComp.mirrorExplicit = mf.explicit;
           curComp.flip = fTok === 'FLIP' || fTok === '1';
         } else if (kw === 'SHEET' && toks.length >= 2) {
           const vm = toks[1].match(/Value:\s*(.+)$/i);
@@ -2234,76 +2384,483 @@ async function parseGencadFile(file) {
       }
     } else if (sec === '$TRACKS') {
       if (kw === 'TRACK' && toks.length >= 3) {
-        trackWidths.set(toks[1], Math.abs(parseFloat(toks[2]) || 0) * scale);
+        rawTrackWidths.set(toks[1], Math.abs(parseFloat(toks[2]) || 0));
       }
     } else if (sec === '$ROUTES') {
-      if (kw === 'ROUTE' && toks.length >= 2) {
-        curRouteNetIdx = netReg.getOrAdd(toks[1]);
-      } else if (kw === 'TRACK' && toks.length >= 2) {
-        const tw = trackWidths.get(toks[1]);
-        if (tw && tw > 0) curRouteWidth = tw;
-      } else if (kw === 'LAYER' && toks.length >= 2) {
-        curRouteLayer = toks[1].toUpperCase();
-      } else if (kw === 'LINE' && toks.length >= 5) {
-        const b = getLayerBucket(curRouteLayer);
-        b.lines.push([
-          roundNum(parseFloat(toks[1]) * scale),
-          roundNum(parseFloat(toks[2]) * scale),
-          roundNum(parseFloat(toks[3]) * scale),
-          roundNum(parseFloat(toks[4]) * scale),
-          roundNum(curRouteWidth),
-          curRouteNetIdx,
-        ]);
-      } else if (kw === 'ARC' && toks.length >= 7) {
-        const b = getLayerBucket(curRouteLayer);
-        b.arcs.push([
-          roundNum(parseFloat(toks[1]) * scale),
-          roundNum(parseFloat(toks[2]) * scale),
-          roundNum(parseFloat(toks[3]) * scale),
-          roundNum(parseFloat(toks[4]) * scale),
-          roundNum(parseFloat(toks[5]) * scale),
-          roundNum(parseFloat(toks[6]) * scale),
-          0, // GenCAD arcs are CCW
-          roundNum(curRouteWidth),
-          curRouteNetIdx,
-        ]);
-      } else if (kw === 'VIA' && toks.length >= 4) {
-        const psName = toks[1];
-        const vx = roundNum(parseFloat(toks[2]) * scale);
-        const vy = roundNum(parseFloat(toks[3]) * scale);
-        const drillD = roundNum((parseFloat(toks[5] || '0') || 0) * scale);
-        const ps = padstacks.get(psName);
-        if (ps && ps.pads.length) {
-          for (const pp of ps.pads) {
-            const pdef = padDefs.get(pp.padName) || { t: 'c', w: Math.max(drillD * 1.6, 0.4), h: Math.max(drillD * 1.6, 0.4) };
-            const st = pdef.t === 'c' ? 0 : pdef.t === 'r' ? 1 : 2;
-            getLayerBucket(pp.layer).pads.push([vx, vy, st, pdef.w, pdef.h, 0, curRouteNetIdx, 1]);
-          }
-          const d = drillD > 0 ? drillD : ps.drill;
-          if (d > 0) drillPads.push([vx, vy, 0, roundNum(d), roundNum(d), 0, curRouteNetIdx, 1]);
-        } else {
-          const pdef = padDefs.get(psName);
-          const pd = pdef ? pdef.w : Math.max(drillD * 1.6, 0.45);
-          getLayerBucket('TOP').pads.push([vx, vy, 0, roundNum(pd), roundNum(pd), 0, curRouteNetIdx, 1]);
-          getLayerBucket('BOTTOM').pads.push([vx, vy, 0, roundNum(pd), roundNum(pd), 0, curRouteNetIdx, 1]);
-          if (drillD > 0) drillPads.push([vx, vy, 0, drillD, drillD, 0, curRouteNetIdx, 1]);
-        }
+      if (kw === 'LAYER' && toks.length >= 2) {
+        recordDiscoveredLayer(toks[1]);
+      } else if (kw === 'PLANE' && toks.length >= 3 && !Number.isFinite(parseFloat(toks[2]))) {
+        recordDiscoveredLayer(toks[2]);
       }
+      rawRouteItems.push({ kw, toks });
+    }
+  }
+  flushRawPad();
+
+  // ── PASS 2: Resolve units, canonical stackup, and emit geometry ───────────
+  const { stackup: copperStackup, topLayer: stackupTop, botLayer: stackupBot, innerLayers: innerCopperLayers } =
+    buildGencadCopperStackup(discoveredCopper);
+
+  const copperBuckets = new Map(); // copperLayerName -> { name, pads, lines, arcs, polys }
+  const nonCopperBuckets = new Map(); // nonCopperLayerName -> { name, type, group, side, pads, lines, arcs, polys }
+  const drillPads = [];
+
+  const getCopperBucket = (name) => {
+    const key = String(name || stackupTop).trim().toUpperCase();
+    let b = copperBuckets.get(key);
+    if (!b) {
+      b = { name: key, pads: [], lines: [], arcs: [], polys: [] };
+      copperBuckets.set(key, b);
+    }
+    return b;
+  };
+
+  const getNonCopperBucket = (name, type, group, side) => {
+    const key = String(name || '').trim().toUpperCase();
+    let b = nonCopperBuckets.get(key);
+    if (!b) {
+      b = { name: key, type, group, side, pads: [], lines: [], arcs: [], polys: [] };
+      nonCopperBuckets.set(key, b);
+    }
+    return b;
+  };
+
+  const resolveLayerBuckets = (rawLyr) => {
+    const cls = classifyGencadLayer(rawLyr);
+    if (cls.kind === 'ignore') return [];
+    if (cls.kind === 'wildcard') {
+      const targets = cls.target === 'ALL' ? copperStackup : innerCopperLayers;
+      return targets.map((name) => getCopperBucket(name));
+    }
+    if (cls.kind === 'non_copper') {
+      return [getNonCopperBucket(cls.name, cls.type, cls.group, cls.side)];
+    }
+    return [getCopperBucket(cls.name)];
+  };
+
+  // Finalize scaled pad definitions
+  const padDefs = new Map();
+  for (const rp of rawPads) {
+    if (rp.hasCircle) {
+      padDefs.set(rp.name, {
+        t: 'c',
+        w: roundNum(rp.r * 2 * scale),
+        h: roundNum(rp.r * 2 * scale),
+        drill: roundNum(rp.drill * scale),
+        ox: roundNum(rp.cx * scale),
+        oy: roundNum(rp.cy * scale),
+      });
+    } else if (rp.hasRect) {
+      padDefs.set(rp.name, {
+        t: 'r',
+        w: roundNum(Math.abs(rp.rw) * scale),
+        h: roundNum(Math.abs(rp.rh) * scale),
+        drill: roundNum(rp.drill * scale),
+        ox: roundNum((rp.rx + rp.rw * 0.5) * scale),
+        oy: roundNum((rp.ry + rp.rh * 0.5) * scale),
+      });
+    } else if (Number.isFinite(rp.minX)) {
+      const w = (rp.maxX - rp.minX) * scale;
+      const h = (rp.maxY - rp.minY) * scale;
+      const t = rp.hasArc ? 'o' : 'r';
+      padDefs.set(rp.name, {
+        t,
+        w: roundNum(Math.max(w, 0.05)),
+        h: roundNum(Math.max(h, 0.05)),
+        drill: roundNum(rp.drill * scale),
+        ox: roundNum(((rp.minX + rp.maxX) * 0.5) * scale),
+        oy: roundNum(((rp.minY + rp.maxY) * 0.5) * scale),
+      });
+    } else {
+      const d = Math.max(rp.drill * scale, 0.3);
+      padDefs.set(rp.name, { t: 'c', w: roundNum(d), h: roundNum(d), drill: roundNum(rp.drill * scale), ox: 0, oy: 0 });
     }
   }
 
-  // Ensure TOP & BOTTOM exist and build silkscreen layers
-  const silkTop = { name: 'SILKSCREEN_TOP', pads: [], lines: [], arcs: [], polys: [] };
-  const silkBot = { name: 'SILKSCREEN_BOTTOM', pads: [], lines: [], arcs: [], polys: [] };
+  // Finalize scaled padstacks
+  const padstacks = new Map();
+  for (const rps of rawPadstacks) {
+    padstacks.set(rps.name, {
+      name: rps.name,
+      drill: rps.rawDrill * scale,
+      pads: rps.pads,
+    });
+  }
+
+  // Finalize scaled track widths
+  const trackWidths = new Map();
+  for (const [tname, rw] of rawTrackWidths.entries()) {
+    trackWidths.set(tname, rw * scale);
+  }
+
+  // Finalize scaled shapes (preserving arc start points)
+  const shapes = new Map();
+  for (const rs of rawShapes) {
+    const sh = {
+      name: rs.name,
+      lines: [],
+      circles: [],
+      pins: [],
+      minX: Infinity,
+      minY: Infinity,
+      maxX: -Infinity,
+      maxY: -Infinity,
+    };
+    const expandBox = (x, y) => {
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+      if (x < sh.minX) sh.minX = x;
+      if (x > sh.maxX) sh.maxX = x;
+      if (y < sh.minY) sh.minY = y;
+      if (y > sh.maxY) sh.maxY = y;
+    };
+    for (const [rx1, ry1, rx2, ry2] of rs.lines) {
+      const x1 = rx1 * scale, y1 = ry1 * scale, x2 = rx2 * scale, y2 = ry2 * scale;
+      sh.lines.push([x1, y1, x2, y2]);
+      expandBox(x1, y1);
+      expandBox(x2, y2);
+    }
+    for (const [rcx, rcy, rr] of rs.circles) {
+      const cx = rcx * scale, cy = rcy * scale, r = rr * scale;
+      sh.circles.push([cx, cy, r]);
+      expandBox(cx - r, cy - r);
+      expandBox(cx + r, cy + r);
+    }
+    for (const [rxs, rys, rxe, rye, rxc, ryc] of rs.arcs) {
+      const pts = interpolateGencadArc(
+        rxs * scale,
+        rys * scale,
+        rxe * scale,
+        rye * scale,
+        rxc * scale,
+        ryc * scale,
+        false,
+        15.0
+      );
+      for (let k = 0; k < pts.length - 1; k++) {
+        sh.lines.push([pts[k][0], pts[k][1], pts[k + 1][0], pts[k + 1][1]]);
+        expandBox(pts[k][0], pts[k][1]);
+      }
+      if (pts.length) expandBox(pts[pts.length - 1][0], pts[pts.length - 1][1]);
+    }
+    for (const rp of rs.pins) {
+      const px = rp.x * scale;
+      const py = rp.y * scale;
+      sh.pins.push({
+        pin: rp.pin,
+        padRef: rp.padRef,
+        x: px,
+        y: py,
+        layer: rp.layer,
+        rot: rp.rot,
+        mirror: rp.mirror,
+      });
+      expandBox(px, py);
+    }
+    shapes.set(sh.name, sh);
+  }
+
+  // Finalize scaled $BOARD outline (preserving arc start points)
+  const boardRawLines = [];
+  for (const bi of rawBoardItems) {
+    if (bi.kw === 'LINE') {
+      boardRawLines.push([
+        [bi.x1 * scale, bi.y1 * scale],
+        [bi.x2 * scale, bi.y2 * scale],
+      ]);
+    } else if (bi.kw === 'ARC') {
+      boardRawLines.push(
+        interpolateGencadArc(
+          bi.xs * scale,
+          bi.ys * scale,
+          bi.xe * scale,
+          bi.ye * scale,
+          bi.xc * scale,
+          bi.yc * scale,
+          false,
+          12.0
+        )
+      );
+    } else if (bi.kw === 'CIRCLE' && bi.r > 0) {
+      const cx = bi.cx * scale;
+      const cy = bi.cy * scale;
+      const r = bi.r * scale;
+      boardRawLines.push(interpolateGencadArc(cx + r, cy, cx + r, cy, cx, cy, false, 12.0));
+    }
+  }
+
+  // Resolve $ROUTES (traces, arcs, vias, copper planes & polygon pours)
+  let curRouteNetIdx = 0;
+  let curRouteWidth = 0.2;
+  let curRouteLayer = stackupTop;
+  let curPlane = null;
+
+  const flushPlaneVerts = (plane) => {
+    if (!plane || plane.curVerts.length < 3) {
+      if (plane) plane.curVerts = [];
+      return;
+    }
+    const pts = plane.curVerts.slice();
+    const first = pts[0];
+    const last = pts[pts.length - 1];
+    if (Math.hypot(first[0] - last[0], first[1] - last[1]) > 0.08) {
+      pts.push([first[0], first[1]]);
+    }
+    if (plane.inHole) plane.holeSegs.push(pts);
+    else plane.outerSegs.push(pts);
+    plane.curVerts = [];
+  };
+
+  const flushActivePlane = () => {
+    if (!curPlane) return;
+    flushPlaneVerts(curPlane);
+    const outerContours = chainProfileSegments(curPlane.outerSegs, 0.08);
+    const holeContours = chainProfileSegments(curPlane.holeSegs, 0.08).map((c) => ({ i: 0, pts: c.pts }));
+    const contours = [...outerContours, ...holeContours];
+    if (contours.length) {
+      const buckets = resolveLayerBuckets(curPlane.layer);
+      for (const b of buckets) {
+        b.polys.push({ n: curPlane.netIdx, c: contours });
+      }
+    }
+    curPlane = null;
+  };
+
+  const startPlane = (layerName, netIdx) => {
+    flushActivePlane();
+    curPlane = {
+      layer: layerName,
+      netIdx,
+      outerSegs: [],
+      holeSegs: [],
+      inHole: false,
+      curVerts: [],
+    };
+  };
+
+  const parseInlinePolygonPts = (toks) => {
+    // Supports "POLYGON x1 y1 x2 y2 x3 y3 ..." or "POLYGON <name> x1 y1 x2 y2 x3 y3 ..."
+    let startIdx = 1;
+    if (toks.length >= 2 && !Number.isFinite(parseFloat(toks[1]))) {
+      startIdx = 2;
+    }
+    const coords = [];
+    for (let k = startIdx; k < toks.length; k++) {
+      const v = parseFloat(toks[k]);
+      if (!Number.isFinite(v)) return null;
+      coords.push(v * scale);
+    }
+    if (coords.length < 6 || coords.length % 2 !== 0) return null;
+    const pts = [];
+    for (let k = 0; k < coords.length; k += 2) {
+      pts.push([roundNum(coords[k]), roundNum(coords[k + 1])]);
+    }
+    const first = pts[0];
+    const last = pts[pts.length - 1];
+    if (Math.hypot(first[0] - last[0], first[1] - last[1]) > 0.08) {
+      pts.push([first[0], first[1]]);
+    }
+    return pts;
+  };
+
+  for (const item of rawRouteItems) {
+    const { kw, toks } = item;
+    if (kw === 'ROUTE' && toks.length >= 2) {
+      flushActivePlane();
+      curRouteNetIdx = netReg.getOrAdd(toks[1]);
+    } else if (kw === 'TRACK' && toks.length >= 2) {
+      flushActivePlane();
+      const tw = trackWidths.get(toks[1]);
+      if (tw && tw > 0) curRouteWidth = tw;
+    } else if (kw === 'LAYER' && toks.length >= 2) {
+      const nextLayer = toks[1].toUpperCase();
+      if (curPlane && curPlane.outerSegs.length === 0 && curPlane.holeSegs.length === 0 && curPlane.curVerts.length === 0) {
+        curPlane.layer = nextLayer;
+      } else {
+        flushActivePlane();
+      }
+      curRouteLayer = nextLayer;
+    } else if (kw === 'ENDPLANE' || kw === 'ENDPOLYGON' || kw === 'ENDAREA' || kw === 'ENDPOUR' || kw === 'END') {
+      flushActivePlane();
+    } else if (kw === 'PLANE' || kw === 'AREA' || kw === 'POUR' || kw === 'COPPER' || kw === 'REGION' || kw === 'FILLED') {
+      let planeLayer = curRouteLayer;
+      let planeNetIdx = curRouteNetIdx;
+      if (toks.length >= 3 && !Number.isFinite(parseFloat(toks[2]))) {
+        planeLayer = toks[2].toUpperCase();
+      }
+      if (planeNetIdx === 0 && toks.length >= 2 && netReg.netToIdx.has(toks[1])) {
+        planeNetIdx = netReg.netToIdx.get(toks[1]);
+      }
+      startPlane(planeLayer, planeNetIdx);
+    } else if (kw === 'POLYGON' || kw === 'POLY') {
+      const inlinePts = parseInlinePolygonPts(toks);
+      if (inlinePts) {
+        if (curPlane) {
+          flushPlaneVerts(curPlane);
+          if (curPlane.inHole) curPlane.holeSegs.push(inlinePts);
+          else curPlane.outerSegs.push(inlinePts);
+        } else {
+          const buckets = resolveLayerBuckets(curRouteLayer);
+          for (const b of buckets) {
+            b.polys.push({ n: curRouteNetIdx, c: [{ i: 1, pts: inlinePts }] });
+          }
+        }
+      } else {
+        let planeLayer = curRouteLayer;
+        if (toks.length >= 3 && !Number.isFinite(parseFloat(toks[2]))) {
+          planeLayer = toks[2].toUpperCase();
+        }
+        startPlane(planeLayer, curRouteNetIdx);
+      }
+    } else if (curPlane && (kw === 'NET' || kw === 'SIGNAL') && toks.length >= 2) {
+      curPlane.netIdx = netReg.getOrAdd(toks[1]);
+    } else if (curPlane && (kw === 'CUTOUT' || kw === 'VOID' || kw === 'HOLE' || kw === 'ANTIPAD')) {
+      flushPlaneVerts(curPlane);
+      curPlane.inHole = true;
+    } else if (curPlane && (kw === 'OUTLINE' || kw === 'BORDER' || kw === 'ISLAND' || kw === 'CONTOUR')) {
+      flushPlaneVerts(curPlane);
+      curPlane.inHole = false;
+    } else if (curPlane && kw === 'VERTEX' && toks.length >= 3) {
+      curPlane.curVerts.push([roundNum(parseFloat(toks[1]) * scale), roundNum(parseFloat(toks[2]) * scale)]);
+    } else if (kw === 'RECTANGLE' && toks.length >= 5) {
+      const rx = parseFloat(toks[1]) * scale;
+      const ry = parseFloat(toks[2]) * scale;
+      const rw = parseFloat(toks[3]) * scale;
+      const rh = parseFloat(toks[4]) * scale;
+      const rectPts = [
+        [roundNum(rx), roundNum(ry)],
+        [roundNum(rx + rw), roundNum(ry)],
+        [roundNum(rx + rw), roundNum(ry + rh)],
+        [roundNum(rx), roundNum(ry + rh)],
+        [roundNum(rx), roundNum(ry)],
+      ];
+      if (curPlane) {
+        flushPlaneVerts(curPlane);
+        if (curPlane.inHole) curPlane.holeSegs.push(rectPts);
+        else curPlane.outerSegs.push(rectPts);
+      } else {
+        const buckets = resolveLayerBuckets(curRouteLayer);
+        for (const b of buckets) {
+          b.polys.push({ n: curRouteNetIdx, c: [{ i: 1, pts: rectPts }] });
+        }
+      }
+    } else if (curPlane && kw === 'CIRCLE' && toks.length >= 4) {
+      const cx = parseFloat(toks[1]) * scale;
+      const cy = parseFloat(toks[2]) * scale;
+      const r = Math.abs(parseFloat(toks[3]) || 0) * scale;
+      if (r > 0) {
+        flushPlaneVerts(curPlane);
+        const circlePts = interpolateGencadArc(cx + r, cy, cx + r, cy, cx, cy, false, 15.0);
+        if (curPlane.inHole) curPlane.holeSegs.push(circlePts);
+        else curPlane.outerSegs.push(circlePts);
+      }
+    } else if (kw === 'LINE' && toks.length >= 5) {
+      const x1 = parseFloat(toks[1]) * scale;
+      const y1 = parseFloat(toks[2]) * scale;
+      const x2 = parseFloat(toks[3]) * scale;
+      const y2 = parseFloat(toks[4]) * scale;
+      if (curPlane) {
+        flushPlaneVerts(curPlane);
+        const seg = [
+          [roundNum(x1), roundNum(y1)],
+          [roundNum(x2), roundNum(y2)],
+        ];
+        if (curPlane.inHole) curPlane.holeSegs.push(seg);
+        else curPlane.outerSegs.push(seg);
+      } else {
+        const buckets = resolveLayerBuckets(curRouteLayer);
+        for (const b of buckets) {
+          b.lines.push([roundNum(x1), roundNum(y1), roundNum(x2), roundNum(y2), roundNum(curRouteWidth), curRouteNetIdx]);
+        }
+      }
+    } else if (kw === 'ARC' && toks.length >= 7) {
+      const xs = parseFloat(toks[1]) * scale;
+      const ys = parseFloat(toks[2]) * scale;
+      const xe = parseFloat(toks[3]) * scale;
+      const ye = parseFloat(toks[4]) * scale;
+      const xc = parseFloat(toks[5]) * scale;
+      const yc = parseFloat(toks[6]) * scale;
+      if (curPlane) {
+        flushPlaneVerts(curPlane);
+        const arcPts = interpolateGencadArc(xs, ys, xe, ye, xc, yc, false, 12.0);
+        if (curPlane.inHole) curPlane.holeSegs.push(arcPts);
+        else curPlane.outerSegs.push(arcPts);
+      } else {
+        const buckets = resolveLayerBuckets(curRouteLayer);
+        for (const b of buckets) {
+          b.arcs.push([
+            roundNum(xs),
+            roundNum(ys),
+            roundNum(xe),
+            roundNum(ye),
+            roundNum(xc),
+            roundNum(yc),
+            0, // GenCAD arcs are CCW
+            roundNum(curRouteWidth),
+            curRouteNetIdx,
+          ]);
+        }
+      }
+    } else if (kw === 'VIA' && toks.length >= 4) {
+      flushActivePlane();
+      const psName = toks[1];
+      const vx = parseFloat(toks[2]) * scale;
+      const vy = parseFloat(toks[3]) * scale;
+      const drillD = roundNum((parseFloat(toks[5] || '0') || 0) * scale);
+      const ps = padstacks.get(psName);
+      if (ps && ps.pads.length) {
+        for (const pp of ps.pads) {
+          const pdef = padDefs.get(pp.padName) || {
+            t: 'c',
+            w: roundNum(Math.max(drillD * 1.6, 0.4)),
+            h: roundNum(Math.max(drillD * 1.6, 0.4)),
+            ox: 0,
+            oy: 0,
+          };
+          const st = pdef.t === 'c' ? 0 : pdef.t === 'r' ? 1 : 2;
+          const ppMirror = parseGencadMirrorFlags(pp.mirror);
+          const [odx, ody] = transformGencadPoint(pdef.ox || 0, pdef.oy || 0, pp.rot || 0, ppMirror.mirrorX, ppMirror.mirrorY);
+          const px = roundNum(vx + odx);
+          const py = roundNum(vy + ody);
+          const padCwRot = roundNum((-(pp.rot || 0) % 360 + 360) % 360, 1);
+          const buckets = resolveLayerBuckets(pp.layer);
+          for (const b of buckets) {
+            b.pads.push([px, py, st, pdef.w, pdef.h, padCwRot, curRouteNetIdx, 1]);
+          }
+        }
+        const d = drillD > 0 ? drillD : roundNum(ps.drill);
+        if (d > 0) drillPads.push([roundNum(vx), roundNum(vy), 0, d, d, 0, curRouteNetIdx, 1]);
+      } else {
+        const pdef = padDefs.get(psName);
+        const pd = pdef ? pdef.w : Math.max(drillD * 1.6, 0.45);
+        const ph = pdef ? pdef.h : pd;
+        const st = pdef ? (pdef.t === 'c' ? 0 : pdef.t === 'r' ? 1 : 2) : 0;
+        const px = roundNum(vx + (pdef?.ox || 0));
+        const py = roundNum(vy + (pdef?.oy || 0));
+        for (const ck of copperStackup) {
+          getCopperBucket(ck).pads.push([px, py, st, roundNum(pd), roundNum(ph), 0, curRouteNetIdx, 1]);
+        }
+        const d = drillD > 0 ? drillD : roundNum(pdef?.drill || 0);
+        if (d > 0) drillPads.push([roundNum(vx), roundNum(vy), 0, d, d, 0, curRouteNetIdx, 1]);
+      }
+    }
+  }
+  flushActivePlane();
+
+  // Silkscreen buckets (shared with any SILKSCREEN_TOP / SILKSCREEN_BOTTOM non-copper references)
+  const silkTop = getNonCopperBucket('SILKSCREEN_TOP', 'SILK_SCREEN', 'silk_screen', 'top');
+  const silkBot = getNonCopperBucket('SILKSCREEN_BOTTOM', 'SILK_SCREEN', 'silk_screen', 'bot');
 
   const components = [];
   const odbBom = Object.create(null);
 
   for (const rc of rawComponents) {
+    const cxWorld = rc.x * scale;
+    const cyWorld = rc.y * scale;
     const side = rc.layer.includes('BOT') || rc.flip ? 'bot' : 'top';
     const shape = shapes.get(rc.shapeName) || null;
     const dev = devices.get(rc.device) || null;
-    const mirrorX = rc.mirrorX || side === 'bot';
+    const mirrorX = rc.mirrorExplicit ? rc.mirrorX : side === 'bot';
+    const mirrorY = rc.mirrorExplicit ? rc.mirrorY : false;
     const ccwRot = rc.rot || 0;
     const cwRot = roundNum((-ccwRot % 360 + 360) % 360, 2);
 
@@ -2315,50 +2872,82 @@ async function parseGencadFile(file) {
       // Emit shape silkscreen geometry
       const silkBucket = side === 'bot' ? silkBot : silkTop;
       for (const [x1, y1, x2, y2] of shape.lines) {
-        const [rx1, ry1] = rotatePointCcw(x1, y1, ccwRot, mirrorX);
-        const [rx2, ry2] = rotatePointCcw(x2, y2, ccwRot, mirrorX);
-        silkBucket.lines.push([roundNum(rc.x + rx1), roundNum(rc.y + ry1), roundNum(rc.x + rx2), roundNum(rc.y + ry2), 0.12, 0]);
+        const [rx1, ry1] = transformGencadPoint(x1, y1, ccwRot, mirrorX, mirrorY);
+        const [rx2, ry2] = transformGencadPoint(x2, y2, ccwRot, mirrorX, mirrorY);
+        silkBucket.lines.push([
+          roundNum(cxWorld + rx1),
+          roundNum(cyWorld + ry1),
+          roundNum(cxWorld + rx2),
+          roundNum(cyWorld + ry2),
+          0.12,
+          0,
+        ]);
       }
       for (const [cx, cy, r] of shape.circles) {
-        const [rx, ry] = rotatePointCcw(cx, cy, ccwRot, mirrorX);
-        const sx = rc.x + rx + r, sy = rc.y + ry;
-        const pts = [[roundNum(sx), roundNum(sy)], ...interpolateArc(sx, sy, sx, sy, rc.x + rx, rc.y + ry, false, 20.0)];
+        const [rx, ry] = transformGencadPoint(cx, cy, ccwRot, mirrorX, mirrorY);
+        const pts = interpolateGencadArc(
+          cxWorld + rx + r,
+          cyWorld + ry,
+          cxWorld + rx + r,
+          cyWorld + ry,
+          cxWorld + rx,
+          cyWorld + ry,
+          false,
+          20.0
+        );
         for (let k = 0; k < pts.length - 1; k++) {
           silkBucket.lines.push([roundNum(pts[k][0]), roundNum(pts[k][1]), roundNum(pts[k + 1][0]), roundNum(pts[k + 1][1]), 0.12, 0]);
         }
       }
 
       for (const sp of shape.pins) {
-        const [rx, ry] = rotatePointCcw(sp.x, sp.y, ccwRot, mirrorX);
-        const wx = roundNum(rc.x + rx);
-        const wy = roundNum(rc.y + ry);
+        const [rx, ry] = transformGencadPoint(sp.x, sp.y, ccwRot, mirrorX, mirrorY);
+        const wx = roundNum(cxWorld + rx);
+        const wy = roundNum(cyWorld + ry);
         const netName = compPinNet.get(`${rc.refdes}\0${sp.pin}`) || '';
         const netIdx = netName ? netReg.getOrAdd(netName) : 0;
         pinsOut.push({ pin: sp.pin, x: wx, y: wy, net: netName });
         if (netName && !compNets.includes(netName)) compNets.push(netName);
 
+        const spMirror = parseGencadMirrorFlags(sp.mirror);
         const ps = padstacks.get(sp.padRef);
-        const emitOnePad = (pdef, lyrRaw, padRot) => {
+        const emitOnePad = (pdef, lyrRaw, padRot, padMirrorRaw) => {
           if (!pdef) return;
-          let targetLyr = String(lyrRaw || sp.layer || 'TOP').toUpperCase();
-          if (side === 'bot' && targetLyr === 'TOP') targetLyr = 'BOTTOM';
-          else if (side === 'bot' && targetLyr === 'BOTTOM') targetLyr = 'TOP';
+          let targetLyr = String(lyrRaw || sp.layer || stackupTop).toUpperCase();
+          if (side === 'bot') {
+            targetLyr = flipGencadLayerSide(targetLyr, stackupTop, stackupBot);
+          }
+          const buckets = resolveLayerBuckets(targetLyr);
+          if (!buckets.length) return;
+
+          // Transform local pad (ox, oy) -> padstack -> pin -> shape -> component world
+          const ppMirror = parseGencadMirrorFlags(padMirrorRaw);
+          const [p1x, p1y] = transformGencadPoint(pdef.ox || 0, pdef.oy || 0, padRot || 0, ppMirror.mirrorX, ppMirror.mirrorY);
+          const [p2x, p2y] = transformGencadPoint(p1x, p1y, sp.rot || 0, spMirror.mirrorX, spMirror.mirrorY);
+          const [prx, pry] = transformGencadPoint(sp.x + p2x, sp.y + p2y, ccwRot, mirrorX, mirrorY);
+          const padWx = roundNum(cxWorld + prx);
+          const padWy = roundNum(cyWorld + pry);
+
           const st = pdef.t === 'c' ? 0 : pdef.t === 'r' ? 1 : 2;
-          const totalCcw = ccwRot + (sp.rot || 0) + (padRot || 0);
+          const localRot = (sp.rot || 0) + (padRot || 0);
+          const totalCcw = ccwRot + (mirrorX !== mirrorY ? -localRot : localRot);
           const padCwRot = roundNum((-totalCcw % 360 + 360) % 360, 1);
-          getLayerBucket(targetLyr).pads.push([wx, wy, st, pdef.w, pdef.h, padCwRot, netIdx, 0]);
+
+          for (const b of buckets) {
+            b.pads.push([padWx, padWy, st, pdef.w, pdef.h, padCwRot, netIdx, 0]);
+          }
           const hw = pdef.w * 0.5;
           const hh = pdef.h * 0.5;
           const padR = Math.max(hw, hh);
-          pMinX = Math.min(pMinX, wx - padR);
-          pMaxX = Math.max(pMaxX, wx + padR);
-          pMinY = Math.min(pMinY, wy - padR);
-          pMaxY = Math.max(pMaxY, wy + padR);
+          pMinX = Math.min(pMinX, padWx - padR);
+          pMaxX = Math.max(pMaxX, padWx + padR);
+          pMinY = Math.min(pMinY, padWy - padR);
+          pMaxY = Math.max(pMaxY, padWy + padR);
         };
 
         if (ps) {
           for (const pp of ps.pads) {
-            emitOnePad(padDefs.get(pp.padName), pp.layer, pp.rot);
+            emitOnePad(padDefs.get(pp.padName), pp.layer, pp.rot, pp.mirror);
           }
           if (ps.drill > 0) {
             drillPads.push([wx, wy, 0, roundNum(ps.drill), roundNum(ps.drill), 0, netIdx, 0]);
@@ -2366,7 +2955,7 @@ async function parseGencadFile(file) {
         } else {
           const pdef = padDefs.get(sp.padRef);
           if (pdef) {
-            emitOnePad(pdef, sp.layer, 0);
+            emitOnePad(pdef, sp.layer, 0, '0');
             if (pdef.drill > 0) {
               drillPads.push([wx, wy, 0, roundNum(pdef.drill), roundNum(pdef.drill), 0, netIdx, 0]);
             }
@@ -2385,13 +2974,23 @@ async function parseGencadFile(file) {
         [shape.minX - padMargin, shape.maxY + padMargin],
       ];
       poly = corners.map(([lx, ly]) => {
-        const [rx, ry] = rotatePointCcw(lx, ly, ccwRot, mirrorX);
-        return [roundNum(rc.x + rx), roundNum(rc.y + ry)];
+        const [rx, ry] = transformGencadPoint(lx, ly, ccwRot, mirrorX, mirrorY);
+        return [roundNum(cxWorld + rx), roundNum(cyWorld + ry)];
       });
     } else if (Number.isFinite(pMinX)) {
-      poly = [[roundNum(pMinX), roundNum(pMinY)], [roundNum(pMaxX), roundNum(pMinY)], [roundNum(pMaxX), roundNum(pMaxY)], [roundNum(pMinX), roundNum(pMaxY)]];
+      poly = [
+        [roundNum(pMinX), roundNum(pMinY)],
+        [roundNum(pMaxX), roundNum(pMinY)],
+        [roundNum(pMaxX), roundNum(pMaxY)],
+        [roundNum(pMinX), roundNum(pMaxY)],
+      ];
     } else {
-      poly = [[roundNum(rc.x - 0.5), roundNum(rc.y - 0.5)], [roundNum(rc.x + 0.5), roundNum(rc.y - 0.5)], [roundNum(rc.x + 0.5), roundNum(rc.y + 0.5)], [roundNum(rc.x - 0.5), roundNum(rc.y + 0.5)]];
+      poly = [
+        [roundNum(cxWorld - 0.5), roundNum(cyWorld - 0.5)],
+        [roundNum(cxWorld + 0.5), roundNum(cyWorld - 0.5)],
+        [roundNum(cxWorld + 0.5), roundNum(cyWorld + 0.5)],
+        [roundNum(cxWorld - 0.5), roundNum(cyWorld + 0.5)],
+      ];
     }
     const xs = poly.map((p) => p[0]);
     const ys = poly.map((p) => p[1]);
@@ -2401,8 +3000,8 @@ async function parseGencadFile(file) {
     components.push({
       refdes: rc.refdes,
       side,
-      x: roundNum(rc.x),
-      y: roundNum(rc.y),
+      x: roundNum(cxWorld),
+      y: roundNum(cyWorld),
       rot: cwRot,
       pkg: pkgName,
       part: partVal,
@@ -2434,45 +3033,65 @@ async function parseGencadFile(file) {
     }
   }
 
-  // Sort copper layers: TOP, INNER-* (numeric), BOTTOM
-  const copperKeys = Array.from(routeLayers.keys()).sort((a, b) => {
-    const rank = (k) => {
-      if (k === 'TOP' || k === 'F.CU' || k === 'L1') return 0;
-      if (k === 'BOTTOM' || k === 'B.CU') return 10000;
-      const m = k.match(/(\d+)/);
-      return m ? parseInt(m[1], 10) : 500;
-    };
-    return rank(a) - rank(b);
-  });
+  // Emit layers in canonical stackup order:
+  // Top non-copper -> Copper stackup -> Bottom non-copper -> Other document -> Drill
+  const hasGeom = (b) => b && (b.pads.length || b.lines.length || b.arcs.length || b.polys.length);
+  const emittedCopperKeys = copperStackup.filter((ck) => hasGeom(copperBuckets.get(ck)));
+  const topCopperName = emittedCopperKeys[0] || '';
+  const botCopperName = emittedCopperKeys.length >= 2 ? emittedCopperKeys[emittedCopperKeys.length - 1] : '';
 
-  const topCopperName = copperKeys[0] || '';
-  const botCopperName = copperKeys.length >= 2 ? copperKeys[copperKeys.length - 1] : '';
   const layersOut = [];
-  let copperIdx = 0;
+  let docColorIdx = 0;
 
-  if (silkTop.lines.length) {
+  const pushNonCopperLayer = (b) => {
+    if (!hasGeom(b)) return;
+    let color;
+    let labelSuffix;
+    if (b.group === 'solder_mask') {
+      color = b.side === 'bot' ? (MISC_LAYER_COLORS.smb || '#15AABF') : (MISC_LAYER_COLORS.smt || '#74B816');
+      labelSuffix = 'Solder Mask';
+    } else if (b.group === 'solder_paste') {
+      color = b.side === 'bot' ? (MISC_LAYER_COLORS.spb || '#FF6B6B') : (MISC_LAYER_COLORS.spt || '#FAB005');
+      labelSuffix = 'Solder Paste';
+    } else if (b.group === 'silk_screen') {
+      color = b.side === 'bot' ? (MISC_LAYER_COLORS.silk_bottom || '#94a3b8') : (MISC_LAYER_COLORS.silk_top || '#e2e8f0');
+      labelSuffix = 'Silk Screen';
+    } else {
+      color = DOC_LAYER_PALETTE[docColorIdx % DOC_LAYER_PALETTE.length];
+      docColorIdx++;
+      labelSuffix = 'Document';
+    }
     layersOut.push({
-      name: silkTop.name,
-      label: 'SILKSCREEN_TOP (Silk Screen)',
-      type: 'SILK_SCREEN',
-      group: 'silk_screen',
-      side: 'top',
-      color: MISC_LAYER_COLORS.silk_top || '#e2e8f0',
+      name: b.name,
+      label: `${b.name} (${labelSuffix})`,
+      type: b.type,
+      group: b.group,
+      side: b.side,
+      color,
       start_layer: '',
       end_layer: '',
-      pads: [],
-      lines: silkTop.lines,
-      arcs: [],
-      polys: [],
+      pads: b.pads,
+      lines: b.lines,
+      arcs: b.arcs,
+      polys: b.polys,
     });
-  }
+  };
 
-  for (const ck of copperKeys) {
-    const b = routeLayers.get(ck);
-    if (!b.pads.length && !b.lines.length && !b.arcs.length && !b.polys.length) continue;
+  const nonCopperList = Array.from(nonCopperBuckets.values()).filter(hasGeom);
+  const topNonCopperOrder = { solder_paste: 0, solder_mask: 1, silk_screen: 2, document: 3 };
+  const botNonCopperOrder = { silk_screen: 0, solder_mask: 1, solder_paste: 2, document: 3 };
+
+  nonCopperList
+    .filter((b) => b.side === 'top')
+    .sort((a, b) => (topNonCopperOrder[a.group] ?? 9) - (topNonCopperOrder[b.group] ?? 9))
+    .forEach(pushNonCopperLayer);
+
+  let copperIdx = 0;
+  for (const ck of emittedCopperKeys) {
+    const b = copperBuckets.get(ck);
     const color = COPPER_COLORS[copperIdx % COPPER_COLORS.length];
     copperIdx++;
-    const side = ck === topCopperName ? 'top' : ck === botCopperName ? 'bot' : 'inner';
+    const side = ck === stackupTop ? 'top' : ck === stackupBot ? 'bot' : 'inner';
     layersOut.push({
       name: ck,
       label: `${ck} (Copper L${copperIdx})`,
@@ -2489,22 +3108,14 @@ async function parseGencadFile(file) {
     });
   }
 
-  if (silkBot.lines.length) {
-    layersOut.push({
-      name: silkBot.name,
-      label: 'SILKSCREEN_BOTTOM (Silk Screen)',
-      type: 'SILK_SCREEN',
-      group: 'silk_screen',
-      side: 'bot',
-      color: MISC_LAYER_COLORS.silk_bottom || '#94a3b8',
-      start_layer: '',
-      end_layer: '',
-      pads: [],
-      lines: silkBot.lines,
-      arcs: [],
-      polys: [],
-    });
-  }
+  nonCopperList
+    .filter((b) => b.side === 'bot')
+    .sort((a, b) => (botNonCopperOrder[a.group] ?? 9) - (botNonCopperOrder[b.group] ?? 9))
+    .forEach(pushNonCopperLayer);
+
+  nonCopperList
+    .filter((b) => b.side !== 'top' && b.side !== 'bot')
+    .forEach(pushNonCopperLayer);
 
   if (drillPads.length) {
     layersOut.push({
