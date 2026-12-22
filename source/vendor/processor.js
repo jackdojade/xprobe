@@ -195,15 +195,9 @@ function isGerberFileName(name) {
 }
 
 function isPnpFileName(name) {
-  const low = String(name || '').toLowerCase();
-  if (/\.(pos|cpl|xy)$/i.test(low)) return true;
-  if (/\.csv$/i.test(low)) {
-    const isBomOrNet = /(?:^|[^a-z0-9])(bom|bill.?of.?materials|netlist)(?:[^a-z0-9]|$)/i.test(low);
-    const isExplicitPnp = /(?:^|[^a-z0-9])(pnp|pos|cpl|pick|place|placement|centroid|xy)(?:[^a-z0-9]|$)/i.test(low);
-    if (isBomOrNet && !isExplicitPnp) return false;
-    return true;
-  }
-  return false;
+  const s = String(name || '').toLowerCase();
+  if (/\.(pos|cpl|xy)$/i.test(s)) return true;
+  return /\.csv$/i.test(s) && (!/(?:^|[^a-z0-9])(bom|bill.?of.?materials|netlist)(?:[^a-z0-9]|$)/i.test(s) || /(?:^|[^a-z0-9])(pnp|pos|cpl|pick|place|placement|centroid|xy)(?:[^a-z0-9]|$)/i.test(s));
 }
 
 function isGencadFileName(name) {
@@ -3306,23 +3300,15 @@ function evaluateGerberMacro(macroLines, params, scale) {
     if (y < minY) minY = y;
     if (y > maxY) maxY = y;
   };
-  const rotExpand = (x, y, rotDeg) => {
-    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
-    if (!rotDeg) {
-      expand(x, y);
-      return;
-    }
-    const rad = (rotDeg * Math.PI) / 180;
-    const c = Math.cos(rad);
-    const s = Math.sin(rad);
-    expand(x * c - y * s, x * s + y * c);
-  };
-  const rotPoint = (x, y, rotDeg) => {
-    if (!rotDeg) return [x, y];
-    const rad = (rotDeg * Math.PI) / 180;
-    const c = Math.cos(rad);
-    const s = Math.sin(rad);
+  const rotPoint = (x, y, deg) => {
+    if (!deg) return [x, y];
+    const r = (deg * Math.PI) / 180, c = Math.cos(r), s = Math.sin(r);
     return [x * c - y * s, x * s + y * c];
+  };
+  const rotExpand = (x, y, deg) => {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    const [rx, ry] = rotPoint(x, y, deg);
+    expand(rx, ry);
   };
   for (const raw of macroLines) {
     const ln = raw.trim();
@@ -3399,17 +3385,12 @@ function evaluateGerberMacro(macroLines, params, scale) {
   if (!Number.isFinite(minX) || !Number.isFinite(maxX) || !Number.isFinite(minY) || !Number.isFinite(maxY)) {
     return { st: 0, w: 0.3, h: 0.3, ox: 0, oy: 0 };
   }
-  const MAX_GERBER_APER_MM = 500;
-  const rawW = Math.max((maxX - minX) * scale, 0.05);
-  const rawH = Math.max((maxY - minY) * scale, 0.05);
-  const w = roundNum(Number.isFinite(rawW) ? Math.min(rawW, MAX_GERBER_APER_MM) : 0.3);
-  const h = roundNum(Number.isFinite(rawH) ? Math.min(rawH, MAX_GERBER_APER_MM) : 0.3);
-  const rawOx = ((minX + maxX) * 0.5) * scale;
-  const rawOy = ((minY + maxY) * 0.5) * scale;
-  const ox = Number.isFinite(rawOx) ? roundNum(Math.min(Math.max(rawOx, -MAX_GERBER_APER_MM), MAX_GERBER_APER_MM)) : 0;
-  const oy = Number.isFinite(rawOy) ? roundNum(Math.min(Math.max(rawOy, -MAX_GERBER_APER_MM), MAX_GERBER_APER_MM)) : 0;
-  const st = hasCircle && hasPoly ? 2 : hasCircle && !hasPoly ? 0 : 1;
-  return { st, w, h, ox, oy };
+  const M = 500;
+  const clampD = (v) => roundNum(Number.isFinite(v) ? Math.min(Math.max(v, 0.05), M) : 0.3);
+  const clampO = (v) => (Number.isFinite(v) ? roundNum(Math.min(Math.max(v, -M), M)) : 0);
+  const w = clampD((maxX - minX) * scale), h = clampD((maxY - minY) * scale);
+  const ox = clampO(((minX + maxX) * 0.5) * scale), oy = clampO(((minY + maxY) * 0.5) * scale);
+  return { st: hasCircle && hasPoly ? 2 : hasCircle && !hasPoly ? 0 : 1, w, h, ox, oy };
 }
 
 function classifyGerberLayer(fileName, tfFunction) {
@@ -3432,6 +3413,10 @@ function classifyGerberLayer(fileName, tfFunction) {
     if (f0 === 'soldermask') return { group: 'solder_mask', type: 'SOLDER_MASK', side: f1 === 'bot' ? 'bot' : 'top', order: f1 === 'bot' ? 210 : -10, isProfile: false };
     if (f0 === 'paste') return { group: 'solder_paste', type: 'SOLDER_PASTE', side: f1 === 'bot' ? 'bot' : 'top', order: f1 === 'bot' ? 220 : -20, isProfile: false };
     if (f0 === 'legend') return { group: 'silk_screen', type: 'SILK_SCREEN', side: f1 === 'bot' ? 'bot' : 'top', order: f1 === 'bot' ? 230 : -30, isProfile: false };
+    if (f0 === 'component') {
+      const side = f2 === 'bot' || (!f2 && f1 === 'bot') ? 'bot' : 'top';
+      return { group: 'component', type: 'COMPONENT', side, order: side === 'bot' ? 240 : -40, isProfile: false };
+    }
     if (f0 === 'plated' || f0 === 'nonplated') return { group: 'drill', type: 'DRILL', side: 'both', order: 500, isProfile: false };
     const side = f1 === 'top' ? 'top' : f1 === 'bot' ? 'bot' : 'both';
     return { group: 'document', type: 'DOCUMENT', side, order: 700, isProfile: false };
@@ -3476,11 +3461,11 @@ function parseExcellonDrill(text) {
     const sign = raw.startsWith('-') ? -1 : 1;
     const digits = raw.replace(/^[+-]/, '');
     if (!digits) return 0;
-    if (trailingZero) {
-      return sign * (parseInt(digits, 10) / Math.pow(10, decDigits)) * scale;
-    }
-    const padded = digits.padEnd(intDigits + decDigits, '0');
-    return sign * (parseInt(padded, 10) / Math.pow(10, decDigits)) * scale;
+      return sign * (parseInt(trailingZero ? digits : digits.padEnd(intDigits + decDigits, '0'), 10) / Math.pow(10, decDigits)) * scale;
+  };
+  const pXY = (s, dx, dy) => {
+    const xm = s.match(/X([+-]?[\d.]+)/i), ym = s.match(/Y([+-]?[\d.]+)/i);
+    return [xm ? roundNum(parseCoord(xm[1])) : dx, ym ? roundNum(parseCoord(ym[1])) : dy, !!(xm || ym)];
   };
 
   for (const raw of lines) {
@@ -3491,24 +3476,18 @@ function parseExcellonDrill(text) {
       if (tfm) tfFunc = tfm[1].trim();
       if (/TA\.AperFunction,.*ViaDrill/i.test(ln)) nextAperIsVia = true;
       const ffm = ln.match(/FILE_FORMAT\s*=\s*(\d+)\s*:\s*(\d+)/i);
-      if (ffm) {
-        intDigits = Math.max(1, parseInt(ffm[1], 10));
-        decDigits = Math.max(0, parseInt(ffm[2], 10));
-      }
+      if (ffm) { intDigits = Math.max(1, +ffm[1]); decDigits = Math.max(0, +ffm[2]); }
       continue;
     }
     if (ln === 'M48') { inHeader = true; continue; }
     if (ln === '%' || ln === 'M95') { inHeader = false; continue; }
     if (/^M30\b/.test(ln)) break;
 
-    const isMetric = /^METRIC/i.test(ln) || /^M71\b/i.test(ln);
-    if (isMetric || /^INCH/i.test(ln) || /^M72\b/i.test(ln)) {
-      scale = isMetric ? 1.0 : INCH_TO_MM;
-      hasUnits = true;
-      intDigits = isMetric ? 3 : 2;
-      decDigits = isMetric ? 3 : 4;
-      const fmtM = ln.match(/(0+)\.(0+)/);
-      if (fmtM) { intDigits = fmtM[1].length; decDigits = fmtM[2].length; }
+    const isM = /^METRIC|^M71\b/i.test(ln);
+    if (isM || /^INCH|^M72\b/i.test(ln)) {
+      scale = isM ? 1.0 : INCH_TO_MM; hasUnits = true; intDigits = isM ? 3 : 2; decDigits = isM ? 3 : 4;
+      const fm = ln.match(/(0+)\.(0+)/);
+      if (fm) { intDigits = fm[1].length; decDigits = fm[2].length; }
       if (ln.includes('LZ')) trailingZero = false;
       else if (ln.includes('TZ')) trailingZero = true;
       continue;
@@ -3516,107 +3495,69 @@ function parseExcellonDrill(text) {
 
     const tDef = ln.match(/^T(\d+)[A-Z0-9.]*C([\d.]+)/i);
     if (tDef) {
-      const d = (parseFloat(tDef[2]) || 0) * (hasUnits ? scale : 1.0);
-      tools.set(parseInt(tDef[1], 10), { d: roundNum(d), isVia: nextAperIsVia });
+      tools.set(+tDef[1], { d: roundNum((parseFloat(tDef[2]) || 0) * (hasUnits ? scale : 1)), isVia: nextAperIsVia });
       nextAperIsVia = false;
       continue;
     }
     if (inHeader) continue;
 
     const tSel = ln.match(/^T(\d+)\s*$/i);
-    if (tSel) {
-      curTool = tools.get(parseInt(tSel[1], 10)) || null;
-      continue;
-    }
+    if (tSel) { curTool = tools.get(+tSel[1]) || null; continue; }
 
-    // Routed slot: [X..][Y..]G85[X..][Y..]
-    const g85Idx = ln.search(/G85/i);
-    if (g85Idx >= 0) {
-      const left = ln.slice(0, g85Idx);
-      const right = ln.slice(g85Idx + 3);
-      const lx = left.match(/X([+-]?[\d.]+)/i);
-      const ly = left.match(/Y([+-]?[\d.]+)/i);
-      const x1 = lx ? roundNum(parseCoord(lx[1])) : curX;
-      const y1 = ly ? roundNum(parseCoord(ly[1])) : curY;
-      const rx = right.match(/X([+-]?[\d.]+)/i);
-      const ry = right.match(/Y([+-]?[\d.]+)/i);
-      const x2 = rx ? roundNum(parseCoord(rx[1])) : x1;
-      const y2 = ry ? roundNum(parseCoord(ry[1])) : y1;
+    const g85 = ln.search(/G85/i);
+    if (g85 >= 0) {
+      const [x1, y1] = pXY(ln.slice(0, g85), curX, curY), [x2, y2] = pXY(ln.slice(g85 + 3), x1, y1);
       if (Number.isFinite(x2)) curX = x2;
       if (Number.isFinite(y2)) curY = y2;
-      if (curTool && curTool.d > 0 && Number.isFinite(x1) && Number.isFinite(y1) && Number.isFinite(x2) && Number.isFinite(y2)) {
-        segs.push([x1, y1, x2, y2, curTool.d, 0]);
-      }
+      if (curTool && curTool.d > 0 && Number.isFinite(x1) && Number.isFinite(y1) && Number.isFinite(x2) && Number.isFinite(y2)) segs.push([x1, y1, x2, y2, curTool.d, 0]);
       continue;
     }
 
-    const xm = ln.match(/X([+-]?[\d.]+)/i);
-    const ym = ln.match(/Y([+-]?[\d.]+)/i);
-    if (xm || ym) {
-      const x = xm ? roundNum(parseCoord(xm[1])) : curX;
-      const y = ym ? roundNum(parseCoord(ym[1])) : curY;
+    const [x, y, has] = pXY(ln, curX, curY);
+    if (has) {
       if (Number.isFinite(x)) curX = x;
       if (Number.isFinite(y)) curY = y;
-      if (curTool && curTool.d > 0 && Number.isFinite(x) && Number.isFinite(y)) {
-        pads.push([x, y, 0, curTool.d, curTool.d, 0, 0, curTool.isVia ? 1 : 0]);
-      }
+      if (curTool && curTool.d > 0 && Number.isFinite(x) && Number.isFinite(y)) pads.push([x, y, 0, curTool.d, curTool.d, 0, 0, curTool.isVia ? 1 : 0]);
     }
   }
   return { tfFunc, pads, lines: segs, arcs: [], polys: [] };
 }
 
 function resolveGerberArcCenter(sx, sy, ex, ey, offI, offJ, cw, isMultiQuad) {
-  if (isMultiQuad) {
-    return [sx + offI, sy + offJ];
-  }
-  const ai = Math.abs(offI);
-  const aj = Math.abs(offJ);
-  const candidates = [
-    [sx + ai, sy + aj],
-    [sx + ai, sy - aj],
-    [sx - ai, sy + aj],
-    [sx - ai, sy - aj],
-  ];
-  let best = candidates[0];
-  let bestInQuad = false;
-  let bestErr = Infinity;
-  let bestSweep = Infinity;
-  for (let k = 0; k < candidates.length; k++) {
-    const cx = candidates[k][0];
-    const cy = candidates[k][1];
-    const rStart = Math.hypot(sx - cx, sy - cy);
-    const rEnd = Math.hypot(ex - cx, ey - cy);
-    const rErr = Math.abs(rStart - rEnd);
-    const a0 = Math.atan2(sy - cy, sx - cx);
-    const a1 = Math.atan2(ey - cy, ex - cx);
-    let sweep = cw ? (a0 - a1) : (a1 - a0);
-    while (sweep < -1e-6) sweep += 2 * Math.PI;
-    while (sweep >= 2 * Math.PI - 1e-6) sweep -= 2 * Math.PI;
-    const inQuad = sweep <= Math.PI * 0.5 + 1e-3;
-    if (
-      (inQuad && !bestInQuad) ||
-      (inQuad === bestInQuad && (rErr < bestErr - 1e-6 || (Math.abs(rErr - bestErr) <= 1e-6 && sweep < bestSweep)))
-    ) {
-      best = candidates[k];
-      bestInQuad = inQuad;
-      bestErr = rErr;
-      bestSweep = sweep;
+  if (isMultiQuad) return [sx + offI, sy + offJ];
+  const ai = Math.abs(offI), aj = Math.abs(offJ);
+  const cands = [[sx + ai, sy + aj], [sx + ai, sy - aj], [sx - ai, sy + aj], [sx - ai, sy - aj]];
+  let best = cands[0], bQ = false, bErr = Infinity, bSw = Infinity;
+  for (let k = 0; k < 4; k++) {
+    const [cx, cy] = cands[k];
+    const rErr = Math.abs(Math.hypot(sx - cx, sy - cy) - Math.hypot(ex - cx, ey - cy));
+    const a0 = Math.atan2(sy - cy, sx - cx), a1 = Math.atan2(ey - cy, ex - cx);
+    let sw = cw ? a0 - a1 : a1 - a0;
+    while (sw < -1e-6) sw += 2 * Math.PI;
+    while (sw >= 2 * Math.PI - 1e-6) sw -= 2 * Math.PI;
+    const inQ = sw <= Math.PI * 0.5 + 1e-3;
+    if ((inQ && !bQ) || (inQ === bQ && (rErr < bErr - 1e-6 || (Math.abs(rErr - bErr) <= 1e-6 && sw < bSw)))) {
+      best = cands[k]; bQ = inQ; bErr = rErr; bSw = sw;
     }
   }
   return best;
 }
 
-function parseSingleGerber(text, netReg, x2CompMap) {
+function parseSingleGerber(text, netReg, x2CompMap = null) {
   let scale = 1.0; // default mm
   let xInt = 4, xDec = 6, yInt = 4, yDec = 6;
   let zeroMode = 'L'; // L = omit leading zeros, T = omit trailing zeros
   let absMode = true;
-  let tfFunc = '';
+
+  // Gerber X2/X3 attribute dictionaries: file (TF), aperture (TA), and object (TO)
+  const fileAttrs = new Map();
+  const aperAttrs = new Map();
+  const objAttrs = new Map();
+  const layerComps = x2CompMap || new Map();
 
   const macros = new Map();
   const apertures = new Map();
   let curAper = null;
-  let nextAperIsVia = false;
   let darkPolarity = true;
   let polarityFlip = false;
   let aperMirrorX = false;
@@ -3632,11 +3573,10 @@ function parseSingleGerber(text, netReg, x2CompMap) {
   let curX = 0, curY = 0;
   let lastD = 2;
   let curNetIdx = 0;
+  let curNetNames = [];
   let curObjComp = '';
   let curObjPin = '';
-  let curObjCompRot = NaN;
-  let curObjCompPkg = '';
-  let curObjCompVal = '';
+  let curObjCompDirect = '';
 
   const pads = [];
   const segs = [];
@@ -3644,37 +3584,19 @@ function parseSingleGerber(text, netReg, x2CompMap) {
   const polys = [];
   const profileRaw = [];
 
-  const MAX_GERBER_APER_MM = 500;
-  const MAX_AB_DEPTH = 8;
-  const MAX_SR_REPEATS = 4096;
-  const MAX_GERBER_PRIMITIVES = 250000;
-  let emittedPrimitives = 0;
-  let abDepth = 0;
-
-  const matMul = (m1, m2) => [
-    m1[0] * m2[0] + m1[2] * m2[1],
-    m1[1] * m2[0] + m1[3] * m2[1],
-    m1[0] * m2[2] + m1[2] * m2[3],
-    m1[1] * m2[2] + m1[3] * m2[3],
-    m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
-    m1[1] * m2[4] + m1[3] * m2[5] + m1[5],
+  const MAX_APER = 500, MAX_AB_DEPTH = 8, MAX_SR = 4096, MAX_PRIMS = 250000;
+  let nPrims = 0, abDepth = 0;
+  const matMul = (a, b) => [
+    a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1],
+    a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3],
+    a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5],
   ];
-  const matApply = (m, x, y) => [
-    m[0] * x + m[2] * y + m[4],
-    m[1] * x + m[3] * y + m[5],
-  ];
-  const matScaleMag = (m) => {
-    const sx = Math.hypot(m[0], m[1]);
-    return Number.isFinite(sx) && sx > 1e-6 ? sx : 1.0;
-  };
+  const matApply = (m, x, y) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+  const matScaleMag = (m) => { const s = Math.hypot(m[0], m[1]); return Number.isFinite(s) && s > 1e-6 ? s : 1; };
   const matDet = (m) => m[0] * m[3] - m[1] * m[2];
   const matRotDeg = (m) => (Math.atan2(m[1], m[0]) * 180) / Math.PI;
-  const isEffectiveDark = () => (polarityFlip ? !darkPolarity : darkPolarity);
-
-  const clampAperDim = (v, minVal = 0) => {
-    if (!Number.isFinite(v)) return minVal;
-    return roundNum(Math.min(Math.max(Math.abs(v), minVal), MAX_GERBER_APER_MM));
-  };
+  const isEffDark = () => (polarityFlip ? !darkPolarity : darkPolarity);
+  const clampAperDim = (v, minV = 0) => (Number.isFinite(v) ? roundNum(Math.min(Math.max(Math.abs(v), minV), MAX_APER)) : minV);
 
   const parseGerberCoord = (raw, intD, decD) => {
     if (!raw) return NaN;
@@ -3689,101 +3611,179 @@ function parseSingleGerber(text, netReg, x2CompMap) {
     return sign * (parseInt(digits, 10) / Math.pow(10, decD)) * scale;
   };
 
+  const parseNetList = (rawVal) => {
+    if (!rawVal) return [];
+    const out = [];
+    for (const part of String(rawVal).split(',')) {
+      const name = part.trim();
+      if (!name || name === '$NONE$' || name.toUpperCase() === 'N/C') continue;
+      if (!out.includes(name)) out.push(name);
+    }
+    return out;
+  };
+
+  const syncDerivedObjState = () => {
+    const nAttr = objAttrs.get('.N');
+    curNetNames = nAttr ? nAttr.names : [];
+    curNetIdx = nAttr ? nAttr.firstIdx : 0;
+    const pAttr = objAttrs.get('.P');
+    const cAttr = objAttrs.get('.C') || '';
+    curObjCompDirect = cAttr;
+    curObjComp = (pAttr && pAttr.comp) || cAttr;
+    curObjPin = (pAttr && pAttr.pin) || '';
+  };
+
+  const ensureLayerComp = (refdes) => {
+    if (!refdes || isUnsafeKey(refdes)) return null;
+    let cObj = layerComps.get(refdes);
+    if (!cObj) {
+      cObj = {
+        refdes,
+        pins: new Map(),
+        nets: new Set(),
+        minX: Infinity,
+        minY: Infinity,
+        maxX: -Infinity,
+        maxY: -Infinity,
+        hasCentroid: false,
+        cx: NaN,
+        cy: NaN,
+        firstFlashX: NaN,
+        firstFlashY: NaN,
+        rot: null,
+        mfr: '',
+        mpn: '',
+        val: '',
+        mnt: '',
+        ftp: '',
+        hgt: '',
+        sup: '',
+      };
+      layerComps.set(refdes, cObj);
+    }
+    return cObj;
+  };
+
+  const applyCompObjAttrs = (cObj) => {
+    const rotRaw = objAttrs.get('.CRot');
+    if (rotRaw !== undefined && rotRaw !== '') {
+      const rotVal = parseFloat(rotRaw);
+      if (Number.isFinite(rotVal)) cObj.rot = roundNum(rotVal, 2);
+    }
+    const mfr = objAttrs.get('.CMfr');
+    if (mfr) cObj.mfr = mfr;
+    const mpn = objAttrs.get('.CMPN');
+    if (mpn) cObj.mpn = mpn;
+    const val = objAttrs.get('.CVal');
+    if (val) cObj.val = val;
+    const mnt = objAttrs.get('.CMnt');
+    if (mnt) cObj.mnt = mnt;
+    const ftp = objAttrs.get('.CFtp');
+    if (ftp) cObj.ftp = ftp;
+    const hgt = objAttrs.get('.CHgt');
+    if (hgt) cObj.hgt = hgt;
+    const sup = objAttrs.get('.CSup');
+    if (sup) cObj.sup = sup;
+  };
+
   const handleAttr = (attrStr) => {
     const s = attrStr.replace(/\*$/, '').trim();
-    if (s.startsWith('TF.FileFunction,')) {
-      tfFunc = s.slice('TF.FileFunction,'.length).trim();
-    } else if (s.startsWith('TA.AperFunction,')) {
-      if (/ViaPad/i.test(s)) nextAperIsVia = true;
-    } else if (s === 'TD' || s === 'TD.AperFunction') {
-      nextAperIsVia = false;
-      if (s === 'TD') {
-        curNetIdx = 0;
-        curObjComp = '';
-        curObjPin = '';
-        curObjCompRot = NaN;
-        curObjCompPkg = '';
-        curObjCompVal = '';
+    if (!s) return;
+    const prefix = s.slice(0, 2);
+    if (prefix === 'TD') {
+      const key = s.slice(2).trim();
+      if (!key) {
+        aperAttrs.clear();
+        objAttrs.clear();
+      } else {
+        aperAttrs.delete(key);
+        objAttrs.delete(key);
       }
-    } else if (s.startsWith('TO.N,')) {
-      const netName = s.slice(5).trim();
-      curNetIdx = netReg ? netReg.getOrAdd(netName) : 0;
-    } else if (s.startsWith('TO.C,')) {
-      curObjComp = s.slice(5).trim();
-    } else if (s.startsWith('TO.CRot,')) {
-      const rVal = parseFloat(s.slice(8).trim());
-      if (Number.isFinite(rVal)) curObjCompRot = rVal;
-    } else if (s.startsWith('TO.CFtp,')) {
-      curObjCompPkg = s.slice(8).trim();
-    } else if (s.startsWith('TO.CVal,')) {
-      curObjCompVal = s.slice(8).trim();
-    } else if (s.startsWith('TO.P,')) {
-      const pParts = s.slice(5).split(',');
-      curObjComp = (pParts[0] || '').trim();
-      curObjPin = (pParts[1] || '').trim();
-    } else if (s === 'TD.N') {
-      curNetIdx = 0;
-    } else if (s === 'TD.C') {
-      curObjComp = '';
-      curObjCompRot = NaN;
-      curObjCompPkg = '';
-      curObjCompVal = '';
-    } else if (s === 'TD.CRot') {
-      curObjCompRot = NaN;
-    } else if (s === 'TD.CFtp') {
-      curObjCompPkg = '';
-    } else if (s === 'TD.CVal') {
-      curObjCompVal = '';
-    } else if (s === 'TD.P') {
-      curObjPin = '';
+      syncDerivedObjState();
+      return;
+    }
+
+    const commaIdx = s.indexOf(',');
+    const key = (commaIdx >= 0 ? s.slice(2, commaIdx) : s.slice(2)).trim();
+    const val = commaIdx >= 0 ? s.slice(commaIdx + 1).trim() : '';
+    if (!key) return;
+
+    if (prefix === 'TF') {
+      fileAttrs.set(key, val);
+    } else if (prefix === 'TA') {
+      aperAttrs.set(key, val);
+    } else if (prefix === 'TO') {
+      if (key === '.N') {
+        const names = parseNetList(val);
+        let firstIdx = 0;
+        for (let i = 0; i < names.length; i++) {
+          const idx = netReg ? netReg.getOrAdd(names[i]) : 0;
+          if (!firstIdx && idx > 0) firstIdx = idx;
+        }
+        objAttrs.set('.N', { names, firstIdx });
+      } else if (key === '.P') {
+        const pParts = val.split(',');
+        objAttrs.set('.P', {
+          comp: (pParts[0] || '').trim(),
+          pin: (pParts[1] || '').trim(),
+        });
+      } else {
+        objAttrs.set(key, val);
+      }
+      syncDerivedObjState();
     }
   };
 
-  const attachClearContour = (holePts) => {
-    if (!polys.length || holePts.length < 3) return;
-    const len = holePts.length;
-    const effLen = (len > 3 && holePts[0][0] === holePts[len - 1][0] && holePts[0][1] === holePts[len - 1][1]) ? len - 1 : len;
-    let sumX = 0, sumY = 0;
-    let hMinX = Infinity, hMinY = Infinity, hMaxX = -Infinity, hMaxY = -Infinity;
-    for (let k = 0; k < effLen; k++) {
-      const hx = holePts[k][0], hy = holePts[k][1];
-      sumX += hx;
-      sumY += hy;
-      if (hx < hMinX) hMinX = hx;
-      if (hx > hMaxX) hMaxX = hx;
-      if (hy < hMinY) hMinY = hy;
-      if (hy > hMaxY) hMaxY = hy;
+  const addCompPts = (pts, doRound) => {
+    if (!curObjCompDirect) return;
+    const cObj = ensureLayerComp(curObjCompDirect);
+    if (!cObj) return;
+    applyCompObjAttrs(cObj);
+    for (let k = 0; k < pts.length; k++) {
+      const px = doRound ? roundNum(pts[k][0]) : pts[k][0];
+      const py = doRound ? roundNum(pts[k][1]) : pts[k][1];
+      if (px < cObj.minX) cObj.minX = px;
+      if (px > cObj.maxX) cObj.maxX = px;
+      if (py < cObj.minY) cObj.minY = py;
+      if (py > cObj.maxY) cObj.maxY = py;
     }
-    const cx = sumX / effLen;
-    const cy = sumY / effLen;
-    const p0x = holePts[0][0], p0y = holePts[0][1];
+    for (let k = 0; k < curNetNames.length; k++) cObj.nets.add(curNetNames[k]);
+  };
 
+  const ptBox = (pts, len) => {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (let k = 0; k < len; k++) {
+      const x = pts[k][0], y = pts[k][1];
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
+    }
+    return [x0, y0, x1, y1];
+  };
+
+  const attachClearContour = (hPts) => {
+    if (!polys.length || hPts.length < 3) return;
+    const nH = hPts.length;
+    const eff = nH > 3 && hPts[0][0] === hPts[nH - 1][0] && hPts[0][1] === hPts[nH - 1][1] ? nH - 1 : nH;
+    let sx = 0, sy = 0;
+    for (let k = 0; k < eff; k++) { sx += hPts[k][0]; sy += hPts[k][1]; }
+    const cx = sx / eff, cy = sy / eff, [hx0, hy0, hx1, hy1] = ptBox(hPts, eff);
     for (let pi = polys.length - 1; pi >= 0; pi--) {
-      const poly = polys[pi];
-      if (!poly || !poly.c || !poly.c.length) continue;
-      const island = poly.c.find((cnt) => cnt.i === 1 && cnt.pts && cnt.pts.length >= 3);
-      if (!island) continue;
-      const ipts = island.pts;
-      let iMinX = Infinity, iMinY = Infinity, iMaxX = -Infinity, iMaxY = -Infinity;
-      for (let k = 0; k < ipts.length; k++) {
-        const ix = ipts[k][0], iy = ipts[k][1];
-        if (ix < iMinX) iMinX = ix;
-        if (ix > iMaxX) iMaxX = ix;
-        if (iy < iMinY) iMinY = iy;
-        if (iy > iMaxY) iMaxY = iy;
-      }
-      if (hMaxX < iMinX || hMinX > iMaxX || hMaxY < iMinY || hMinY > iMaxY) continue;
-      if (pointInPoly2D(cx, cy, ipts) || pointInPoly2D(p0x, p0y, ipts)) {
-        poly.c.push({ i: 0, pts: holePts });
-      }
+      const p = polys[pi], isl = p && p.c && p.c.find((c) => c.i === 1 && c.pts && c.pts.length >= 3);
+      if (!isl) continue;
+      const [ix0, iy0, ix1, iy1] = ptBox(isl.pts, isl.pts.length);
+      if (hx1 < ix0 || hx0 > ix1 || hy1 < iy0 || hy0 > iy1) continue;
+      if (pointInPoly2D(cx, cy, isl.pts) || pointInPoly2D(hPts[0][0], hPts[0][1], isl.pts)) p.c.push({ i: 0, pts: hPts });
     }
   };
 
   const flushRegion = () => {
-    if (regionPts.length >= 3 && emittedPrimitives < MAX_GERBER_PRIMITIVES) {
-      if (isEffectiveDark()) {
+    if (regionPts.length >= 3 && nPrims < MAX_PRIMS) {
+      if (isEffDark()) {
         polys.push({ n: curNetIdx, c: [{ i: 1, pts: regionPts }] });
-        emittedPrimitives++;
+        nPrims++;
+        addCompPts(regionPts, false);
       } else {
         attachClearContour(regionPts);
       }
@@ -3792,108 +3792,54 @@ function parseSingleGerber(text, netReg, x2CompMap) {
   };
 
   const saveState = () => [curAper, darkPolarity, polarityFlip, aperMirrorX, aperMirrorY, aperRotDeg, aperScale, curMat, interpMode, multiQuad, inRegion, regionPts, curX, curY, lastD];
-  const restoreState = (st) => {
-    [curAper, darkPolarity, polarityFlip, aperMirrorX, aperMirrorY, aperRotDeg, aperScale, curMat, interpMode, multiQuad, inRegion, regionPts, curX, curY, lastD] = st;
-  };
-
-  const replayTokens = (tokens) => {
-    for (let i = 0; i < tokens.length; i++) {
-      if (emittedPrimitives >= MAX_GERBER_PRIMITIVES) break;
-      const tok = tokens[i];
-      if (tok.kind === 'ext') {
-        handleExtended(tok.block);
-      } else if (tok.kind === 'cmd') {
-        if (handleCmd(tok.cmd) === false) break;
-      }
+  const restoreState = (s) => { [curAper, darkPolarity, polarityFlip, aperMirrorX, aperMirrorY, aperRotDeg, aperScale, curMat, interpMode, multiQuad, inRegion, regionPts, curX, curY, lastD] = s; };
+  const replayTokens = (toks) => {
+    for (let i = 0; i < toks.length && nPrims < MAX_PRIMS; i++) {
+      const t = toks[i];
+      if (t.k === 0) handleExtended(t.v);
+      else if (handleCmd(t.v) === false) break;
     }
   };
 
   const handleExtended = (block) => {
-    const trimmed = block.trim();
-    if (trimmed.startsWith('FS')) {
-      const m = trimmed.match(/^FS([LT])?([AI])?X(\d)(\d)Y(\d)(\d)/i);
+    const t = block.trim();
+    if (t.startsWith('FS')) {
+      const m = t.match(/^FS([LT])?([AI])?X(\d)(\d)Y(\d)(\d)/i);
       if (m) {
         if (m[1]) zeroMode = m[1].toUpperCase();
         if (m[2]) absMode = m[2].toUpperCase() !== 'I';
-        xInt = parseInt(m[3], 10);
-        xDec = parseInt(m[4], 10);
-        yInt = parseInt(m[5], 10);
-        yDec = parseInt(m[6], 10);
+        xInt = +m[3]; xDec = +m[4]; yInt = +m[5]; yDec = +m[6];
       }
-    } else if (trimmed.startsWith('MOMM')) {
-      scale = 1.0;
-    } else if (trimmed.startsWith('MOIN')) {
-      scale = INCH_TO_MM;
-    } else if (trimmed.startsWith('LPD')) {
-      darkPolarity = true;
-    } else if (trimmed.startsWith('LPC')) {
-      darkPolarity = false;
-    } else if (trimmed.startsWith('LM')) {
-      const m = trimmed.match(/^LM(XY|YX|X|Y|N)/i);
+    } else if (t.startsWith('MOMM')) scale = 1.0;
+    else if (t.startsWith('MOIN')) scale = INCH_TO_MM;
+    else if (t.startsWith('LPD')) darkPolarity = true;
+    else if (t.startsWith('LPC')) darkPolarity = false;
+    else if (t.startsWith('LM')) {
+      const m = t.match(/^LM(XY|YX|X|Y|N)/i);
+      if (m) { const md = m[1].toUpperCase(); aperMirrorX = md.includes('X'); aperMirrorY = md.includes('Y'); }
+    } else if (t.startsWith('LR')) {
+      const m = t.match(/^LR([+-]?[\d.]+)/i), d = m ? parseFloat(m[1]) : NaN;
+      if (Number.isFinite(d)) aperRotDeg = d;
+    } else if (t.startsWith('LS')) {
+      const m = t.match(/^LS([+-]?[\d.]+)/i), s = m ? parseFloat(m[1]) : NaN;
+      if (Number.isFinite(s) && s > 0) aperScale = Math.min(Math.max(s, 1e-4), 100);
+    } else if (t.startsWith('AM')) {
+      const ps = t.slice(2).split('*').map((p) => p.trim()).filter(Boolean);
+      if (ps.length >= 2) macros.set(ps[0], ps.slice(1));
+    } else if (t.startsWith('ADD')) {
+      const m = t.match(/^ADD(\d+)([A-Za-z_][A-Za-z0-9_.-]*)(?:,([^*]+))?/);
       if (m) {
-        const mode = m[1].toUpperCase();
-        aperMirrorX = mode === 'X' || mode === 'XY' || mode === 'YX';
-        aperMirrorY = mode === 'Y' || mode === 'XY' || mode === 'YX';
+        const dc = +m[1], tn = m[2], rp = m[3] ? m[3].split(/[xX]/).map(parseFloat) : [];
+        const af = aperAttrs.get('.AperFunction') || '', iv = /^ViaPad\b/i.test(af);
+        const mkA = (st, w, h, ox = 0, oy = 0) => ({ st, w, h, ox, oy, isVia: iv, aperFunc: af });
+        let ap;
+        if (tn === 'C' || tn === 'P') { const d = clampAperDim((rp[0] || 0) * scale); ap = mkA(0, d, d); }
+        else if (tn === 'R' || tn === 'O') ap = mkA(tn === 'R' ? 1 : 2, clampAperDim((rp[0] || 0) * scale), clampAperDim((rp[1] || rp[0] || 0) * scale));
+        else if (macros.has(tn)) { const ev = evaluateGerberMacro(macros.get(tn), rp, scale); ap = mkA(ev.st, clampAperDim(ev.w, 0.05), clampAperDim(ev.h, 0.05), ev.ox || 0, ev.oy || 0); }
+        else { const d = clampAperDim((rp[0] || 0.2) * scale, 0.05); ap = mkA(0, d, d); }
+        apertures.set(dc, ap);
       }
-    } else if (trimmed.startsWith('LR')) {
-      const m = trimmed.match(/^LR([+-]?[\d.]+)/i);
-      if (m) {
-        const deg = parseFloat(m[1]);
-        if (Number.isFinite(deg)) aperRotDeg = deg;
-      }
-    } else if (trimmed.startsWith('LS')) {
-      const m = trimmed.match(/^LS([+-]?[\d.]+)/i);
-      if (m) {
-        const sf = parseFloat(m[1]);
-        if (Number.isFinite(sf) && sf > 0) {
-          aperScale = Math.min(Math.max(sf, 1e-4), 100);
-        }
-      }
-    } else if (trimmed.startsWith('AM')) {
-      const parts = trimmed.slice(2).split('*').map((p) => p.trim()).filter(Boolean);
-      if (parts.length >= 2) {
-        macros.set(parts[0], parts.slice(1));
-      }
-    } else if (trimmed.startsWith('ADD')) {
-      const m = trimmed.match(/^ADD(\d+)([A-Za-z_][A-Za-z0-9_.-]*)(?:,([^*]+))?/);
-      if (m) {
-        const dCode = parseInt(m[1], 10);
-        const typeName = m[2];
-        const rawParams = m[3] ? m[3].split(/[xX]/).map((v) => parseFloat(v)) : [];
-        let aper;
-        if (typeName === 'C') {
-          const d = clampAperDim((rawParams[0] || 0) * scale);
-          aper = { st: 0, w: d, h: d, ox: 0, oy: 0, isVia: nextAperIsVia };
-        } else if (typeName === 'R') {
-          const w = clampAperDim((rawParams[0] || 0) * scale);
-          const h = clampAperDim((rawParams[1] || rawParams[0] || 0) * scale);
-          aper = { st: 1, w, h, ox: 0, oy: 0, isVia: nextAperIsVia };
-        } else if (typeName === 'O') {
-          const w = clampAperDim((rawParams[0] || 0) * scale);
-          const h = clampAperDim((rawParams[1] || rawParams[0] || 0) * scale);
-          aper = { st: 2, w, h, ox: 0, oy: 0, isVia: nextAperIsVia };
-        } else if (typeName === 'P') {
-          const d = clampAperDim((rawParams[0] || 0) * scale);
-          aper = { st: 0, w: d, h: d, ox: 0, oy: 0, isVia: nextAperIsVia };
-        } else if (macros.has(typeName)) {
-          const ev = evaluateGerberMacro(macros.get(typeName), rawParams, scale);
-          aper = {
-            st: ev.st,
-            w: clampAperDim(ev.w, 0.05),
-            h: clampAperDim(ev.h, 0.05),
-            ox: ev.ox || 0,
-            oy: ev.oy || 0,
-            isVia: nextAperIsVia,
-          };
-        } else {
-          const d = clampAperDim((rawParams[0] || 0.2) * scale, 0.05);
-          aper = { st: 0, w: d, h: d, ox: 0, oy: 0, isVia: nextAperIsVia };
-        }
-        apertures.set(dCode, aper);
-      }
-    } else if (/^(TF|TA|TO|TD)\b/.test(trimmed)) {
-      handleAttr(trimmed);
-    }
+    } else if (/^(TF|TA|TO|TD)\b/.test(t)) handleAttr(t);
   };
 
   const handleCmd = (cmd) => {
@@ -3976,30 +3922,15 @@ function parseSingleGerber(text, netReg, x2CompMap) {
         }
       }
     } else if (op === 3 && curAper && curAper.isBlock) {
-      if (abDepth < MAX_AB_DEPTH && emittedPrimitives < MAX_GERBER_PRIMITIVES) {
-        const sx = aperMirrorX ? -aperScale : aperScale;
-        const sy = aperMirrorY ? -aperScale : aperScale;
-        const rad = (aperRotDeg * Math.PI) / 180;
-        const cs = Math.cos(rad);
-        const sn = Math.sin(rad);
-        const flashMat = [cs * sx, sn * sx, -sn * sy, cs * sy, nx, ny];
-        const nextMat = matMul(curMat, flashMat);
-        const nextFlip = !isEffectiveDark();
-        const saved = saveState();
+      if (abDepth < MAX_AB_DEPTH && nPrims < MAX_PRIMS) {
+        const sx = aperMirrorX ? -aperScale : aperScale, sy = aperMirrorY ? -aperScale : aperScale;
+        const r = (aperRotDeg * Math.PI) / 180, cs = Math.cos(r), sn = Math.sin(r);
+        const nextMat = matMul(curMat, [cs * sx, sn * sx, -sn * sy, cs * sy, nx, ny]);
+        const nextFlip = !isEffDark(), saved = saveState();
         abDepth++;
         try {
-          curMat = nextMat;
-          polarityFlip = nextFlip;
-          darkPolarity = true;
-          aperMirrorX = false;
-          aperMirrorY = false;
-          aperRotDeg = 0;
-          aperScale = 1.0;
-          inRegion = false;
-          regionPts = [];
-          curX = 0;
-          curY = 0;
-          lastD = 2;
+          curMat = nextMat; polarityFlip = nextFlip; darkPolarity = true;
+          aperMirrorX = aperMirrorY = inRegion = false; aperRotDeg = curX = curY = 0; aperScale = 1; regionPts = []; lastD = 2;
           replayTokens(curAper.tokens);
           if (inRegion) flushRegion();
         } finally {
@@ -4007,78 +3938,46 @@ function parseSingleGerber(text, netReg, x2CompMap) {
           restoreState(saved);
         }
       }
-    } else if (isEffectiveDark() && emittedPrimitives < MAX_GERBER_PRIMITIVES) {
+    } else if (isEffDark() && nPrims < MAX_PRIMS) {
       const mScale = matScaleMag(curMat);
       if (op === 1) {
         const lw = curAper ? clampAperDim(Math.max(curAper.w * mScale, 0.05), 0.05) : 0.1;
         if (interpMode === 1 || (!im && !jm)) {
-          const [tx1, ty1] = matApply(curMat, curX, curY);
-          const [tx2, ty2] = matApply(curMat, nx, ny);
+          const [tx1, ty1] = matApply(curMat, curX, curY), [tx2, ty2] = matApply(curMat, nx, ny);
           const x1 = roundNum(tx1), y1 = roundNum(ty1), x2 = roundNum(tx2), y2 = roundNum(ty2);
           segs.push([x1, y1, x2, y2, lw, curNetIdx]);
           profileRaw.push([[x1, y1], [x2, y2]]);
-          emittedPrimitives++;
+          nPrims++;
+          addCompPts([[x1, y1], [x2, y2]], false);
         } else {
-          const cwLocal = interpMode === 2;
-          const [xc, yc] = resolveGerberArcCenter(curX, curY, nx, ny, offI, offJ, cwLocal, multiQuad);
-          const [tsx, tsy] = matApply(curMat, curX, curY);
-          const [tex, tey] = matApply(curMat, nx, ny);
-          const [tcx, tcy] = matApply(curMat, xc, yc);
-          const flipped = matDet(curMat) < 0;
-          const cwWorld = flipped ? !cwLocal : cwLocal;
-          arcs.push([roundNum(tsx), roundNum(tsy), roundNum(tex), roundNum(tey), roundNum(tcx), roundNum(tcy), cwWorld ? 1 : 0, lw, curNetIdx]);
-          profileRaw.push([[roundNum(tsx), roundNum(tsy)], ...interpolateArc(tsx, tsy, tex, tey, tcx, tcy, cwWorld, 15.0)]);
-          emittedPrimitives++;
+          const cwL = interpMode === 2, [xc, yc] = resolveGerberArcCenter(curX, curY, nx, ny, offI, offJ, cwL, multiQuad);
+          const [tsx, tsy] = matApply(curMat, curX, curY), [tex, tey] = matApply(curMat, nx, ny), [tcx, tcy] = matApply(curMat, xc, yc);
+          const cwW = matDet(curMat) < 0 ? !cwL : cwL, x1 = roundNum(tsx), y1 = roundNum(tsy);
+          arcs.push([x1, y1, roundNum(tex), roundNum(tey), roundNum(tcx), roundNum(tcy), cwW ? 1 : 0, lw, curNetIdx]);
+          const arcPts = interpolateArc(tsx, tsy, tex, tey, tcx, tcy, cwW, 15.0);
+          profileRaw.push([[x1, y1], ...arcPts]);
+          nPrims++;
+          addCompPts([[x1, y1], ...arcPts], true);
         }
       } else if (op === 3 && curAper) {
-        const sx = aperMirrorX ? -aperScale : aperScale;
-        const sy = aperMirrorY ? -aperScale : aperScale;
-        const rad = (aperRotDeg * Math.PI) / 180;
-        const cs = Math.cos(rad);
-        const sn = Math.sin(rad);
-        const ox = curAper.ox || 0;
-        const oy = curAper.oy || 0;
-        const lx = nx + (cs * (ox * sx) - sn * (oy * sy));
-        const ly = ny + (sn * (ox * sx) + cs * (oy * sy));
-        const [tx, ty] = matApply(curMat, lx, ly);
-        const px = roundNum(tx), py = roundNum(ty);
-        const pw = clampAperDim(curAper.w * aperScale * mScale);
-        const ph = clampAperDim(curAper.h * aperScale * mScale);
+        const sx = aperMirrorX ? -aperScale : aperScale, sy = aperMirrorY ? -aperScale : aperScale;
+        const r = (aperRotDeg * Math.PI) / 180, cs = Math.cos(r), sn = Math.sin(r), ox = curAper.ox || 0, oy = curAper.oy || 0;
+        const [tx, ty] = matApply(curMat, nx + cs * ox * sx - sn * oy * sy, ny + sn * ox * sx + cs * oy * sy);
+        const px = roundNum(tx), py = roundNum(ty), pw = clampAperDim(curAper.w * aperScale * mScale), ph = clampAperDim(curAper.h * aperScale * mScale);
         const totalRot = roundNum((((aperRotDeg + matRotDeg(curMat)) % 360) + 360) % 360, 2);
         pads.push([px, py, curAper.st, pw, ph, totalRot, curNetIdx, curAper.isVia ? 1 : 0]);
-        emittedPrimitives++;
-        if (x2CompMap && curObjComp) {
-          let cObj = x2CompMap.get(curObjComp);
-          const hasExplicitRot = Number.isFinite(curObjCompRot);
-          const compRot = hasExplicitRot ? curObjCompRot : (totalRot || 0);
-          if (!cObj) {
-            cObj = {
-              refdes: curObjComp,
-              rot: compRot,
-              hasRot: hasExplicitRot || totalRot !== 0,
-              pkg: curObjCompPkg || '',
-              val: curObjCompVal || '',
-              pins: new Map(),
-              nets: new Set(),
-              minX: px,
-              minY: py,
-              maxX: px,
-              maxY: py,
-            };
-            x2CompMap.set(curObjComp, cObj);
-          } else {
-            if (hasExplicitRot && !cObj.hasRot) { cObj.rot = curObjCompRot; cObj.hasRot = true; }
-            if (!cObj.pkg && curObjCompPkg) cObj.pkg = curObjCompPkg;
-            if (!cObj.val && curObjCompVal) cObj.val = curObjCompVal;
-          }
-          cObj.minX = Math.min(cObj.minX, px - pw * 0.5);
-          cObj.maxX = Math.max(cObj.maxX, px + pw * 0.5);
-          cObj.minY = Math.min(cObj.minY, py - ph * 0.5);
-          cObj.maxY = Math.max(cObj.maxY, py + ph * 0.5);
-          const netName = curNetIdx > 0 && netReg ? netReg.netNames[curNetIdx] : '';
-          if (netName) cObj.nets.add(netName);
-          if (curObjPin) {
-            cObj.pins.set(curObjPin, { pin: curObjPin, x: px, y: py, net: netName });
+        nPrims++;
+        if (curObjComp) {
+          const cObj = ensureLayerComp(curObjComp);
+          if (cObj) {
+            applyCompObjAttrs(cObj);
+            if (cObj.rot === null && totalRot !== 0) cObj.rot = totalRot;
+            if (/^ComponentMain\b/i.test(curAper.aperFunc || '')) { cObj.hasCentroid = true; cObj.cx = px; cObj.cy = py; }
+            else if (!curObjPin && !Number.isFinite(cObj.firstFlashX)) { cObj.firstFlashX = px; cObj.firstFlashY = py; }
+            cObj.minX = Math.min(cObj.minX, px - pw * 0.5); cObj.maxX = Math.max(cObj.maxX, px + pw * 0.5);
+            cObj.minY = Math.min(cObj.minY, py - ph * 0.5); cObj.maxY = Math.max(cObj.maxY, py + ph * 0.5);
+            for (let k = 0; k < curNetNames.length; k++) cObj.nets.add(curNetNames[k]);
+            if (curObjPin) cObj.pins.set(curObjPin, { pin: curObjPin, x: px, y: py, net: curNetNames[0] || '' });
           }
         }
       }
@@ -4089,24 +3988,19 @@ function parseSingleGerber(text, netReg, x2CompMap) {
     return true;
   };
 
-  // Top-level stream parser with %AB aperture block and %SR step-and-repeat recording
   const abStack = [];
   let srActive = null;
-
   const flushSr = () => {
     if (!srActive) return;
-    const sr = srActive;
+    const sr = srActive, saved = saveState();
     srActive = null;
-    const saved = saveState();
-    let stepCount = 0;
-    for (let ix = 0; ix < sr.nx && stepCount < MAX_SR_REPEATS && emittedPrimitives < MAX_GERBER_PRIMITIVES; ix++) {
-      for (let iy = 0; iy < sr.ny && stepCount < MAX_SR_REPEATS && emittedPrimitives < MAX_GERBER_PRIMITIVES; iy++) {
-        stepCount++;
-        restoreState(saved);
-        curMat = matMul(curMat, [1, 0, 0, 1, ix * sr.stepI, iy * sr.stepJ]);
-        inRegion = false;
-        regionPts = [];
-        replayTokens(sr.tokens);
+    let sc = 0;
+    for (let ix = 0; ix < sr.nx && sc < MAX_SR && nPrims < MAX_PRIMS; ix++) {
+      for (let iy = 0; iy < sr.ny && sc < MAX_SR && nPrims < MAX_PRIMS; iy++) {
+        sc++; restoreState(saved);
+        curMat = matMul(curMat, [1, 0, 0, 1, ix * sr.si, iy * sr.sj]);
+        inRegion = false; regionPts = [];
+        replayTokens(sr.toks);
         if (inRegion) flushRegion();
       }
     }
@@ -4115,95 +4009,64 @@ function parseSingleGerber(text, netReg, x2CompMap) {
 
   const n = text.length;
   let pos = 0;
-
   while (pos < n) {
     while (pos < n && text.charCodeAt(pos) <= 32) pos++;
     if (pos >= n) break;
-    if (text.charCodeAt(pos) === 37) { // '%'
+    if (text.charCodeAt(pos) === 37) {
       const end = text.indexOf('%', pos + 1);
       if (end < 0) break;
-      const block = text.slice(pos + 1, end);
+      const blk = text.slice(pos + 1, end), tr = blk.trim();
       pos = end + 1;
-      const trimmed = block.trim();
-
-      // Handle %AB...% (Aperture Block open/close)
-      const abOpen = trimmed.match(/^ABD(\d+)\*?$/i);
-      const abClose = /^AB\*?$/i.test(trimmed);
-      if (abOpen) {
-        if (abStack.length < MAX_AB_DEPTH) {
-          abStack.push({ dCode: parseInt(abOpen[1], 10), tokens: [], isVia: nextAperIsVia });
-        }
+      const abO = tr.match(/^ABD(\d+)\*?$/i);
+      if (abO) {
+        if (abStack.length < MAX_AB_DEPTH) abStack.push({ d: parseInt(abO[1], 10), t: [], v: /^ViaPad\b/i.test(aperAttrs.get('.AperFunction') || '') });
         continue;
       }
-      if (abClose) {
-        if (abStack.length > 0) {
-          const finished = abStack.pop();
-          apertures.set(finished.dCode, { isBlock: true, tokens: finished.tokens, isVia: finished.isVia });
-        }
+      if (/^AB\*?$/i.test(tr)) {
+        if (abStack.length) { const f = abStack.pop(); apertures.set(f.d, { isBlock: true, tokens: f.t, isVia: f.v }); }
         continue;
       }
-      if (abStack.length > 0) {
-        abStack[abStack.length - 1].tokens.push({ kind: 'ext', block });
-        continue;
-      }
-
-      // Handle %SR...% (Step and Repeat open/close)
-      if (/^SR/i.test(trimmed)) {
+      if (abStack.length) { abStack[abStack.length - 1].t.push({ k: 0, v: blk }); continue; }
+      if (/^SR/i.test(tr)) {
         if (srActive) flushSr();
-        const xm = trimmed.match(/X(\d+)/i);
-        const ym = trimmed.match(/Y(\d+)/i);
-        const im = trimmed.match(/I([+-]?[\d.]+)/i);
-        const jm = trimmed.match(/J([+-]?[\d.]+)/i);
+        const xm = tr.match(/X(\d+)/i), ym = tr.match(/Y(\d+)/i), im = tr.match(/I([+-]?[\d.]+)/i), jm = tr.match(/J([+-]?[\d.]+)/i);
         if (xm || ym || im || jm) {
-          const nx = Math.max(1, xm ? parseInt(xm[1], 10) : 1);
-          const ny = Math.max(1, ym ? parseInt(ym[1], 10) : 1);
-          const stepI = (im ? parseFloat(im[1]) : 0) * scale;
-          const stepJ = (jm ? parseFloat(jm[1]) : 0) * scale;
-          srActive = {
-            nx: Math.min(nx, MAX_SR_REPEATS),
-            ny: Math.min(ny, MAX_SR_REPEATS),
-            stepI: Number.isFinite(stepI) ? stepI : 0,
-            stepJ: Number.isFinite(stepJ) ? stepJ : 0,
-            tokens: [],
-          };
+          const si = (im ? parseFloat(im[1]) : 0) * scale, sj = (jm ? parseFloat(jm[1]) : 0) * scale;
+          srActive = { nx: Math.min(Math.max(1, xm ? parseInt(xm[1], 10) : 1), MAX_SR), ny: Math.min(Math.max(1, ym ? parseInt(ym[1], 10) : 1), MAX_SR), si: Number.isFinite(si) ? si : 0, sj: Number.isFinite(sj) ? sj : 0, toks: [] };
         }
         continue;
       }
-      if (srActive) {
-        srActive.tokens.push({ kind: 'ext', block });
-        continue;
-      }
-
-      handleExtended(block);
+      if (srActive) { srActive.toks.push({ k: 0, v: blk }); continue; }
+      handleExtended(blk);
       continue;
     }
-
     const star = text.indexOf('*', pos);
     if (star < 0) break;
     const cmd = text.slice(pos, star).trim();
     pos = star + 1;
     if (!cmd) continue;
-
-    if (abStack.length > 0) {
-      abStack[abStack.length - 1].tokens.push({ kind: 'cmd', cmd });
-      continue;
-    }
+    if (abStack.length) { abStack[abStack.length - 1].t.push({ k: 1, v: cmd }); continue; }
     if (srActive) {
-      if (cmd === 'M02' || cmd === 'M00') {
-        flushSr();
-        break;
-      }
-      srActive.tokens.push({ kind: 'cmd', cmd });
+      if (cmd === 'M02' || cmd === 'M00') { flushSr(); break; }
+      srActive.toks.push({ k: 1, v: cmd });
       continue;
     }
-
     if (handleCmd(cmd) === false) break;
   }
 
   if (srActive) flushSr();
   if (inRegion) flushRegion();
 
-  return { tfFunc, pads, lines: segs, arcs, polys, profileRaw };
+  return {
+    tfFunc: fileAttrs.get('.FileFunction') || '',
+    fileAttrs,
+    compMap: layerComps,
+    pads,
+    lines: segs,
+    arcs,
+    polys,
+    profileRaw,
+  };
 }
 
 function looksLikePnp(text, fileName = '') {
@@ -4270,20 +4133,14 @@ function parsePnpText(rawText) {
 
   const normalizePnpHeader = (rawHdr) => {
     const str = String(rawHdr || '').trim();
-    let colScale = null;
-    let stripped = str;
-    const uMatch = str.match(/(?:\(|\[|\s)\s*(mm|mil|mils|in|inch|inches)\s*(?:\)|\])?\s*$/i);
-    if (uMatch) {
-      const u = uMatch[1].toLowerCase();
-      if (u === 'mm') colScale = 1.0;
-      else if (u === 'mil' || u === 'mils') colScale = 0.0254;
-      else if (u === 'in' || u === 'inch' || u === 'inches') colScale = INCH_TO_MM;
-      stripped = str.slice(0, uMatch.index).trim();
+    let sc = null, st = str;
+    const um = str.match(/(?:\(|\[|\s)\s*(mm|mils?|in(?:ch(?:es)?)?)\s*(?:\)|\])?\s*$/i);
+    if (um) {
+      const u = um[1].toLowerCase();
+      sc = u === 'mm' ? 1.0 : u.startsWith('mil') ? 0.0254 : INCH_TO_MM;
+      st = str.slice(0, um.index).trim();
     }
-    return {
-      key: stripped.toLowerCase().replace(/[^a-z0-9]/g, ''),
-      scale: colScale,
-    };
+    return { key: st.toLowerCase().replace(/[^a-z0-9]/g, ''), scale: sc };
   };
 
   for (const raw of lines) {
@@ -4808,43 +4665,23 @@ function propagateCopperLayerNets(copperLayers, drillLayers = []) {
     gridEntries.set(grid, entries);
   };
 
-  // Build plated drill spatial index so cross-layer net propagation only transfers through vias or plated drill holes
-  const platedDrillGrid = new Map();
-  const platedDrillPoints = [];
-  for (const dlyr of drillLayers || []) {
-    if (!dlyr || !Array.isArray(dlyr.pads)) continue;
-    const dName = String(dlyr.name || dlyr.label || '');
-    if (/(?:^|[^a-z0-9])(npth|non[-_]?plated)(?:[^a-z0-9]|$)/i.test(dName)) continue;
-    for (const dp of dlyr.pads) {
+  const pGrid = new Map(), pPts = [];
+  for (const dl of drillLayers || []) {
+    if (!dl || !Array.isArray(dl.pads) || /(?:^|[^a-z0-9])(npth|non[-_]?plated)(?:[^a-z0-9]|$)/i.test(String(dl.name || dl.label || ''))) continue;
+    for (const dp of dl.pads) {
       if (!isValidCoord(dp[0]) || !isValidCoord(dp[1])) continue;
-      const idx = platedDrillPoints.length;
-      platedDrillPoints.push([dp[0], dp[1], dp[6] || 0]);
-      addToGrid(platedDrillGrid, dp[0] - 0.1, dp[1] - 0.1, dp[0] + 0.1, dp[1] + 0.1, idx);
+      addToGrid(pGrid, dp[0] - 0.1, dp[1] - 0.1, dp[0] + 0.1, dp[1] + 0.1, pPts.length);
+      pPts.push([dp[0], dp[1], dp[6] || 0]);
     }
   }
   const hasPlatedDrillAt = (x, y) => {
-    if (!platedDrillPoints.length) return false;
-    const cx = Math.floor(x / CELL);
-    const cy = Math.floor(y / CELL);
-    const cands = platedDrillGrid.get(cellKey(cx, cy));
-    if (!cands) return false;
-    for (let i = 0; i < cands.length; i++) {
-      const dp = platedDrillPoints[cands[i]];
-      if (Math.hypot(x - dp[0], y - dp[1]) <= 0.08) return true;
-    }
+    const cs = pPts.length && pGrid.get(cellKey(Math.floor(x / CELL), Math.floor(y / CELL)));
+    if (!cs) return false;
+    for (let i = 0; i < cs.length; i++) if (Math.hypot(x - pPts[cs[i]][0], y - pPts[cs[i]][1]) <= 0.08) return true;
     return false;
   };
-
-  // Build cross-layer via/plated-drill net map so inner layers get nets only from vias or plated through-holes
-  const viaGrid = new Map();
-  const viaPoints = [];
-  for (const dp of platedDrillPoints) {
-    if (dp[2] > 0) {
-      const idx = viaPoints.length;
-      viaPoints.push([dp[0], dp[1], dp[2]]);
-      addToGrid(viaGrid, dp[0] - 0.1, dp[1] - 0.1, dp[0] + 0.1, dp[1] + 0.1, idx);
-    }
-  }
+  const viaGrid = new Map(), viaPoints = [];
+  for (const dp of pPts) if (dp[2] > 0) { addToGrid(viaGrid, dp[0] - 0.1, dp[1] - 0.1, dp[0] + 0.1, dp[1] + 0.1, viaPoints.length); viaPoints.push(dp); }
   for (const lyr of copperLayers) {
     for (const p of lyr.pads) {
       if (p[6] > 0) {
@@ -5090,9 +4927,9 @@ function enrichGerberPcb(pcb, odbBom, pnpItems = [], ipc356Pads = [], edifPartsO
     } else if (pnp) {
       if (!c.pkg && pnp.pkg) c.pkg = pnp.pkg;
       if (!c.part && pnp.val) c.part = pnp.val;
-      if (pnp.side) c.side = pnp.side;
-      if (Number.isFinite(pnp.x) && Number.isFinite(pnp.y)) { c.x = pnp.x; c.y = pnp.y; }
-      if (Number.isFinite(pnp.rot)) c.rot = roundNum((-pnp.rot % 360 + 360) % 360, 2);
+      if (!c._x3Side && pnp.side) c.side = pnp.side;
+      if (!c._x3Centroid && Number.isFinite(pnp.x) && Number.isFinite(pnp.y)) { c.x = pnp.x; c.y = pnp.y; }
+      if (!c._x3Rot && Number.isFinite(pnp.rot)) c.rot = roundNum((-pnp.rot % 360 + 360) % 360, 2);
     }
     return c;
   };
@@ -5210,7 +5047,7 @@ function enrichGerberPcb(pcb, odbBom, pnpItems = [], ipc356Pads = [], edifPartsO
         if (!fullRef || isUnsafeKey(fullRef)) continue;
         const pnp = pnpByRef.get(fullRef) || null;
         const comp = ensureComp(fullRef, pnp);
-        if (!pnp && ip.access === maxAccess && maxAccess > 1) comp.side = 'bot';
+        if (!pnp && !comp._x3Side && ip.access === maxAccess && maxAccess > 1) comp.side = 'bot';
 
         let cb = compBounds.get(fullRef);
         if (!cb) {
@@ -5256,7 +5093,7 @@ function enrichGerberPcb(pcb, odbBom, pnpItems = [], ipc356Pads = [], edifPartsO
         const y1 = roundNum(cb.maxY + pad);
         c.bbox = [x0, y0, x1, y1];
         c.poly = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
-        if (!pnpByRef.has(c.refdes)) {
+        if (!pnpByRef.has(c.refdes) && !c._x3Centroid) {
           c.x = roundNum((x0 + x1) * 0.5);
           c.y = roundNum((y0 + y1) * 0.5);
         }
@@ -5342,48 +5179,16 @@ async function parseGerberFile(file) {
   }
 
   const netReg = createNetRegistry();
-  const x2CompMap = new Map();
+  const layerCompEntries = [];
   const parsedLayers = [];
   const profileSegments = [];
 
   for (const item of rawItems) {
     const isDrill = looksLikeExcellon(item.text, item.name);
-    const localX2 = isDrill ? null : new Map();
-    const geom = isDrill ? parseExcellonDrill(item.text) : parseSingleGerber(item.text, netReg, localX2);
+    const geom = isDrill ? parseExcellonDrill(item.text) : parseSingleGerber(item.text, netReg);
     const cls = classifyGerberLayer(item.name, geom.tfFunc);
-    if (localX2 && localX2.size > 0) {
-      const layerSide = cls.side === 'top' || cls.side === 'bot' ? cls.side : '';
-      for (const [refdes, lc] of localX2.entries()) {
-        let cObj = x2CompMap.get(refdes);
-        if (!cObj) {
-          cObj = {
-            refdes,
-            side: layerSide || '',
-            rot: lc.rot,
-            pkg: lc.pkg || '',
-            val: lc.val || '',
-            pins: new Map(),
-            nets: new Set(),
-            minX: lc.minX,
-            minY: lc.minY,
-            maxX: lc.maxX,
-            maxY: lc.maxY,
-          };
-          x2CompMap.set(refdes, cObj);
-        } else {
-          if (layerSide && (!cObj.side || cls.group === 'copper')) cObj.side = layerSide;
-          if (lc.hasRot && !cObj.hasRot) { cObj.rot = lc.rot; cObj.hasRot = true; }
-          if (!cObj.pkg && lc.pkg) cObj.pkg = lc.pkg;
-          if (!cObj.val && lc.val) cObj.val = lc.val;
-          cObj.minX = Math.min(cObj.minX, lc.minX);
-          cObj.maxX = Math.max(cObj.maxX, lc.maxX);
-          cObj.minY = Math.min(cObj.minY, lc.minY);
-          cObj.maxY = Math.max(cObj.maxY, lc.maxY);
-        }
-        if (lc.hasRot) cObj.hasRot = true;
-        for (const n of lc.nets) cObj.nets.add(n);
-        for (const [pk, pv] of lc.pins.entries()) cObj.pins.set(pk, pv);
-      }
+    if (geom.compMap && geom.compMap.size > 0) {
+      layerCompEntries.push({ cls, compMap: geom.compMap });
     }
     if (cls.isProfile && geom.profileRaw && geom.profileRaw.length) {
       profileSegments.push(...geom.profileRaw);
@@ -5444,31 +5249,186 @@ async function parseGerberFile(file) {
     });
   }
 
-  // Convert optional Gerber X2 TO.C/TO.P components if present
+  // Two-phase merge of per-layer Gerber X2/X3 component records:
+  // Component layers supply authoritative side, centroid, rotation, and part metadata,
+  // while copper layers contribute pin locations, pad bounds, and nets.
+  const mergedComps = new Map();
+  const ensureMergedComp = (refdes) => {
+    let m = mergedComps.get(refdes);
+    if (!m) {
+      m = {
+        refdes,
+        side: '',
+        sideFromCompLayer: false,
+        hasCentroid: false,
+        cx: NaN,
+        cy: NaN,
+        rot: null,
+        rotFromCompLayer: false,
+        mfr: '',
+        mpn: '',
+        val: '',
+        mnt: '',
+        ftp: '',
+        hgt: '',
+        sup: '',
+        minX: Infinity,
+        minY: Infinity,
+        maxX: -Infinity,
+        maxY: -Infinity,
+        pins: new Map(),
+        nets: new Set(),
+      };
+      mergedComps.set(refdes, m);
+    }
+    return m;
+  };
+
+  // Process Gerber X3 Component layers first, then copper/other layers
+  const orderedCompEntries = [
+    ...layerCompEntries.filter((e) => e.cls.group === 'component'),
+    ...layerCompEntries.filter((e) => e.cls.group !== 'component'),
+  ];
+  for (const { cls, compMap } of orderedCompEntries) {
+    const isCompLayer = cls.group === 'component';
+    const isCopperLayer = cls.group === 'copper';
+    const layerSide = cls.side === 'top' || cls.side === 'bot' ? cls.side : '';
+    for (const c of compMap.values()) {
+      if (!c.refdes || isUnsafeKey(c.refdes)) continue;
+      const m = ensureMergedComp(c.refdes);
+      if (isCompLayer) {
+        if (layerSide) {
+          m.side = layerSide;
+          m.sideFromCompLayer = true;
+        }
+        if (c.hasCentroid && Number.isFinite(c.cx) && Number.isFinite(c.cy)) {
+          m.hasCentroid = true;
+          m.cx = c.cx;
+          m.cy = c.cy;
+        } else if (!m.hasCentroid && Number.isFinite(c.firstFlashX) && Number.isFinite(c.firstFlashY)) {
+          m.hasCentroid = true;
+          m.cx = c.firstFlashX;
+          m.cy = c.firstFlashY;
+        }
+        if (c.rot !== null) {
+          m.rot = c.rot;
+          m.rotFromCompLayer = true;
+        }
+        if (c.mfr) m.mfr = c.mfr;
+        if (c.mpn) m.mpn = c.mpn;
+        if (c.val) m.val = c.val;
+        if (c.mnt) m.mnt = c.mnt;
+        if (c.ftp) m.ftp = c.ftp;
+        if (c.hgt) m.hgt = c.hgt;
+        if (c.sup) m.sup = c.sup;
+      } else {
+        if (!m.sideFromCompLayer && !m.side && layerSide) {
+          m.side = layerSide;
+        }
+        if (!m.rotFromCompLayer && m.rot === null && c.rot !== null) {
+          m.rot = c.rot;
+        }
+        if (!m.mfr && c.mfr) m.mfr = c.mfr;
+        if (!m.mpn && c.mpn) m.mpn = c.mpn;
+        if (!m.val && c.val) m.val = c.val;
+        if (!m.mnt && c.mnt) m.mnt = c.mnt;
+        if (!m.ftp && c.ftp) m.ftp = c.ftp;
+        if (!m.hgt && c.hgt) m.hgt = c.hgt;
+        if (!m.sup && c.sup) m.sup = c.sup;
+      }
+
+      if (Number.isFinite(c.minX) && Number.isFinite(c.maxX) && Number.isFinite(c.minY) && Number.isFinite(c.maxY)) {
+        m.minX = Math.min(m.minX, c.minX);
+        m.maxX = Math.max(m.maxX, c.maxX);
+        m.minY = Math.min(m.minY, c.minY);
+        m.maxY = Math.max(m.maxY, c.maxY);
+      }
+      for (const nm of c.nets) m.nets.add(nm);
+      for (const [pinKey, pinObj] of c.pins.entries()) {
+        const existing = m.pins.get(pinKey);
+        if (!existing) {
+          m.pins.set(pinKey, {
+            pin: pinObj.pin,
+            x: pinObj.x,
+            y: pinObj.y,
+            net: pinObj.net || '',
+            _fromCopper: isCopperLayer,
+          });
+        } else {
+          if (isCopperLayer && !existing._fromCopper) {
+            existing.x = pinObj.x;
+            existing.y = pinObj.y;
+            existing._fromCopper = true;
+          }
+          if (!existing.net && pinObj.net) {
+            existing.net = pinObj.net;
+          }
+        }
+      }
+    }
+  }
+
   const components = [];
   const odbBom = Object.create(null);
-  for (const c of x2CompMap.values()) {
-    const cx = roundNum((c.minX + c.maxX) * 0.5);
-    const cy = roundNum((c.minY + c.maxY) * 0.5);
+  for (const c of mergedComps.values()) {
+    const hasBounds = Number.isFinite(c.minX) && Number.isFinite(c.maxX) && Number.isFinite(c.minY) && Number.isFinite(c.maxY);
+    const cx = c.hasCentroid ? roundNum(c.cx) : (hasBounds ? roundNum((c.minX + c.maxX) * 0.5) : 0);
+    const cy = c.hasCentroid ? roundNum(c.cy) : (hasBounds ? roundNum((c.minY + c.maxY) * 0.5) : 0);
+    let minX = hasBounds ? roundNum(c.minX) : roundNum(cx - 0.5);
+    let minY = hasBounds ? roundNum(c.minY) : roundNum(cy - 0.5);
+    let maxX = hasBounds ? roundNum(c.maxX) : roundNum(cx + 0.5);
+    let maxY = hasBounds ? roundNum(c.maxY) : roundNum(cy + 0.5);
+    if (minX === maxX && minY === maxY) {
+      minX = roundNum(cx - 0.5);
+      minY = roundNum(cy - 0.5);
+      maxX = roundNum(cx + 0.5);
+      maxY = roundNum(cy + 0.5);
+    }
     const poly = [
-      [roundNum(c.minX), roundNum(c.minY)],
-      [roundNum(c.maxX), roundNum(c.minY)],
-      [roundNum(c.maxX), roundNum(c.maxY)],
-      [roundNum(c.minX), roundNum(c.maxY)],
+      [minX, minY],
+      [maxX, minY],
+      [maxX, maxY],
+      [minX, maxY],
     ];
-    components.push({
+    const pinsArr = Array.from(c.pins.values()).map(({ pin, x, y, net }) => ({ pin, x, y, net }));
+    const compObj = {
       refdes: c.refdes,
       side: c.side || 'top',
       x: cx,
       y: cy,
-      rot: Number.isFinite(c.rot) ? roundNum(c.rot, 2) : 0,
-      pkg: c.pkg || '',
-      part: c.val || '',
-      bbox: [roundNum(c.minX), roundNum(c.minY), roundNum(c.maxX), roundNum(c.maxY)],
+      rot: c.rot !== null ? c.rot : 0,
+      pkg: c.ftp || '',
+      part: c.mpn || c.val || '',
+      bbox: [minX, minY, maxX, maxY],
       poly,
-      pins: Array.from(c.pins.values()),
+      pins: pinsArr,
       nets: Array.from(c.nets),
-    });
+    };
+    if (c.sideFromCompLayer) Object.defineProperty(compObj, '_x3Side', { value: true, enumerable: false });
+    if (c.hasCentroid) Object.defineProperty(compObj, '_x3Centroid', { value: true, enumerable: false });
+    if (c.rot !== null) Object.defineProperty(compObj, '_x3Rot', { value: true, enumerable: false });
+    components.push(compObj);
+
+    if (!isUnsafeKey(c.refdes)) {
+      odbBom[c.refdes] = {
+        mpn: c.mpn || c.val || '',
+        mfg: c.mfr || '',
+        value: c.val || '',
+        tolerance: '',
+        voltage: '',
+        dielectric: '',
+        package: c.ftp || '',
+        desc: '',
+        status: 'POPULATED',
+        block: '',
+        library: '',
+        cell: c.ftp || '',
+        dxdb_lib: '',
+        in_bom: false,
+        in_odb: true,
+        pin_count: pinsArr.length,
+      };
+    }
   }
 
   const profileContours = chainProfileSegments(profileSegments, 0.08);
@@ -5487,9 +5447,12 @@ async function parseGerberFile(file) {
     components,
   };
 
-  // Enrich with bundled Pick & Place and/or IPC-D-356 (works alongside or without Gerber X2 TO.* attributes)
+  // Enrich with bundled Pick & Place and/or IPC-D-356 (works alongside or without Gerber X2/X3 TO.* attributes)
   if (pnpItems.length || ipc356Pads.length) {
     enrichGerberPcb(pcb, odbBom, pnpItems, ipc356Pads);
+  }
+  if (!ipc356Pads.length && netReg.netNames.length > 1) {
+    propagateCopperLayerNets(layersOut.filter((l) => l.group === 'copper'));
   }
 
   return { pcb, odbBom, _isGerber: true, _pnpItems: pnpItems };
