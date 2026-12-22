@@ -744,6 +744,257 @@ $EndSCHEMATC`;
   });
   assert(!legWithLib.warnings || legWithLib.warnings.length === 0, 'Legacy .sch with companion .lib must omit missing-lib warning');
 
+  // ── Ported PR #56 Regression Checks (non-regressing against main v1.15.12) ──
+
+  // 1. Wire-to-wire T-junctions & explicit junction nodes
+  const KICAD_SCH_TJUNC = `(kicad_sch (version 20230121) (generator eeschema)
+    (lib_symbols
+      (symbol "Device:R"
+        (symbol "R_0_1" (rectangle (start -1 -2) (end 1 2)))
+        (symbol "R_1_1"
+          (pin passive line (at 0 3 270) (length 1) (name "~") (number "1"))
+          (pin passive line (at 0 -3 90) (length 1) (name "~") (number "2")))))
+    (symbol (lib_id "Device:R") (at 20 53 0) (unit 1) (property "Reference" "R1") (property "Value" "1k"))
+    (symbol (lib_id "Device:R") (at 40 63 0) (unit 1) (property "Reference" "R2") (property "Value" "2k"))
+    (symbol (lib_id "Device:R") (at 50 63 0) (unit 1) (property "Reference" "R3") (property "Value" "3k"))
+    (wire (pts (xy 20 50) (xy 60 50)))
+    (wire (pts (xy 40 50) (xy 40 60)))
+    (wire (pts (xy 50 40) (xy 50 60)))
+    (junction (at 50 50))
+    (label "BUS_SIG" (at 20 50 0))
+  )`;
+  const tjRes = await proc.processDesignFilesOffline({ sch: makeFile('tjunc.kicad_sch', KICAD_SCH_TJUNC) });
+  assert(tjRes.edif_nets['/BUS_SIG'], '/BUS_SIG net missing (main root-sheet / prefix preserved)');
+  assert(tjRes.edif_nets['/BUS_SIG'].includes('R1.1'), 'R1.1 missing from /BUS_SIG');
+  assert(tjRes.edif_nets['/BUS_SIG'].includes('R2.1'), 'T-junction tapped R2.1 missing from /BUS_SIG');
+  assert(tjRes.edif_nets['/BUS_SIG'].includes('R3.1'), 'Explicit-junction R3.1 missing from /BUS_SIG');
+
+  // 2. Multi-sheet KiCad discovery, bundling, hierarchical (sheet ...) linking, and worker bundle
+  const KICAD_ROOT_SCH = `(kicad_sch (version 20230121) (generator eeschema)
+    (title_block (title "Top Sheet"))
+    (lib_symbols
+      (symbol "Device:R"
+        (symbol "R_1_1"
+          (pin passive line (at 0 3 270) (length 1) (name "~") (number "1"))
+          (pin passive line (at 0 -3 90) (length 1) (name "~") (number "2")))))
+    (symbol (lib_id "Device:R") (at 20 53 0) (unit 1) (property "Reference" "R1") (property "Value" "10k"))
+    (wire (pts (xy 20 50) (xy 50 50)))
+    (label "MAIN_VIN" (at 20 50 0))
+    (sheet (at 50 45) (size 20 15)
+      (property "Sheetname" "Power" (at 50 44 0))
+      (property "Sheetfile" "power.kicad_sch" (at 50 61 0))
+      (pin "VIN" input (at 50 50 180))
+    )
+  )`;
+  const KICAD_CHILD_SCH = `(kicad_sch (version 20230121) (generator eeschema)
+    (title_block (title "Power Sheet"))
+    (lib_symbols
+      (symbol "Device:R"
+        (symbol "R_1_1"
+          (pin passive line (at 0 3 270) (length 1) (name "~") (number "1"))
+          (pin passive line (at 0 -3 90) (length 1) (name "~") (number "2")))))
+    (symbol (lib_id "Device:R") (at 30 53 0) (unit 1) (property "Reference" "R2") (property "Value" "4.7k"))
+    (wire (pts (xy 10 50) (xy 30 50)))
+    (hierarchical_label "VIN" (at 10 50 0))
+  )`;
+  const multiFiles = [
+    makeFile('power.kicad_sch', KICAD_CHILD_SCH),
+    makeFile('root.kicad_sch', KICAD_ROOT_SCH),
+    makeFile('board.kicad_pcb', KICAD_PCB),
+  ];
+  const discMulti = proc.discoverDesignFiles(multiFiles);
+  assert.strictEqual(discMulti.files.sch.isNativeSchBundle, true, 'Multiple .kicad_sch must form a bundle');
+  assert.strictEqual(discMulti.files.sch.files.length, 2);
+  const multiDs = await proc.processDesignFilesOffline({ sch: discMulti.files.sch, odb: discMulti.files.odb });
+  assert.strictEqual(multiDs.schematic.pages.length, 2, 'Multi-sheet KiCad must render 2 pages');
+  assert.strictEqual(multiDs.schematic.pages[0].title, 'Top Sheet');
+  assert.strictEqual(multiDs.schematic.pages[1].title, 'Power Sheet');
+  assert(multiDs.edif_nets['/MAIN_VIN'] && multiDs.edif_nets['/MAIN_VIN'].includes('R1.1') && multiDs.edif_nets['/MAIN_VIN'].includes('R2.1'),
+    'Hierarchical sheet pin must link /MAIN_VIN across sheets');
+  const rootBuf = Buffer.from(KICAD_ROOT_SCH, 'utf8');
+  const childBuf = Buffer.from(KICAD_CHILD_SCH, 'utf8');
+  await workerSb.onmessage({
+    data: {
+      id: 3,
+      cmd: 'parseNativeCad',
+      name: 'project (2 sheets)',
+      expectedRole: 'sch',
+      bundle: [
+        { name: 'root.kicad_sch', path: 'root.kicad_sch', buffer: rootBuf.buffer.slice(rootBuf.byteOffset, rootBuf.byteOffset + rootBuf.byteLength) },
+        { name: 'power.kicad_sch', path: 'power.kicad_sch', buffer: childBuf.buffer.slice(childBuf.byteOffset, childBuf.byteOffset + childBuf.byteLength) },
+      ],
+    },
+  });
+  assert.strictEqual(posted[2].ok, true);
+  assert.strictEqual(posted[2].result.pages.length, 2);
+
+  // 3. KiCad (extends "BaseSymbol") inheritance
+  const KICAD_SCH_EXT = `(kicad_sch (version 20230121) (generator eeschema)
+    (lib_symbols
+      (symbol "Device:R_Base"
+        (symbol "R_Base_1_1"
+          (pin passive line (at 0 3 270) (length 1) (name "~") (number "1"))
+          (pin passive line (at 0 -3 90) (length 1) (name "~") (number "2"))))
+      (symbol "Device:R_Derived" (extends "R_Base")))
+    (symbol (lib_id "Device:R_Derived") (at 20 53 0) (unit 1) (property "Reference" "R9") (property "Value" "10k"))
+    (wire (pts (xy 20 50) (xy 30 50)))
+    (label "EXT_NET" (at 30 50 0))
+  )`;
+  const extRes = await proc.processDesignFilesOffline({ sch: makeFile('ext.kicad_sch', KICAD_SCH_EXT) });
+  assert(extRes.edif_nets['/EXT_NET'] && extRes.edif_nets['/EXT_NET'].includes('R9.1'), 'Derived symbol must inherit pins via (extends ...)');
+
+  // 4. KiCad via isVia=1 + inner layer propagation + zone (layers ...) fallback
+  const KICAD_PCB_VIA_ZONE = `(kicad_pcb (version 20230121) (generator pcbnew)
+    (layers
+      (0 "F.Cu" signal)
+      (1 "In1.Cu" signal)
+      (31 "B.Cu" signal)
+      (44 "Edge.Cuts" user))
+    (net 0 "")
+    (net 1 "GND")
+    (via (at 15 10) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 1))
+    (zone (net 1) (net_name "GND") (layers "F.Cu" "B.Cu")
+      (polygon (pts (xy 2 2) (xy 28 2) (xy 28 18) (xy 2 18))))
+  )`;
+  const kViaRes = await proc.processDesignFilesOffline({ odb: makeFile('via.kicad_pcb', KICAD_PCB_VIA_ZONE) });
+  const kvFcu = kViaRes.pcb.layers.find((l) => l.name === 'F.Cu');
+  const kvIn1 = kViaRes.pcb.layers.find((l) => l.name === 'In1.Cu');
+  const kvBcu = kViaRes.pcb.layers.find((l) => l.name === 'B.Cu');
+  const kvDrill = kViaRes.pcb.layers.find((l) => l.group === 'drill');
+  assert(kvFcu.pads.some((p) => p[7] === 1) && kvIn1.pads.some((p) => p[7] === 1) && kvBcu.pads.some((p) => p[7] === 1), 'KiCad via must set isVia=1 and populate inner layers');
+  assert(kvDrill.pads.some((p) => p[7] === 1), 'KiCad via drill must set isVia=1');
+  assert.strictEqual(kvFcu.polys.length, 1, 'Zone (layers "F.Cu" "B.Cu") polygon must emit to F.Cu');
+  assert.strictEqual(kvBcu.polys.length, 1, 'Zone (layers "F.Cu" "B.Cu") polygon must emit to B.Cu');
+
+  // 5. EAGLE schematic multi-pad <connect pad="5 6 7 8"> & PCB via isVia=1
+  const EAGLE_SCH_MULTIPAD = `<?xml version="1.0" encoding="utf-8"?>
+  <eagle version="9.6.2"><drawing><schematic>
+    <libraries><library name="mosfet">
+      <symbols><symbol name="NMOS"><pin name="D" x="0" y="5.08" length="short" rot="R270"/></symbol></symbols>
+      <devicesets><deviceset name="SI4800">
+        <gates><gate name="G$1" symbol="NMOS" x="0" y="0"/></gates>
+        <devices><device name="SO8" package="SO8"><connects>
+          <connect gate="G$1" pin="D" pad="5 6 7 8"/>
+        </connects></device></devices>
+      </deviceset></devicesets>
+    </library></libraries>
+    <parts><part name="Q1" library="mosfet" deviceset="SI4800" device="SO8" value="SI4800"/></parts>
+    <sheets><sheet>
+      <instances><instance part="Q1" gate="G$1" x="10" y="10" rot="R0"/></instances>
+      <nets><net name="DRAIN"><segment><pinref part="Q1" gate="G$1" pin="D"/></segment></net></nets>
+    </sheet></sheets>
+  </schematic></drawing></eagle>`;
+  const eMpRes = await proc.processDesignFilesOffline({ sch: makeFile('mos.sch', EAGLE_SCH_MULTIPAD) });
+  for (const padId of ['Q1.5', 'Q1.6', 'Q1.7', 'Q1.8']) {
+    assert(eMpRes.edif_nets.DRAIN.includes(padId), `EAGLE multi-pad connect missing ${padId}`);
+  }
+  assert.strictEqual(eMpRes.bom.Q1.edif_pins.length, 4);
+
+  const EAGLE_BRD_VIA = `<?xml version="1.0" encoding="utf-8"?>
+  <eagle version="9.6.2"><drawing>
+    <layers><layer number="1" name="Top"/><layer number="2" name="Route2"/><layer number="16" name="Bottom"/></layers>
+    <board>
+      <plain><hole x="5" y="5" drill="3.2"/></plain>
+      <signals><signal name="SIG">
+        <via x="10" y="2" extent="1-16" drill="0.3" diameter="0.6"/>
+      </signal></signals>
+    </board>
+  </drawing></eagle>`;
+  const eViaRes = await proc.processDesignFilesOffline({ odb: makeFile('via.brd', EAGLE_BRD_VIA) });
+  assert(eViaRes.pcb.layers.find((l) => l.name === 'TOP').pads.some((p) => p[7] === 1), 'EAGLE via must set isVia=1');
+  assert(eViaRes.pcb.layers.find((l) => l.group === 'drill' && l.name === 'DRILL').pads.some((p) => p[7] === 1), 'EAGLE via drill must set isVia=1');
+
+  // 6. EasyEDA Standard multi-sheet doc.schematics[], SOLIDREGION~, LIB~ rotation, VIA isVia=1
+  const EASYEDA_SCH_MULTI = JSON.stringify({
+    docType: '1',
+    schematics: [
+      {
+        title: 'Sheet One',
+        dataStr: {
+          shape: [
+            'LIB~100~100~package`R0603`name`1k`~0~gge1#@$P~show~0~1~90~100~180~gge2^^90~100^^M 90 100 h 5^^0~90~100~0~A~start~0~0~0~gge3#@$T~P~100~90~0~#000~Times~7pt~~~R1~gge4',
+            'W~70 100 90 100~#008800~1~0~none~gge5',
+            'N~70~100~0~#0000ff~BUS_NET~gge6',
+          ],
+        },
+      },
+      {
+        title: 'Sheet Two',
+        dataStr: JSON.stringify({
+          shape: [
+            'LIB~100~100~package`R0603`name`2k`~0~gge11#@$P~show~0~1~90~100~180~gge12^^90~100^^M 90 100 h 5^^0~90~100~0~A~start~0~0~0~gge13#@$T~P~100~90~0~#000~Times~7pt~~~R2~gge14',
+            'W~70 100 90 100~#008800~1~0~none~gge15',
+            'N~70~100~0~#0000ff~BUS_NET~gge16',
+          ],
+        }),
+      },
+    ],
+  });
+  const easyMultiRes = await proc.processDesignFilesOffline({ sch: makeFile('multi.esch', EASYEDA_SCH_MULTI) });
+  assert.strictEqual(easyMultiRes.schematic.pages.length, 2, 'EasyEDA multi-sheet must emit 2 pages');
+  assert.deepStrictEqual(Array.from(easyMultiRes.schematic.comp_pages.R1), [1]);
+  assert.deepStrictEqual(Array.from(easyMultiRes.schematic.comp_pages.R2), [2]);
+  assert(easyMultiRes.edif_nets.BUS_NET.includes('R1.1') && easyMultiRes.edif_nets.BUS_NET.includes('R2.1'));
+
+  const EASYEDA_PCB_FULL = JSON.stringify({
+    docType: '3',
+    head: { c_para: {} },
+    shape: [
+      'VIA~120~60~2.4~GND~0.6~gge7',
+      'TRACK~1~10~~0 0 200 0 200 120 0 120 0 0~gge1',
+      'TRACK~1~21~GND~10 10 50 10~gge8',
+      'SOLIDREGION~1~GND~M 10 10 L 190 10 L 190 110 L 10 110 Z~solid~gge2',
+      'SOLIDREGION~1~~M 20 20 L 40 20 L 40 40 L 20 40 Z~cutout~gge3',
+      'LIB~100~60~package`R0603`Value`1k`~90~gge4~1#@$PAD~RECT~95~60~4~4~1~GND~1~0~~90~gge5#@$TEXT~P~100~55~0~1~3~0~~~R1~gge6',
+    ],
+  });
+  const easyPcbRes = await proc.processDesignFilesOffline({ odb: makeFile('pour.epcb', EASYEDA_PCB_FULL) });
+  const easyTop = easyPcbRes.pcb.layers.find((l) => l.name === 'TOP');
+  const easyIn21 = easyPcbRes.pcb.layers.find((l) => l.name === 'INNER_21');
+  assert.strictEqual(easyTop.polys.length, 1, 'EasyEDA SOLIDREGION~ solid must emit 1 copper pour and skip cutout');
+  assert(easyTop.polys[0].c && easyTop.polys[0].c[0].pts.length >= 4, 'EasyEDA pour must use { n, c: [{ i: 1, pts }] } schema');
+  assert.strictEqual(easyPcbRes.pcb.components[0].rot, 90, 'EasyEDA LIB~ must preserve component rotation');
+  assert(easyTop.pads.some((p) => p[7] === 1), 'EasyEDA via must set isVia=1');
+  assert(easyIn21 && easyIn21.pads.some((p) => p[7] === 1), 'EasyEDA via declared before inner track must still populate INNER_21');
+
+  // 7. Specctra DSN back-side SMD flip, pin (rotate deg) offset, and via isVia=1 + inner layer
+  const SPECCTRA_DSN_FULL = `(pcb "full.dsn"
+    (parser (string_quote "))
+    (resolution mm 100)
+    (structure
+      (layer F.Cu (type signal))
+      (layer In1.Cu (type signal))
+      (layer B.Cu (type signal))
+      (boundary (rect pcb 0 0 5000 3000))
+    )
+    (placement
+      (component "PKG_FRONT" (place U1 1500 1500 front 0))
+      (component "PKG_BACK" (place U2 3500 1500 back 0))
+    )
+    (library
+      (image "PKG_FRONT" (pin "OFF_PAD" (rotate 90) 1 0 0))
+      (image "PKG_BACK" (pin "SMD_TOP" 1 0 0))
+      (padstack "OFF_PAD" (shape (rect F.Cu 0 -20 100 20)))
+      (padstack "SMD_TOP" (shape (rect F.Cu -50 -30 50 30)))
+      (padstack "VIA_TH" (shape (circle F.Cu 60)) (shape (circle B.Cu 60)))
+    )
+    (network (net "SIG1" (pins U1-1 U2-1)))
+    (wiring (via "VIA_TH" 2500 1500 (net "SIG1")))
+  )`;
+  const dsnFull = await proc.processDesignFilesOffline({ odb: makeFile('full.dsn', SPECCTRA_DSN_FULL) });
+  const dsnFcu = dsnFull.pcb.layers.find((l) => l.name === 'F.Cu');
+  const dsnIn1 = dsnFull.pcb.layers.find((l) => l.name === 'In1.Cu');
+  const dsnBcu = dsnFull.pcb.layers.find((l) => l.name === 'B.Cu');
+  const frontCompPad = dsnFcu.pads.find((p) => p[7] === 0);
+  const backCompPad = dsnBcu.pads.find((p) => p[7] === 0);
+  assert(frontCompPad && Math.abs(frontCompPad[0] - 15) < 0.01 && Math.abs(frontCompPad[1] - 15.5) < 0.01,
+    'Specctra pin (rotate 90) must rotate padstack offset');
+  assert(backCompPad && backCompPad[0] === 35 && backCompPad[1] === 15,
+    'Specctra back-side SMD pad must flip from F.Cu to B.Cu');
+  assert.strictEqual(dsnFcu.pads.filter((p) => p[7] === 0).length, 1, 'Back-side SMD pad must not remain on F.Cu');
+  assert(dsnFcu.pads.some((p) => p[7] === 1) && dsnIn1 && dsnIn1.pads.some((p) => p[7] === 1) && dsnBcu.pads.some((p) => p[7] === 1),
+    'Specctra via must set isVia=1 and populate inner copper layers');
+
   console.log(JSON.stringify({ ok: true, parsers: Array.from(ids).sort() }));
 })().catch((err) => {
   console.error(err);
@@ -804,6 +1055,9 @@ class NativeCadParserRegistryTests(unittest.TestCase):
         self.assertIn("CC0 1.0 Universal", ui_src)
         self.assertNotIn("Native CAD Vector Font", ui_src)
         self.assertIn("sniffNativeCadFormat", ui_src)
+        self.assertIn("createNativeSchBundle", ui_src)
+        self.assertIn("sniffedNativeSch", ui_src)
+        self.assertIn("isNativeSchFileOrBundle", ui_src)
 
         common_src = (REPO_ROOT / "source" / "vendor" / "native_cad" / "00_common.js").read_text(encoding="utf-8")
         self.assertIn("NEWSTROKE_ASCII", common_src)

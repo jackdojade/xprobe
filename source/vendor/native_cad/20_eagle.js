@@ -499,8 +499,10 @@ function parseEagleSchText(text, fileName) {
         const dvName = dv.attrs.name || '';
         const connsEl = xmlChild(dv, 'connects');
         for (const cn of xmlChildren(connsEl, 'connect')) {
-          const padFirst = String(cn.attrs.pad || '').split(/\s+/)[0] || '';
-          pinToPadMap.set(`${libName}|${dsName}|${dvName}|${cn.attrs.gate || ''}|${cn.attrs.pin || ''}`, padFirst);
+          const pads = String(cn.attrs.pad || '').trim().split(/\s+/).filter(Boolean);
+          if (pads.length) {
+            pinToPadMap.set(`${libName}|${dsName}|${dvName}|${cn.attrs.gate || ''}|${cn.attrs.pin || ''}`, pads);
+          }
         }
       }
     }
@@ -728,14 +730,17 @@ function parseEagleSchText(text, fileName) {
           expandComp(px, py); expandComp(bx, by);
           drawPolys.push({ pts: [[px, py], [bx, by]], closed: false, filled: false, color: '#1E293B', width: 0.2 });
           const netName = pinRefNet.get(`${partName}|${gateName}|${pn.name}`) || '';
-          const padNum = part ? (pinToPadMap.get(`${part.lib}|${part.deviceset}|${part.device}|${gateName}|${pn.name}`) || pn.name) : pn.name;
-          rawPins.push({ ref: partName, pin: padNum || pn.name, port: pn.name, net: netName, x: px, y: py, bx, by });
-          if (Object.prototype.hasOwnProperty.call(schParts, partName)) {
-            schParts[partName].edif_pins.push({ pin: padNum || pn.name, port: pn.name, net: netName });
-          }
-          if (netName && !isUnsafeKey(netName)) {
-            if (!netPinSets.has(netName)) netPinSets.set(netName, new Set());
-            netPinSets.get(netName).add(`${partName}.${padNum || pn.name}`);
+          const mappedPads = part ? pinToPadMap.get(`${part.lib}|${part.deviceset}|${part.device}|${gateName}|${pn.name}`) : null;
+          const padList = mappedPads && mappedPads.length ? mappedPads : [pn.name];
+          for (const padNum of padList) {
+            rawPins.push({ ref: partName, pin: padNum, port: pn.name, net: netName, x: px, y: py, bx, by });
+            if (Object.prototype.hasOwnProperty.call(schParts, partName)) {
+              schParts[partName].edif_pins.push({ pin: padNum, port: pn.name, net: netName });
+            }
+            if (netName && !isUnsafeKey(netName)) {
+              if (!netPinSets.has(netName)) netPinSets.set(netName, new Set());
+              netPinSets.get(netName).add(`${partName}.${padNum}`);
+            }
           }
         }
       }
@@ -1264,9 +1269,9 @@ function parseEaglePcbText(text, fileName) {
       const diam = roundNum(Math.abs(sexprNum(v.attrs.diameter, 0)) || drill * 1.8);
       const extLayers = parseExtentLayers(v.attrs.extent);
       for (const lyr of extLayers) {
-        getCopperBucket(lyr).pads.push([vx, vy, 0, diam, diam, 0, netIdx, 0]);
+        getCopperBucket(lyr).pads.push([vx, vy, 0, diam, diam, 0, netIdx, 1]);
       }
-      if (drill > 0) drillPads.push([vx, vy, 0, drill, drill, 0, netIdx, 0]);
+      if (drill > 0) drillPads.push([vx, vy, 0, drill, drill, 0, netIdx, 1]);
       const alwaysStop = String(v.attrs.alwaysstop || 'no').toLowerCase() === 'yes';
       if (alwaysStop || drill > mlViaStopLimit) {
         const stopF = computeStopFrame(diam);

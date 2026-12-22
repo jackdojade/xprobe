@@ -267,8 +267,8 @@ function kicadSampleArc3Pts(x1, y1, xm, ym, x2, y2) {
   return kicadSampleArcCenterAngle(ux, uy, x1, y1, cm <= ct ? ct : ct - 2 * Math.PI);
 }
 
-// KiCad-aware 2D Schematic Connectivity Solver (priority labels + deterministic Net-() naming)
-function solveKicadSchematicConnectivity(wireSegs, labels, pins, noConnectPts = [], tol = 0.2) {
+// KiCad-aware 2D Schematic Connectivity Solver (priority labels, wire-to-wire T-junctions, explicit junctions, deterministic Net-() naming)
+function solveKicadSchematicConnectivity(wireSegs, labels, pins, noConnectPts = [], tol = 0.2, junctions = []) {
   const parent = [];
   const makeSet = () => {
     const id = parent.length;
@@ -329,6 +329,10 @@ function solveKicadSchematicConnectivity(wireSegs, labels, pins, noConnectPts = 
     registerPoint(w.x1, w.y1, id);
     registerPoint(w.x2, w.y2, id);
   }
+  for (const jn of junctions || []) {
+    if (!jn || !Number.isFinite(jn.x) || !Number.isFinite(jn.y)) continue;
+    registerPoint(jn.x, jn.y, makeSet());
+  }
   const labelNodes = [];
   for (const lb of labels) {
     const id = makeSet();
@@ -342,15 +346,32 @@ function solveKicadSchematicConnectivity(wireSegs, labels, pins, noConnectPts = 
     registerPoint(pn.x, pn.y, id);
   }
 
-  // T-junctions: labels and pins on interior of wire segments
+  // T-junctions: labels, pins, explicit junctions, and other wire endpoints on interior of wire segments
   for (let wi = 0; wi < wireSegs.length; wi++) {
     const w = wireSegs[wi];
     const wId = wireNodes[wi];
-    for (let li = 0; li < labels.length; li++) {
-      if (pointOnSeg(labels[li].x, labels[li].y, w.x1, w.y1, w.x2, w.y2)) union(wId, labelNodes[li]);
-    }
-    for (let pi = 0; pi < pins.length; pi++) {
-      if (pointOnSeg(pins[pi].x, pins[pi].y, w.x1, w.y1, w.x2, w.y2)) union(wId, pinNodes[pi]);
+    const minCX = Math.floor((Math.min(w.x1, w.x2) - tol) / cellSize);
+    const maxCX = Math.floor((Math.max(w.x1, w.x2) + tol) / cellSize);
+    const minCY = Math.floor((Math.min(w.y1, w.y2) - tol) / cellSize);
+    const maxCY = Math.floor((Math.max(w.y1, w.y2) + tol) / cellSize);
+    if ((maxCX - minCX + 1) * (maxCY - minCY + 1) <= 256) {
+      for (let cx = minCX; cx <= maxCX; cx++) {
+        for (let cy = minCY; cy <= maxCY; cy++) {
+          const list = grid.get(`${cx},${cy}`);
+          if (!list) continue;
+          for (let k = 0; k < list.length; k++) {
+            const pt = points[list[k]];
+            if (find(pt.nodeId) === find(wId)) continue;
+            if (pointOnSeg(pt.x, pt.y, w.x1, w.y1, w.x2, w.y2)) union(wId, pt.nodeId);
+          }
+        }
+      }
+    } else {
+      for (let k = 0; k < points.length; k++) {
+        const pt = points[k];
+        if (find(pt.nodeId) === find(wId)) continue;
+        if (pointOnSeg(pt.x, pt.y, w.x1, w.y1, w.x2, w.y2)) union(wId, pt.nodeId);
+      }
     }
   }
 
@@ -579,7 +600,7 @@ function parseLegacyKicadLibText(libText, libMap) {
 
 // ── Adapter 1: KiCad Schematic (.kicad_sch) ─────────────────────────────────
 
-function parseKicadSchText(text, fileName, opts = {}) {
+function parseKicadSchSheetInternal(text, fileName, opts = {}) {
   const tree = parseKicadSexprEscapeSafe(String(text || '').replace(/^\uFEFF/, ''));
   if (!Array.isArray(tree) || String(tree[0]).toLowerCase() !== 'kicad_sch') {
     throw new Error(`Invalid KiCad schematic "${fileName}": expected (kicad_sch ...) root.`);
@@ -587,6 +608,7 @@ function parseKicadSchText(text, fileName, opts = {}) {
 
   const sheetPath = String(opts?.sheetPath || '').replace(/^\/+|\/+$/g, '');
   const localPrefix = sheetPath ? `/${sheetPath}/` : '/';
+  const hierNetMap = opts?.hierNetMap instanceof Map ? opts.hierNetMap : null;
 
   // 1. Parse lib_symbols keeping unit/style buckets separate so multi-unit symbols do not duplicate
   const libSymbols = new Map();
@@ -681,6 +703,23 @@ function parseKicadSchText(text, fileName, opts = {}) {
         shared: { polys: [], texts: [], pins: [] },
         subs: [],
       };
+      // Support (extends "BaseSymbol") inheritance
+      const extN = sexprChild(sym, 'extends');
+      if (extN && extN[1]) {
+        const baseName = String(extN[1]);
+        const libPrefix = libId.includes(':') ? `${libId.split(':')[0]}:` : '';
+        const parentDef = libSymbols.get(baseName) || libSymbols.get(libPrefix + baseName);
+        if (parentDef) {
+          def.isPower = def.isPower || parentDef.isPower;
+          def.isLocalPower = def.isLocalPower || parentDef.isLocalPower;
+          def.shared.polys.push(...parentDef.shared.polys);
+          def.shared.texts.push(...parentDef.shared.texts);
+          def.shared.pins.push(...parentDef.shared.pins);
+          for (const ps of parentDef.subs) {
+            def.subs.push({ unit: ps.unit, style: ps.style, polys: [...ps.polys], texts: [...ps.texts], pins: [...ps.pins] });
+          }
+        }
+      }
       collectSymGraphics(sym, def.shared);
       for (const sub of sexprChildren(sym, 'symbol')) {
         const subName = String(sub[1] || '');
@@ -699,8 +738,11 @@ function parseKicadSchText(text, fileName, opts = {}) {
   const drawTexts = [];
   const rawHotspots = [];
   const wireSegs = [];
+  const junctions = [];
   const labels = [];
   const pins = [];
+  const sheetPinNodes = [];
+  const sheetBlocks = [];
   const noConnectPts = [];
   const schParts = Object.create(null);
 
@@ -756,6 +798,7 @@ function parseKicadSchText(text, fileName, opts = {}) {
     const at = sexprChild(jn, 'at');
     if (!at) continue;
     const jx = sexprNum(at[1]), jy = -sexprNum(at[2]);
+    junctions.push({ x: jx, y: jy });
     drawPolys.push({ pts: makeCirclePts(jx, jy, 0.45, 10), closed: true, filled: true, color: '#0F766E', width: 0.2 });
   }
   for (const nc of sexprChildren(tree, 'no_connect')) {
@@ -855,19 +898,24 @@ function parseKicadSchText(text, fileName, opts = {}) {
     }
     if (shName) drawTexts.push({ x: sx, y: sy + 1.2, text: shName, height: 1.4, angle: 0, color: '#0F172A', align: 0, valign: 0, bold: true });
     if (shFile) drawTexts.push({ x: sx, y: sy - sh - 1.6, text: shFile, height: 1.1, angle: 0, color: '#64748B', align: 0, valign: 0, bold: false });
+    const blockPins = [];
     for (const sp of sexprChildren(shNode, 'pin')) {
       const pName = String(sp[1] || '').trim();
       const pAt = sexprChild(sp, 'at');
       if (!pName || !pAt) continue;
       const px = sexprNum(pAt[1]), py = -sexprNum(pAt[2]);
       const fullName = `${localPrefix}${pName}`;
-      labels.push({ name: fullName, priority: 1, x: px, y: py });
+      labels.push({ name: fullName, priority: -1, x: px, y: py });
       drawTexts.push({ x: px + (px > sx + sw * 0.5 ? -0.8 : 0.8), y: py, text: pName, height: 1.1, angle: 0, color: '#7C3AED', align: px > sx + sw * 0.5 ? 2 : 0, valign: 2, bold: false });
       rawHotspots.push({ k: 'n', id: fullName, x0: px - 2, y0: py - 1, x1: px + 2, y1: py + 1 });
+      const pinEntry = { name: pName, x: px, y: py, net: '' };
+      blockPins.push(pinEntry);
+      sheetPinNodes.push({ pinEntry, labelIdx: labels.length - 1 });
     }
+    sheetBlocks.push({ sheetName: shName, sheetFile: shFile, pins: blockPins });
   }
 
-  // 3. Labels (local: sheet-path prefixed; global: bare; hierarchical: sheet-scoped or bare)
+  // 3. Labels (local: sheet-path prefixed; global: bare; hierarchical: sheet-scoped or mapped from parent sheet pin)
   for (const tag of ['label', 'global_label', 'hierarchical_label']) {
     for (const lb of sexprChildren(tree, tag)) {
       const rawName = String(lb[1] || '').trim();
@@ -883,8 +931,14 @@ function parseKicadSchText(text, fileName, opts = {}) {
         netName = rawName;
         priority = 2;
       } else {
-        netName = sheetPath && !rawName.startsWith('/') ? `${localPrefix}${rawName}` : rawName;
-        priority = 1;
+        const bareKey = rawName.replace(/^\/+/, '');
+        if (hierNetMap && (hierNetMap.has(rawName) || hierNetMap.has(bareKey))) {
+          netName = hierNetMap.get(rawName) || hierNetMap.get(bareKey);
+          priority = 2;
+        } else {
+          netName = sheetPath && !rawName.startsWith('/') ? `${localPrefix}${rawName}` : rawName;
+          priority = 1;
+        }
       }
       const color = tag === 'label' ? '#0369A1' : '#7C3AED';
       drawTexts.push({ x: lx, y: ly + 0.6, text: rawName, height: 1.27, angle: (-lang * Math.PI) / 180, color, align: 0, valign: 0, bold: true });
@@ -1056,8 +1110,12 @@ function parseKicadSchText(text, fileName, opts = {}) {
     drawKicadTitleBlock(tbMeta, 297, 210, drawPolys, drawTexts);
   }
 
-  // 5. Solve connectivity across wires, priority labels, power symbols, and pins
-  const { wireNetNames, labelNetNames, pinNetNames } = solveKicadSchematicConnectivity(wireSegs, labels, pins, noConnectPts, 0.2);
+  // 5. Solve connectivity across wires, explicit junctions, priority labels, power symbols, and pins
+  const { wireNetNames, labelNetNames, pinNetNames } = solveKicadSchematicConnectivity(wireSegs, labels, pins, noConnectPts, 0.2, junctions);
+  for (let si = 0; si < sheetPinNodes.length; si++) {
+    const spn = sheetPinNodes[si];
+    spn.pinEntry.net = labelNetNames[spn.labelIdx] || labels[spn.labelIdx]?.name || spn.pinEntry.name;
+  }
   for (let li = 0; li < labels.length; li++) {
     const lb = labels[li];
     if (!lb.hs) continue;
@@ -1092,12 +1150,78 @@ function parseKicadSchText(text, fileName, opts = {}) {
     schNetPins[net] = Array.from(set).sort();
   }
 
-  return buildVectorSchematicResult(
-    fileName,
-    [{ title: sheetTitle, drawPolys, drawTexts, rawHotspots, rawWires, rawPins: pins }],
+  return {
+    sheet: { title: sheetTitle, drawPolys, drawTexts, rawHotspots, rawWires, rawPins: pins },
     schParts,
-    schNetPins
-  );
+    schNetPins,
+    sheetBlocks,
+  };
+}
+
+function parseKicadSchText(text, fileName, opts = {}) {
+  const parsed = parseKicadSchSheetInternal(text, fileName, opts);
+  return buildVectorSchematicResult(fileName, [parsed.sheet], parsed.schParts, parsed.schNetPins);
+}
+
+function parseKicadSchBundle(entries, bundleName, opts = {}) {
+  const list = Array.isArray(entries) ? entries.filter((e) => e && typeof e.text === 'string') : [];
+  if (!list.length) throw new Error(`Empty KiCad schematic bundle "${bundleName}".`);
+  if (list.length === 1) return parseKicadSchText(list[0].text, list[0].name || bundleName, opts);
+
+  const normBase = (p) => String(p || '').replace(/\\/g, '/').split('/').pop().toLowerCase();
+  const byBase = new Map();
+  for (let i = 0; i < list.length; i++) {
+    const key = normBase(list[i].path || list[i].name);
+    if (key && !byBase.has(key)) byBase.set(key, i);
+  }
+
+  const referencedIndices = new Set();
+  const parsedCache = new Map();
+  for (let i = 0; i < list.length; i++) {
+    const pre = parseKicadSchSheetInternal(list[i].text, list[i].name || `sheet_${i + 1}.kicad_sch`, opts);
+    parsedCache.set(i, pre);
+    for (const blk of pre.sheetBlocks) {
+      const targetIdx = byBase.get(normBase(blk.sheetFile));
+      if (targetIdx !== undefined && targetIdx !== i) referencedIndices.add(targetIdx);
+    }
+  }
+
+  const rootIndices = [];
+  for (let i = 0; i < list.length; i++) {
+    if (!referencedIndices.has(i)) rootIndices.push(i);
+  }
+  if (!rootIndices.length) rootIndices.push(0);
+
+  const sheetsOut = [];
+  const mergedParts = Object.create(null);
+  const netPinSets = new Map();
+  const visited = new Set();
+
+  const visitSheet = (idx, sheetPath = '', hierNetMap = null) => {
+    if (visited.has(idx)) return;
+    visited.add(idx);
+    const hasOverride = Boolean(sheetPath) || Boolean(hierNetMap && hierNetMap.size);
+    const parsed = hasOverride
+      ? parseKicadSchSheetInternal(list[idx].text, list[idx].name || `sheet_${idx + 1}.kicad_sch`, { ...opts, sheetPath, hierNetMap })
+      : parsedCache.get(idx);
+    if (!parsed) return;
+    sheetsOut.push(parsed.sheet);
+    mergeSchematicPartsAndNets(mergedParts, netPinSets, parsed.schParts, parsed.schNetPins);
+    for (const blk of parsed.sheetBlocks || []) {
+      const targetIdx = byBase.get(normBase(blk.sheetFile));
+      if (targetIdx !== undefined && !visited.has(targetIdx)) {
+        const childMap = new Map();
+        for (const bp of blk.pins || []) if (bp.name && bp.net) childMap.set(bp.name, bp.net);
+        const childPath = sheetPath ? `${sheetPath}/${blk.sheetName}` : (blk.sheetName || '');
+        visitSheet(targetIdx, childPath, childMap);
+      }
+    }
+  };
+
+  for (const rIdx of rootIndices) visitSheet(rIdx, '', null);
+  for (let i = 0; i < list.length; i++) if (!visited.has(i)) visitSheet(i, '', null);
+
+  return buildVectorSchematicResult(bundleName, sheetsOut, mergedParts, finalizeMergedNetPins(netPinSets));
 }
 
 // ── Adapter 2: KiCad PCB (.kicad_pcb) ───────────────────────────────────────
@@ -1394,28 +1518,51 @@ function parseKicadPcbText(text, fileName) {
       }
     }
     for (const tl of targetSet) {
-      getCopperBucket(tl).pads.push([vx, vy, 0, d, d, 0, netIdx, 0]);
+      getCopperBucket(tl).pads.push([vx, vy, 0, d, d, 0, netIdx, 1]);
     }
-    if (drill > 0) drillPlatedPads.push([vx, vy, 0, drill, drill, 0, netIdx, 0]);
+    if (drill > 0) drillPlatedPads.push([vx, vy, 0, drill, drill, 0, netIdx, 1]);
   }
 
-  // Zones (skip keepouts, prefer filled_polygon over polygon, multi-layer per filled_polygon)
+  const expandKicadZoneLayers = (rawList) => {
+    const out = [];
+    for (const tl of rawList) {
+      const s = String(tl || '');
+      const items = s === '*.Cu'
+        ? copperOrder
+        : /^f&b\.cu$/i.test(s)
+          ? [topCopperName, botCopperName]
+          : isCopperLayer(s) ? [s] : [];
+      for (const ck of items) if (ck && !out.includes(ck)) out.push(ck);
+    }
+    return out;
+  };
+
+  // Zones (skip keepouts, prefer filled_polygon over polygon, multi-layer via (layers ...) or per-filled_polygon (layer ...))
   for (const zn of sexprChildren(tree, 'zone')) {
     if (sexprChild(zn, 'keepout')) continue;
     const lyr = sexprChild(zn, 'layer');
+    const lyrs = sexprChild(zn, 'layers');
+    const rawZoneLyrs = [
+      ...(lyr && lyr[1] ? [lyr[1]] : []),
+      ...(lyrs && lyrs.length > 1 ? lyrs.slice(1) : []),
+    ];
+    const zoneLayers = expandKicadZoneLayers(rawZoneLyrs);
     const netN = sexprChild(zn, 'net');
     const netNameN = sexprChild(zn, 'net_name');
     const netIdx = resolveKicadNetIdx(netN, netNameN);
     const filledPolys = sexprChildren(zn, 'filled_polygon');
     const polyNodes = filledPolys.length ? filledPolys : sexprChildren(zn, 'polygon');
     for (const pn of polyNodes) {
-      const pnLyr = sexprChild(pn, 'layer') || lyr;
-      if (!pnLyr || !isCopperLayer(pnLyr[1])) continue;
+      const pnLyr = sexprChild(pn, 'layer');
+      const targetLayers = pnLyr && pnLyr[1] ? expandKicadZoneLayers([pnLyr[1]]) : zoneLayers;
+      if (!targetLayers.length) continue;
       const ptsN = sexprChild(pn, 'pts');
       if (!ptsN) continue;
       const pts = sexprChildren(ptsN, 'xy').map((xy) => [roundNum(sexprNum(xy[1])), roundNum(-sexprNum(xy[2]))]);
       if (pts.length >= 3) {
-        getCopperBucket(pnLyr[1]).polys.push({ n: netIdx, c: [{ i: 1, pts }] });
+        for (const tl of targetLayers) {
+          getCopperBucket(tl).polys.push({ n: netIdx, c: [{ i: 1, pts }] });
+        }
       }
     }
   }
@@ -2149,6 +2296,7 @@ registerNativeCadParser('kicad-sch', {
   label: 'KiCad Schematic',
   extensions: ['.kicad_sch'],
   parseText: parseKicadSchText,
+  parseBundle: parseKicadSchBundle,
 });
 registerNativeCadParser('kicad-sch-legacy', {
   role: 'sch',

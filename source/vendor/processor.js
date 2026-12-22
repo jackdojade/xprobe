@@ -332,6 +332,19 @@ async function is3dPdfFile(file) {
   }
 }
 
+function createNativeSchBundle(fileList, rootFolder = '') {
+  const list = Array.from(fileList || []).filter(Boolean);
+  if (!list.length) return null;
+  if (list.length === 1) return list[0];
+  const base = rootFolder || String(list[0].name || 'schematic').replace(/\.[^.]+$/, '');
+  return {
+    name: `${base} (${list.length} sheets)`,
+    isNativeSchBundle: true,
+    files: list,
+    size: list.reduce((acc, sf) => acc + (sf.size || 0), 0),
+  };
+}
+
 function discoverDesignFiles(fileList) {
   const allFiles = Array.from(fileList || []);
   if (!allFiles.length) {
@@ -361,12 +374,30 @@ function discoverDesignFiles(fileList) {
     return low.includes('powertree') || low.includes('power_tree') || low.includes('power-tree');
   };
 
-  const nativeSchCandidates = files.filter((f) => isNativeSchFileName(f.name));
+  const schCandidates = files.filter((f) => isNativeSchFileName(f.name));
+  // Prefer modern single-family native schematic extensions when multiple families coexist in one folder
+  const extGroup = (name) => {
+    const low = String(name || '').toLowerCase();
+    if (low.endsWith('.kicad_sch')) return 'kicad_sch';
+    if (low.endsWith('.esch')) return 'esch';
+    return 'sch';
+  };
+  const nativeSchByExt = new Map();
+  for (const f of schCandidates) {
+    const g = extGroup(f.name);
+    if (!nativeSchByExt.has(g)) nativeSchByExt.set(g, []);
+    nativeSchByExt.get(g).push(f);
+  }
+  const nativeSchCandidates =
+    nativeSchByExt.get('kicad_sch') ||
+    nativeSchByExt.get('esch') ||
+    nativeSchByExt.get('sch') ||
+    [];
   const pdfCandidates = files.filter((f) => f.name.toLowerCase().endsWith('.pdf') && !isPowerTree(f.name));
   const pdf3dCandidate = pdfCandidates.find((f) => isLikely3dPdfName(f.name)) || null;
   const non3dPdfs = pdfCandidates.filter((f) => f !== pdf3dCandidate);
   const sch =
-    nativeSchCandidates[0] ||
+    createNativeSchBundle(nativeSchCandidates, rootFolder) ||
     non3dPdfs.find((f) => /(?:^|[^a-z])(schematic|sch)(?:[^a-z]|$)/i.test(f.name)) ||
     non3dPdfs[0] ||
     null;
@@ -468,7 +499,7 @@ function discoverDesignFiles(fileList) {
   const cceFiles = files.filter((f) => /\.cce$/i.test(f.name));
   const companionLibs = files.filter((f) => isKicadLibFileName(f.name));
 
-  const isNativeSch = Boolean(sch && isNativeSchFileName(sch.name));
+  const isNativeSch = Boolean(sch && (sch.isNativeSchBundle || isNativeSchFileName(sch.name)));
   const isNativePcb = Boolean(odb && isNativePcbFileName(odb.name));
   const isVisecad = Boolean(schCcz || pcbCcz || cczUnknown.length);
   const missing = [];
@@ -14749,6 +14780,15 @@ function detectUnsupportedBinaryCad(bytes, name = '') {
 
 async function sniffNativeCadFormat(file) {
   if (!file) return null;
+  if (file.isNativeSchBundle && Array.isArray(file.files) && file.files.length) {
+    let firstSniff = null;
+    for (const subFile of file.files) {
+      const subSniff = await sniffNativeCadFormat(subFile);
+      if (subSniff && subSniff.kind === 'unsupported-binary') return subSniff;
+      if (!firstSniff && subSniff && subSniff.kind === 'native') firstSniff = subSniff;
+    }
+    return firstSniff ? { ...firstSniff, isBundle: true, fileCount: file.files.length } : null;
+  }
   const name = String(file.name || '');
   const low = name.toLowerCase();
   const bytes = await readFileHeaderBytes(file, 8192);
@@ -14859,6 +14899,10 @@ async function detectNativeCadFormat(file) {
 }
 
 async function parseNativeCadFile(file, opts = {}) {
+  const isBundle = Boolean(file && file.isNativeSchBundle && Array.isArray(file.files));
+  if (isBundle && file.files.length > 256) {
+    throw createResourceLimitError('Native schematic bundle exceeds maximum sheet limit (256).');
+  }
   const sniff = opts.format ? { kind: 'native', format: opts.format } : await sniffNativeCadFormat(file);
   if (!sniff) {
     throw new Error(`Unrecognized native CAD file "${file?.name || ''}".`);
@@ -14878,6 +14922,26 @@ async function parseNativeCadFile(file, opts = {}) {
   }
   if (opts.expectedRole && parser.role !== opts.expectedRole) {
     throw new Error(`File "${file?.name || ''}" is a ${parser.label} (${parser.role}), expected ${opts.expectedRole}.`);
+  }
+  if (isBundle) {
+    const entries = [];
+    for (const sf of file.files) {
+      const s = await sniffNativeCadFormat(sf);
+      if (s && s.kind === 'unsupported-binary') throw createUnsupportedBinaryCadError(s.message);
+      if (!s || s.kind !== 'native' || s.format !== sniff.format) continue;
+      entries.push({
+        name: sf?.name || 'sheet',
+        path: sf?.webkitRelativePath || sf?.name || 'sheet',
+        text: await readFileTextUtf8(sf),
+      });
+    }
+    if (!entries.length) {
+      throw new Error(`No ${parser.label} sheets found in bundle "${file?.name || 'design'}".`);
+    }
+    if (entries.length > 1 && typeof parser.parseBundle === 'function') {
+      return await parser.parseBundle(entries, file?.name || 'design', opts);
+    }
+    return await parser.parseText(entries[0].text, entries[0].name || file?.name || 'design', opts);
   }
   const useBytes = Boolean(
     typeof parser.parseBytes === 'function' && (sniff.binary || typeof parser.parseText !== 'function')
@@ -15205,6 +15269,22 @@ async function parseNativeCadWithWorker(file, expectedRole = null, opts = {}) {
   }
   if (worker) {
     try {
+      if (file.isNativeSchBundle && Array.isArray(file.files)) {
+        const bundleEntries = [];
+        const transfers = [];
+        for (const sf of file.files) {
+          const buf = await sf.arrayBuffer();
+          bundleEntries.push({
+            name: sf.name || 'sheet',
+            path: sf.webkitRelativePath || sf.name || 'sheet',
+            buffer: buf,
+          });
+          transfers.push(buf);
+        }
+        const payload = { bundle: bundleEntries, name: file.name, expectedRole };
+        if (parseOpts.companionLibTexts) payload.companionLibTexts = parseOpts.companionLibTexts;
+        return await worker.call('parseNativeCad', payload, transfers);
+      }
       const buf = await file.arrayBuffer();
       const payload = { buffer: buf, name: file.name, expectedRole };
       if (parseOpts.companionLibTexts) payload.companionLibTexts = parseOpts.companionLibTexts;
@@ -15527,7 +15607,8 @@ async function processDesignFilesOffline(files, onProgress) {
   }
 
   // Generic / Original workflow (supports Native Open EDA, Full 4-file, SCH-only, PCB-only, 3D-only, or mixed-mode)
-  const hasSchInput = Boolean(files && files.sch);
+  const schInput = Array.isArray(files && files.sch) ? createNativeSchBundle(files.sch) : (files && files.sch) || null;
+  const hasSchInput = Boolean(schInput);
   const hasOdb = Boolean(files && files.odb);
   const hasNetlist = Boolean(files && files.netlist);
   const hasModel3d = Boolean(files && files.model3d);
@@ -15536,7 +15617,7 @@ async function processDesignFilesOffline(files, onProgress) {
   }
 
   // Sniff native CAD formats upfront so binary proprietary files are rejected cleanly
-  const schSniff = hasSchInput ? await sniffNativeCadFormat(files.sch) : null;
+  const schSniff = hasSchInput ? await sniffNativeCadFormat(schInput) : null;
   if (schSniff && schSniff.kind === 'unsupported-binary') {
     throw createUnsupportedBinaryCadError(schSniff.message);
   }
@@ -15601,9 +15682,9 @@ async function processDesignFilesOffline(files, onProgress) {
     if (!isNativeSch) return null;
     const opts = {};
     if (schSniff?.format === 'kicad-sch-legacy' && Array.isArray(files.companionLibs) && files.companionLibs.length) {
-      opts.companionLibTexts = await readCompanionLibTexts(files.sch, files.companionLibs);
+      opts.companionLibTexts = await readCompanionLibTexts(schInput, files.companionLibs);
     }
-    return await parseNativeCadWithWorker(files.sch, 'sch', opts);
+    return await parseNativeCadWithWorker(schInput, 'sch', opts);
   };
 
   const runEdif = () => parseNetlistWithWorker(files.netlist);
@@ -15770,7 +15851,7 @@ async function processDesignFilesOffline(files, onProgress) {
   }
 
   const designId = inferDesignId(
-    hasSchInput ? files.sch.name : '',
+    hasSchInput ? schInput.name : '',
     files.netlist ? files.netlist.name : '',
     files.bom ? files.bom.name : '',
     hasOdb ? files.odb.name : '',
@@ -15783,8 +15864,8 @@ async function processDesignFilesOffline(files, onProgress) {
     design_id: designId,
     view_scope: viewScope,
     sources: {
-      schematic_pdf: hasSchPdf ? files.sch.name : '',
-      schematic_native: isNativeSch ? files.sch.name : '',
+      schematic_pdf: hasSchPdf ? schInput.name : '',
+      schematic_native: isNativeSch ? schInput.name : '',
       bom_xlsx: files.bom ? files.bom.name : '',
       edif: files.netlist ? files.netlist.name : '',
       odb_tgz: hasOdb ? files.odb.name : '',
@@ -18516,6 +18597,7 @@ global.__XPROBE_PROCESSOR__ = {
   isNativeSchFileName,
   isNativePcbFileName,
   isNativeCadFileName,
+  createNativeSchBundle,
   isKicadLibFileName,
   matchCompanionKicadLibs,
   isUnsupportedBinaryCadError,
@@ -18552,22 +18634,32 @@ if (typeof WorkerGlobalScope !== 'undefined' && global instanceof WorkerGlobalSc
     try {
       let result = null;
       if (msg.cmd === 'parseNativeCad') {
-        const buf = msg.buffer;
-        result = await parseNativeCadFile(
-          {
+        const makeVirtFile = (name, path, buf) => ({
+          name: name || 'design',
+          webkitRelativePath: path || name || 'design',
+          size: buf ? buf.byteLength : 0,
+          arrayBuffer: async () => buf,
+          text: async () => new TextDecoder('utf-8').decode(buf),
+          slice: (s, e) => ({ arrayBuffer: async () => buf.slice(s, e) }),
+        });
+        const callOpts = {
+          expectedRole: msg.expectedRole || null,
+          ...(Array.isArray(msg.companionLibTexts) && msg.companionLibTexts.length
+            ? { companionLibTexts: msg.companionLibTexts }
+            : {}),
+        };
+        if (Array.isArray(msg.bundle)) {
+          const virtFiles = msg.bundle.map((entry) => makeVirtFile(entry.name, entry.path, entry.buffer));
+          const bundleObj = {
             name: msg.name || 'design',
-            size: buf ? buf.byteLength : 0,
-            arrayBuffer: async () => buf,
-            text: async () => new TextDecoder('utf-8').decode(buf),
-            slice: (s, e) => ({ arrayBuffer: async () => buf.slice(s, e) }),
-          },
-          {
-            expectedRole: msg.expectedRole || null,
-            ...(Array.isArray(msg.companionLibTexts) && msg.companionLibTexts.length
-              ? { companionLibTexts: msg.companionLibTexts }
-              : {}),
-          }
-        );
+            isNativeSchBundle: true,
+            files: virtFiles,
+            size: virtFiles.reduce((acc, f) => acc + (f.size || 0), 0),
+          };
+          result = await parseNativeCadFile(bundleObj, callOpts);
+        } else {
+          result = await parseNativeCadFile(makeVirtFile(msg.name, msg.name, msg.buffer), callOpts);
+        }
       } else if (msg.cmd === 'parseFab' || msg.cmd === 'parseOdb') {
         const buf = msg.buffer;
         result = await parseFabricationFile({

@@ -699,8 +699,127 @@ function buildVectorSchematicResult(sourceName, sheets, schParts, schNetPins) {
   };
 }
 
-// 2D Schematic Electrical Connectivity Solver (Union-Find over endpoints + T-junctions)
-function solveSchematicConnectivity(wireSegs, labels, pins, tol = 0.15) {
+function mergeSchematicPartsAndNets(mergedParts, netPinSets, schParts, schNetPins) {
+  for (const [ref, part] of Object.entries(schParts || {})) {
+    if (isUnsafeKey(ref)) continue;
+    if (!Object.prototype.hasOwnProperty.call(mergedParts, ref)) {
+      mergedParts[ref] = { ...part, edif_pins: [...(part.edif_pins || [])] };
+    } else {
+      const ex = mergedParts[ref];
+      const seen = new Set(ex.edif_pins.map((ep) => `${ep.pin}\0${ep.net}`));
+      for (const ep of part.edif_pins || []) {
+        const k = `${ep.pin}\0${ep.net}`;
+        if (!seen.has(k)) { seen.add(k); ex.edif_pins.push(ep); }
+      }
+    }
+  }
+  for (const [net, pinList] of Object.entries(schNetPins || {})) {
+    if (!net || isUnsafeKey(net)) continue;
+    if (!netPinSets.has(net)) netPinSets.set(net, new Set());
+    const s = netPinSets.get(net);
+    for (const p of pinList || []) s.add(p);
+  }
+}
+
+function finalizeMergedNetPins(netPinSets) {
+  const out = Object.create(null);
+  for (const [net, set] of netPinSets.entries()) out[net] = Array.from(set).sort();
+  return out;
+}
+
+function parseSvgPathToPolygons(pathStr, scale = 1, flipY = true) {
+  const toks = String(pathStr || '').match(/[MmLlHhVvAaCcQqZz]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?/g);
+  if (!toks || !toks.length) return [];
+  const polys = [];
+  let cur = [], cx = 0, cy = 0, sx = 0, sy = 0, cmd = '', i = 0, ops = 0;
+  const isC = (t) => /^[MmLlHhVvAaCcQqZz]$/.test(t);
+  const num = () => (i < toks.length && !isC(toks[i]) ? parseFloat(toks[i++]) : NaN);
+  const push = (x, y) => {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    const px = roundNum(x * scale), py = roundNum((flipY ? -y : y) * scale);
+    if (!cur.length || cur[cur.length - 1][0] !== px || cur[cur.length - 1][1] !== py) cur.push([px, py]);
+  };
+  const flush = () => { if (cur.length >= 3) polys.push(cur); cur = []; };
+  const sampleArc = (x1, y1, rxIn, ryIn, phiDeg, la, sw, x2, y2) => {
+    let rx = Math.abs(rxIn), ry = Math.abs(ryIn);
+    if (rx < 1e-6 || ry < 1e-6 || (Math.abs(x1 - x2) < 1e-6 && Math.abs(y1 - y2) < 1e-6)) { push(x2, y2); return; }
+    const phi = (phiDeg * Math.PI) / 180, cp = Math.cos(phi), sp = Math.sin(phi);
+    const dx2 = (x1 - x2) * 0.5, dy2 = (y1 - y2) * 0.5;
+    const x1p = cp * dx2 + sp * dy2, y1p = -sp * dx2 + cp * dy2;
+    const lam = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
+    if (lam > 1) { const s = Math.sqrt(lam); rx *= s; ry *= s; }
+    const rx2 = rx * rx, ry2 = ry * ry, den = rx2 * y1p * y1p + ry2 * x1p * x1p;
+    const coef = (la === sw ? -1 : 1) * Math.sqrt(den > 1e-12 ? Math.max(0, rx2 * ry2 - den) / den : 0);
+    const cxp = (coef * rx * y1p) / ry, cyp = (-coef * ry * x1p) / rx;
+    const acx = cp * cxp - sp * cyp + (x1 + x2) * 0.5, acy = sp * cxp + cp * cyp + (y1 + y2) * 0.5;
+    const ang = (ux, uy, vx, vy) => {
+      const len = Math.hypot(ux, uy) * Math.hypot(vx, vy);
+      return (ux * vy - uy * vx < 0 ? -1 : 1) * Math.acos(Math.max(-1, Math.min(1, len > 1e-12 ? (ux * vx + uy * vy) / len : 1)));
+    };
+    const ux1 = (x1p - cxp) / rx, uy1 = (y1p - cyp) / ry;
+    const t1 = ang(1, 0, ux1, uy1);
+    let dt = ang(ux1, uy1, (-x1p - cxp) / rx, (-y1p - cyp) / ry);
+    if (!sw && dt > 0) dt -= 2 * Math.PI; else if (sw && dt < 0) dt += 2 * Math.PI;
+    const steps = Math.max(4, Math.ceil((Math.abs(dt) * 180) / Math.PI / 15));
+    for (let k = 1; k <= steps; k++) {
+      const a = t1 + dt * (k / steps), ux = rx * Math.cos(a), uy = ry * Math.sin(a);
+      push(acx + cp * ux - sp * uy, acy + sp * ux + cp * uy);
+    }
+  };
+  while (i < toks.length && ops++ < 50000) {
+    if (isC(toks[i])) cmd = toks[i++]; else if (!cmd) { i++; continue; }
+    const rel = cmd === cmd.toLowerCase(), C = cmd.toUpperCase();
+    if (C === 'M') {
+      const x = num(), y = num(); if (!Number.isFinite(x) || !Number.isFinite(y)) break;
+      flush(); cx = rel ? cx + x : x; cy = rel ? cy + y : y; sx = cx; sy = cy; push(cx, cy); cmd = rel ? 'l' : 'L';
+    } else if (C === 'L') {
+      const x = num(), y = num(); if (!Number.isFinite(x) || !Number.isFinite(y)) break;
+      cx = rel ? cx + x : x; cy = rel ? cy + y : y; push(cx, cy);
+    } else if (C === 'H') {
+      const x = num(); if (!Number.isFinite(x)) break; cx = rel ? cx + x : x; push(cx, cy);
+    } else if (C === 'V') {
+      const y = num(); if (!Number.isFinite(y)) break; cy = rel ? cy + y : y; push(cx, cy);
+    } else if (C === 'A') {
+      const rx = num(), ry = num(), rot = num(), la = num(), sw = num(), x = num(), y = num();
+      if (!Number.isFinite(x) || !Number.isFinite(y)) break;
+      const nx = rel ? cx + x : x, ny = rel ? cy + y : y;
+      sampleArc(cx, cy, rx, ry, rot || 0, Boolean(la), Boolean(sw), nx, ny); cx = nx; cy = ny;
+    } else if (C === 'C') {
+      const x1 = num(), y1 = num(), x2 = num(), y2 = num(), x = num(), y = num();
+      if (!Number.isFinite(x) || !Number.isFinite(y)) break;
+      const c1x = rel ? cx + x1 : x1, c1y = rel ? cy + y1 : y1, c2x = rel ? cx + x2 : x2, c2y = rel ? cy + y2 : y2;
+      const nx = rel ? cx + x : x, ny = rel ? cy + y : y;
+      for (let k = 1; k <= 6; k++) {
+        const t = k / 6, m = 1 - t;
+        push(m * m * m * cx + 3 * m * m * t * c1x + 3 * m * t * t * c2x + t * t * t * nx, m * m * m * cy + 3 * m * m * t * c1y + 3 * m * t * t * c2y + t * t * t * ny);
+      }
+      cx = nx; cy = ny;
+    } else if (C === 'Q') {
+      const x1 = num(), y1 = num(), x = num(), y = num();
+      if (!Number.isFinite(x) || !Number.isFinite(y)) break;
+      const c1x = rel ? cx + x1 : x1, c1y = rel ? cy + y1 : y1, nx = rel ? cx + x : x, ny = rel ? cy + y : y;
+      for (let k = 1; k <= 4; k++) {
+        const t = k / 4, m = 1 - t;
+        push(m * m * cx + 2 * m * t * c1x + t * t * nx, m * m * cy + 2 * m * t * c1y + t * t * ny);
+      }
+      cx = nx; cy = ny;
+    } else if (C === 'Z') { cx = sx; cy = sy; flush(); cmd = ''; } else break;
+  }
+  flush();
+  return polys;
+}
+
+function emitNativeVia(getCopperBucket, drillPads, vx, vy, diam, drill, netIdx, targetLayers, allCopperLayers = null) {
+  const x = roundNum(vx), y = roundNum(vy), d = roundNum(Math.abs(diam)), dr = roundNum(Math.abs(drill));
+  const layerSet = new Set();
+  for (const tl of targetLayers || []) if (tl !== null && tl !== undefined && String(tl) !== '') layerSet.add(tl);
+  if (allCopperLayers) for (const cl of allCopperLayers) if (cl !== null && cl !== undefined && String(cl) !== '') layerSet.add(cl);
+  for (const lyr of layerSet) getCopperBucket(lyr).pads.push([x, y, 0, d, d, 0, netIdx, 1]);
+  if (dr > 0) drillPads.push([x, y, 0, dr, dr, 0, netIdx, 1]);
+}
+
+// 2D Schematic Electrical Connectivity Solver (Union-Find over endpoints + wire-to-wire T-junctions + explicit junctions)
+function solveSchematicConnectivity(wireSegs, labels, pins, tol = 0.15, junctions = []) {
   const parent = [];
   const makeSet = () => {
     const id = parent.length;
@@ -765,6 +884,11 @@ function solveSchematicConnectivity(wireSegs, labels, pins, tol = 0.15) {
     registerPoint(w.x2, w.y2, id);
   }
 
+  for (const jn of junctions || []) {
+    if (!jn || !Number.isFinite(jn.x) || !Number.isFinite(jn.y)) continue;
+    registerPoint(jn.x, jn.y, makeSet());
+  }
+
   const labelNodes = [];
   for (const lb of labels) {
     const id = makeSet();
@@ -779,18 +903,35 @@ function solveSchematicConnectivity(wireSegs, labels, pins, tol = 0.15) {
     registerPoint(pn.x, pn.y, id);
   }
 
-  // Connect labels and pins that land on the interior of a wire segment (T-junctions)
+  // Connect labels, pins, explicit junctions, and other wire endpoints landing on the interior of a wire segment (T-junctions)
   for (let wi = 0; wi < wireSegs.length; wi++) {
     const w = wireSegs[wi];
     const wId = wireNodes[wi];
-    for (let li = 0; li < labels.length; li++) {
-      if (pointOnSeg(labels[li].x, labels[li].y, w.x1, w.y1, w.x2, w.y2)) {
-        union(wId, labelNodes[li]);
+    const minCX = Math.floor((Math.min(w.x1, w.x2) - tol) / cellSize);
+    const maxCX = Math.floor((Math.max(w.x1, w.x2) + tol) / cellSize);
+    const minCY = Math.floor((Math.min(w.y1, w.y2) - tol) / cellSize);
+    const maxCY = Math.floor((Math.max(w.y1, w.y2) + tol) / cellSize);
+    if ((maxCX - minCX + 1) * (maxCY - minCY + 1) <= 256) {
+      for (let cx = minCX; cx <= maxCX; cx++) {
+        for (let cy = minCY; cy <= maxCY; cy++) {
+          const list = grid.get(`${cx},${cy}`);
+          if (!list) continue;
+          for (let k = 0; k < list.length; k++) {
+            const pt = points[list[k]];
+            if (find(pt.nodeId) === find(wId)) continue;
+            if (pointOnSeg(pt.x, pt.y, w.x1, w.y1, w.x2, w.y2)) {
+              union(wId, pt.nodeId);
+            }
+          }
+        }
       }
-    }
-    for (let pi = 0; pi < pins.length; pi++) {
-      if (pointOnSeg(pins[pi].x, pins[pi].y, w.x1, w.y1, w.x2, w.y2)) {
-        union(wId, pinNodes[pi]);
+    } else {
+      for (let k = 0; k < points.length; k++) {
+        const pt = points[k];
+        if (find(pt.nodeId) === find(wId)) continue;
+        if (pointOnSeg(pt.x, pt.y, w.x1, w.y1, w.x2, w.y2)) {
+          union(wId, pt.nodeId);
+        }
       }
     }
   }

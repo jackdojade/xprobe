@@ -595,6 +595,14 @@ function parseSpecctraDsnText(text, fileName) {
           silkBucket.lines.push([wpts[i][0], wpts[i][1], wpts[i + 1][0], wpts[i + 1][1], 0.12, 0]);
         }
       }
+      const flipLayerForSide = (lyrName) => {
+        if (!mirrored) return lyrName;
+        const li = layerOrder.findIndex((lo) => lo.name === lyrName);
+        if (li >= 0) return layerOrder[layerOrder.length - 1 - li].name;
+        if (lyrName === topLayer) return botLayer;
+        if (lyrName === botLayer) return topLayer;
+        return lyrName;
+      };
       for (const pn of imgDef.pins) {
         const [wx, wy] = xformEaglePt(pn.x, pn.y, cx, cy, rot, mirrored);
         const netName = compPinNet.get(`${refdes}\0${pn.pinId}`) || '';
@@ -604,17 +612,28 @@ function parseSpecctraDsnText(text, fileName) {
         const psObj = padstacks.get(pn.psName);
         const psShapes = (psObj && psObj.shapes.length)
           ? psObj.shapes
-          : [{ layer: side === 'bot' ? botLayer : topLayer, st: 0, w: 0.8, h: 0.8, ox: 0, oy: 0, rot: 0 }];
-        const totalPinRot = rot + (pn.rot || 0);
+          : [{ layer: topLayer, st: 0, w: 0.8, h: 0.8, ox: 0, oy: 0, rot: 0 }];
+        const pinRot = pn.rot || 0;
+        const totalPinRot = mirrored ? (rot - pinRot) : (rot + pinRot);
+        const pinRad = (pinRot * Math.PI) / 180;
+        const cosP = Math.cos(pinRad), sinP = Math.sin(pinRad);
         for (const sh of psShapes) {
-          const [px, py] = (sh.ox || sh.oy)
-            ? xformEaglePt(pn.x + sh.ox, pn.y + sh.oy, cx, cy, rot, mirrored)
-            : [wx, wy];
+          let px = wx, py = wy;
+          if (sh.ox || sh.oy) {
+            const rox = sh.ox * cosP - sh.oy * sinP;
+            const roy = sh.ox * sinP + sh.oy * cosP;
+            [px, py] = xformEaglePt(pn.x + rox, pn.y + roy, cx, cy, rot, mirrored);
+          }
           const padCwRot = roundNum((-(totalPinRot + (sh.rot || 0)) % 360 + 360) % 360, 1);
-          const bucket = getCopperBucket(sh.layer);
+          const targetLayer = flipLayerForSide(sh.layer || topLayer);
+          const bucket = getCopperBucket(targetLayer);
           bucket.pads.push([px, py, sh.st, roundNum(sh.w), roundNum(sh.h), padCwRot, netIdx, 0]);
           if (sh.polyPts && sh.polyPts.length >= 3) {
-            const worldPoly = sh.polyPts.map(([lx, ly]) => xformEaglePt(pn.x + lx, pn.y + ly, cx, cy, rot, mirrored));
+            const worldPoly = sh.polyPts.map(([lx, ly]) => {
+              const rlx = lx * cosP - ly * sinP;
+              const rly = lx * sinP + ly * cosP;
+              return xformEaglePt(pn.x + rlx, pn.y + rly, cx, cy, rot, mirrored);
+            });
             bucket.polys.push({ n: netIdx, c: [{ i: 1, pts: worldPoly }] });
           }
           const r = Math.max(sh.w, sh.h) * 0.5;
@@ -706,11 +725,12 @@ function parseSpecctraDsnText(text, fileName) {
       const psShapes = (psObj && psObj.shapes.length)
         ? psObj.shapes
         : [{ layer: topLayer, st: 0, w: 0.6, h: 0.6 }, { layer: botLayer, st: 0, w: 0.6, h: 0.6 }];
-      for (const sh of psShapes) {
-        getCopperBucket(sh.layer).pads.push([rvx, rvy, sh.st, roundNum(sh.w), roundNum(sh.h), 0, netIdx, 0]);
-      }
-      const drill = roundNum(psObj && psObj.drill > 0 ? psObj.drill : (psShapes[0]?.w || 0.6) * 0.5);
-      if (drill > 0) drillPads.push([rvx, rvy, 0, drill, drill, 0, netIdx, 0]);
+      const targetLayers = psShapes.map((sh) => sh.layer || topLayer);
+      const spansThrough = targetLayers.includes(topLayer) && targetLayers.includes(botLayer);
+      const allLayerNames = spansThrough ? layerOrder.map((lo) => lo.name) : null;
+      const viaDiam = psShapes[0]?.w || 0.6;
+      const drill = psObj && psObj.drill > 0 ? psObj.drill : viaDiam * 0.5;
+      emitNativeVia(getCopperBucket, drillPads, rvx, rvy, viaDiam, drill, netIdx, targetLayers, allLayerNames);
     }
   }
 
