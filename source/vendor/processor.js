@@ -198,11 +198,6 @@ function isPnpFileName(name) {
   return /\.(pos|cpl|xy)$/i.test(String(name || ''));
 }
 
-function isLikelyPnpCsvName(name) {
-  const low = String(name || '').toLowerCase();
-  return low.endsWith('.csv') && /(?:^|[^a-z0-9])(pos|cpl|pnp|pick.?and.?place|placement|centroid|xy)(?:[^a-z0-9]|$)/i.test(low);
-}
-
 function isIgnoredDesignFile(file) {
   if (!file || !file.name) return true;
   if (file.name.startsWith('~$') || file.name.startsWith('.')) return true;
@@ -217,6 +212,21 @@ function isGencadFileName(name) {
 
 function isIpc2581FileName(name) {
   return /\.(xml|cvg)$/i.test(String(name || ''));
+}
+
+function isLikelyPnpFileName(name) {
+  const low = String(name || '').toLowerCase();
+  if (/\.(pos|cpl|xy|xyrs)$/i.test(low)) return true;
+  return /(?:^|[^a-z0-9])(pnp|cpl|pos|position|positions|placement|centroid|pick[-_\s]*(?:and[-_\s]*)?place|xy|xyrs)(?:[^a-z0-9]|$)/i.test(low);
+}
+
+function isBomFileName(name) {
+  const low = String(name || '').toLowerCase();
+  if (low.endsWith('.xlsx')) return true;
+  if (low.endsWith('.csv') || low.endsWith('.tsv')) {
+    return !isLikelyPnpFileName(low);
+  }
+  return false;
 }
 
 function isNativeSchFileName(name) {
@@ -269,7 +279,7 @@ function discoverDesignFiles(fileList) {
       files: { sch: null, odb: null, bom: null, netlist: null, schCcz: null, pcbCcz: null, model3d: null, model3dLib: null },
       cczUnknown: [],
       cceFiles: [],
-      missing: ['SCH (Schematic PDF)', 'PCB (Fabrication output file)', 'BOM (Excel .xlsx)', 'NETLIST (Netlist file)'],
+      missing: ['SCH (Schematic PDF)', 'PCB (Fabrication output file)', 'BOM (.xlsx / .csv / .tsv)', 'NETLIST (Netlist file)'],
     };
   }
 
@@ -342,16 +352,18 @@ function discoverDesignFiles(fileList) {
     }
   }
 
-  const xlsxCandidates = files.filter((f) => f.name.toLowerCase().endsWith('.xlsx'));
-  const csvBomCandidates = files.filter(
-    (f) => f.name.toLowerCase().endsWith('.csv') && !isLikelyPnpCsvName(f.name)
-  );
-  const bom =
-    xlsxCandidates.find((f) => f.name.toUpperCase().includes('BOM')) ||
-    xlsxCandidates[0] ||
-    csvBomCandidates.find((f) => f.name.toUpperCase().includes('BOM')) ||
-    csvBomCandidates[0] ||
-    null;
+  const bomCandidates = files.filter((f) => isBomFileName(f.name));
+  const bomPriority = (name) => {
+    const low = String(name || '').toLowerCase();
+    const isXlsx = low.endsWith('.xlsx');
+    const hasBomName = low.includes('bom');
+    if (isXlsx && hasBomName) return 1;
+    if (!isXlsx && hasBomName) return 2;
+    if (isXlsx) return 3;
+    return 4;
+  };
+  bomCandidates.sort((a, b) => bomPriority(a.name) - bomPriority(b.name));
+  const bom = bomCandidates[0] || null;
 
   const netlist = files.find((f) => /\.(edn|edf|net|frp|asc|tel|d356|356|ipc)$/i.test(f.name)) || null;
 
@@ -379,7 +391,7 @@ function discoverDesignFiles(fileList) {
     if (!sch) missing.push('SCH (KiCad / EAGLE / EasyEDA / PDF)');
     if (!odb) missing.push('PCB (KiCad / EAGLE / EasyEDA / Specctra / Fabrication output)');
     if (!sch && !odb) {
-      if (!bom) missing.push('BOM (BOM Excel: *.xlsx)');
+      if (!bom) missing.push('BOM (*.xlsx, *.csv, *.tsv)');
       if (!netlist) missing.push('NETLIST (Netlist file)');
     } else if (sch && !odb && !netlist && !isNativeSch) {
       missing.push('NETLIST (Netlist file)');
@@ -1688,6 +1700,53 @@ function chainProfileSegments(rawPolylines, tol = 0.05) {
         chain.push([head[0], head[1]]);
       }
       contours.push({ i: 1, pts: chain });
+    }
+  }
+  if (contours.length > 1) {
+    const contourAbsArea = (pts) => {
+      let a = 0;
+      const n = pts.length;
+      for (let i = 0, j = n - 1; i < n; j = i++) {
+        a += (pts[j][0] + pts[i][0]) * (pts[j][1] - pts[i][1]);
+      }
+      return Math.abs(a) * 0.5;
+    };
+    const pointInContour = (px, py, pts) => {
+      let inside = false;
+      const n = pts.length;
+      for (let i = 0, j = n - 1; i < n; j = i++) {
+        const xi = pts[i][0], yi = pts[i][1];
+        const xj = pts[j][0], yj = pts[j][1];
+        if (((yi > py) !== (yj > py)) && (px < ((xj - xi) * (py - yi)) / (yj - yi) + xi)) {
+          inside = !inside;
+        }
+      }
+      return inside;
+    };
+    const meta = contours.map((c) => {
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (const [x, y] of c.pts) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+      return { area: contourAbsArea(c.pts), minX, minY, maxX, maxY };
+    });
+    for (let k = 0; k < contours.length; k++) {
+      const pts = contours[k].pts;
+      if (!pts.length) continue;
+      const [tx, ty] = pts[0];
+      const ak = meta[k].area;
+      let depth = 0;
+      for (let m = 0; m < contours.length; m++) {
+        if (m === k) continue;
+        const mm = meta[m];
+        if (mm.area <= ak + 1e-6) continue;
+        if (tx < mm.minX || tx > mm.maxX || ty < mm.minY || ty > mm.maxY) continue;
+        if (pointInContour(tx, ty, contours[m].pts)) depth++;
+      }
+      contours[k].i = (depth % 2 === 1) ? 0 : 1;
     }
   }
   return contours;
@@ -3402,7 +3461,25 @@ function classifyGerberLayer(fileName, tfFunction) {
     if (f0 === 'soldermask') return { group: 'solder_mask', type: 'SOLDER_MASK', side: f1 === 'bot' ? 'bot' : 'top', order: f1 === 'bot' ? 210 : -10, isProfile: false };
     if (f0 === 'paste') return { group: 'solder_paste', type: 'SOLDER_PASTE', side: f1 === 'bot' ? 'bot' : 'top', order: f1 === 'bot' ? 220 : -20, isProfile: false };
     if (f0 === 'legend') return { group: 'silk_screen', type: 'SILK_SCREEN', side: f1 === 'bot' ? 'bot' : 'top', order: f1 === 'bot' ? 230 : -30, isProfile: false };
-    if (f0 === 'plated' || f0 === 'nonplated') return { group: 'drill', type: 'DRILL', side: 'both', order: 500, isProfile: false };
+    if (f0 === 'component') {
+      const side = f2 === 'bot' || (!f2 && f1 === 'bot') ? 'bot' : 'top';
+      return { group: 'component', type: 'COMPONENT', side, order: side === 'bot' ? 240 : -40, isProfile: false };
+    }
+    if (f0 === 'plated' || f0 === 'nonplated') {
+      const mFrom = (parts[1] || '').match(/^l?(\d+)$/i);
+      const mTo = (parts[2] || '').match(/^l?(\d+)$/i);
+      const spanFrom = mFrom ? parseInt(mFrom[1], 10) : 0;
+      const spanTo = mTo ? parseInt(mTo[1], 10) : 0;
+      return {
+        group: 'drill',
+        type: 'DRILL',
+        side: 'both',
+        order: 500,
+        isProfile: false,
+        spanFrom: spanFrom > 0 ? spanFrom : 0,
+        spanTo: spanTo > 0 ? spanTo : 0,
+      };
+    }
     const side = f1 === 'top' ? 'top' : f1 === 'bot' ? 'bot' : 'both';
     return { group: 'document', type: 'DOCUMENT', side, order: 700, isProfile: false };
   }
@@ -3429,12 +3506,22 @@ function parseExcellonDrill(text) {
   let hasUnits = false;
   let trailingZero = true;
   let decDigits = 4;
+  let absMode = true;
   let tfFunc = '';
   const tools = new Map();
   let curTool = null;
   let nextAperIsVia = false;
   const pads = [];
+  const segs = [];
+  const arcs = [];
   let inHeader = true;
+
+  // Modal position & routing state machine (G00/G01/G02/G03/G05, M15/M16/M17)
+  let routeMode = false;
+  let interpMode = 0; // 0 = rapid (G00), 1 = linear (G01), 2 = CW arc (G02), 3 = CCW arc (G03)
+  let toolDown = false;
+  let curX = 0;
+  let curY = 0;
 
   const parseCoord = (raw) => {
     if (!raw) return NaN;
@@ -3445,8 +3532,23 @@ function parseExcellonDrill(text) {
     if (trailingZero) {
       return sign * (parseInt(digits, 10) / Math.pow(10, decDigits)) * scale;
     }
-    const padded = digits.padEnd(2 + decDigits, '0');
+    const intDigits = scale === 1.0 && decDigits === 3 ? 3 : 2;
+    const padded = digits.padEnd(intDigits + decDigits, '0');
     return sign * (parseInt(padded, 10) / Math.pow(10, decDigits)) * scale;
+  };
+
+  const applyUnits = (newScale, defaultDec, ln) => {
+    if (!hasUnits) {
+      for (const t of tools.values()) {
+        t.d = roundNum(t.rawD * newScale);
+      }
+    }
+    scale = newScale;
+    hasUnits = true;
+    const fmt = ln.match(/0+\.(0+)/);
+    decDigits = fmt ? fmt[1].length : defaultDec;
+    if (ln.includes('LZ')) trailingZero = false;
+    else if (ln.includes('TZ')) trailingZero = true;
   };
 
   for (const raw of lines) {
@@ -3460,62 +3562,149 @@ function parseExcellonDrill(text) {
     }
     if (ln === 'M48') { inHeader = true; continue; }
     if (ln === '%' || ln === 'M95') { inHeader = false; continue; }
-    if (/^M30\b/.test(ln)) break;
+    if (/^M30\b/i.test(ln)) break;
 
-    if (/^METRIC/i.test(ln)) {
-      scale = 1.0;
-      hasUnits = true;
-      decDigits = 3;
-      if (ln.includes('LZ')) trailingZero = false;
-      else if (ln.includes('TZ')) trailingZero = true;
+    if (/^METRIC\b/i.test(ln) || /^M71\b/i.test(ln)) {
+      applyUnits(1.0, 3, ln);
       continue;
     }
-    if (/^INCH/i.test(ln)) {
-      scale = INCH_TO_MM;
-      hasUnits = true;
-      decDigits = 4;
-      if (ln.includes('LZ')) trailingZero = false;
-      else if (ln.includes('TZ')) trailingZero = true;
+    if (/^INCH\b/i.test(ln) || /^M72\b/i.test(ln)) {
+      applyUnits(INCH_TO_MM, 4, ln);
       continue;
     }
+    if (/^G90\b/i.test(ln)) { absMode = true; continue; }
+    if (/^G91\b/i.test(ln)) { absMode = false; continue; }
 
     const tDef = ln.match(/^T(\d+)[A-Z0-9.]*C([\d.]+)/i);
     if (tDef) {
-      const d = (parseFloat(tDef[2]) || 0) * (hasUnits ? scale : 1.0);
-      tools.set(parseInt(tDef[1], 10), { d: roundNum(d), isVia: nextAperIsVia });
+      const rawD = parseFloat(tDef[2]) || 0;
+      const d = rawD * (hasUnits ? scale : 1.0);
+      tools.set(parseInt(tDef[1], 10), { d: roundNum(d), rawD, isVia: nextAperIsVia });
       nextAperIsVia = false;
       continue;
     }
     if (inHeader) continue;
 
-    const tSel = ln.match(/^T(\d+)\s*$/i);
+    if (/^M15\b/i.test(ln)) { toolDown = true; continue; }
+    if (/^M1[67]\b/i.test(ln)) { toolDown = false; continue; }
+
+    const tSel = ln.match(/^T(\d+)(?:[FS][\d.]+)*\s*$/i);
     if (tSel) {
       curTool = tools.get(parseInt(tSel[1], 10)) || null;
       continue;
     }
-    const xy = ln.match(/X([+-]?[\d.]+)Y([+-]?[\d.]+)/i);
-    if (xy && curTool && curTool.d > 0) {
-      const x = roundNum(parseCoord(xy[1]));
-      const y = roundNum(parseCoord(xy[2]));
-      if (Number.isFinite(x) && Number.isFinite(y)) {
-        pads.push([x, y, 0, curTool.d, curTool.d, 0, 0, curTool.isVia ? 1 : 0]);
+
+    // G85 canned linear slot: [X1][Y1]G85[X2][Y2]
+    if (/G85/i.test(ln)) {
+      const [leftPart, rightPart = ''] = ln.split(/G85/i);
+      const lx = leftPart.match(/X([+-]?[\d.]+)/i);
+      const ly = leftPart.match(/Y([+-]?[\d.]+)/i);
+      const x1 = lx ? (absMode ? parseCoord(lx[1]) : curX + parseCoord(lx[1])) : curX;
+      const y1 = ly ? (absMode ? parseCoord(ly[1]) : curY + parseCoord(ly[1])) : curY;
+      const rx = rightPart.match(/X([+-]?[\d.]+)/i);
+      const ry = rightPart.match(/Y([+-]?[\d.]+)/i);
+      const x2 = rx ? (absMode ? parseCoord(rx[1]) : x1 + parseCoord(rx[1])) : x1;
+      const y2 = ry ? (absMode ? parseCoord(ry[1]) : y1 + parseCoord(ry[1])) : y1;
+      if (Number.isFinite(x1) && Number.isFinite(y1) && Number.isFinite(x2) && Number.isFinite(y2)) {
+        if (curTool && curTool.d > 0) {
+          segs.push([roundNum(x1), roundNum(y1), roundNum(x2), roundNum(y2), curTool.d, 0]);
+        }
+        curX = x2;
+        curY = y2;
       }
+      continue;
+    }
+
+    // Routing / drill mode G-codes (may stand alone or prefix coordinates)
+    let work = ln;
+    const gMatch = work.match(/^(G0?[01235])(?![0-9])/i);
+    if (gMatch) {
+      const gc = gMatch[1].toUpperCase();
+      if (gc === 'G00' || gc === 'G0') { routeMode = true; interpMode = 0; }
+      else if (gc === 'G01' || gc === 'G1') { routeMode = true; interpMode = 1; }
+      else if (gc === 'G02' || gc === 'G2') { routeMode = true; interpMode = 2; }
+      else if (gc === 'G03' || gc === 'G3') { routeMode = true; interpMode = 3; }
+      else if (gc === 'G05' || gc === 'G5') { routeMode = false; toolDown = false; interpMode = 0; }
+      work = work.slice(gc.length).trim();
+    }
+    if (!work) continue;
+
+    const xm = work.match(/X([+-]?[\d.]+)/i);
+    const ym = work.match(/Y([+-]?[\d.]+)/i);
+    if (!xm && !ym) continue;
+
+    const dx = xm ? parseCoord(xm[1]) : NaN;
+    const dy = ym ? parseCoord(ym[1]) : NaN;
+    const nx = Number.isFinite(dx) ? (absMode ? dx : curX + dx) : curX;
+    const ny = Number.isFinite(dy) ? (absMode ? dy : curY + dy) : curY;
+
+    if (Number.isFinite(nx) && Number.isFinite(ny)) {
+      if (routeMode) {
+        if (toolDown && curTool && curTool.d > 0) {
+          if (interpMode === 1) {
+            if (Math.hypot(nx - curX, ny - curY) > 1e-6) {
+              segs.push([roundNum(curX), roundNum(curY), roundNum(nx), roundNum(ny), curTool.d, 0]);
+            }
+          } else if (interpMode === 2 || interpMode === 3) {
+            const cw = interpMode === 2 ? 1 : 0;
+            const am = work.match(/A([+-]?[\d.]+)/i);
+            const im = work.match(/I([+-]?[\d.]+)/i);
+            const jm = work.match(/J([+-]?[\d.]+)/i);
+            let xc = NaN;
+            let yc = NaN;
+            if (im || jm) {
+              const offI = im ? parseCoord(im[1]) : 0;
+              const offJ = jm ? parseCoord(jm[1]) : 0;
+              xc = curX + offI;
+              yc = curY + offJ;
+            } else if (am) {
+              const rad = parseCoord(am[1]);
+              const vx = nx - curX;
+              const vy = ny - curY;
+              const chord = Math.hypot(vx, vy);
+              if (chord > 1e-6 && Number.isFinite(rad) && Math.abs(rad) > 1e-6) {
+                const absR = Math.max(Math.abs(rad), chord * 0.5);
+                const h = Math.sqrt(Math.max(0, absR * absR - (chord * 0.5) * (chord * 0.5)));
+                const mx = (curX + nx) * 0.5;
+                const my = (curY + ny) * 0.5;
+                // CW minor arc center is to the right of (cur -> next); CCW minor arc center is to the left
+                const sideSign = (cw ? 1 : -1) * (rad >= 0 ? 1 : -1);
+                xc = mx + sideSign * (vy / chord) * h;
+                yc = my - sideSign * (vx / chord) * h;
+              }
+            }
+            if (Number.isFinite(xc) && Number.isFinite(yc)) {
+              arcs.push([roundNum(curX), roundNum(curY), roundNum(nx), roundNum(ny), roundNum(xc), roundNum(yc), cw, curTool.d, 0]);
+            } else if (Math.hypot(nx - curX, ny - curY) > 1e-6) {
+              segs.push([roundNum(curX), roundNum(curY), roundNum(nx), roundNum(ny), curTool.d, 0]);
+            }
+          }
+        }
+      } else if (curTool && curTool.d > 0) {
+        pads.push([roundNum(nx), roundNum(ny), 0, curTool.d, curTool.d, 0, 0, curTool.isVia ? 1 : 0]);
+      }
+      curX = nx;
+      curY = ny;
     }
   }
-  return { tfFunc, pads, lines: [], arcs: [], polys: [] };
+  return { tfFunc, pads, lines: segs, arcs, polys: [] };
 }
 
-function parseSingleGerber(text, netReg, x2CompMap) {
+function parseSingleGerber(text, netReg, x2CompMap = null) {
   let scale = 1.0; // default mm
   let xInt = 4, xDec = 6, yInt = 4, yDec = 6;
   let zeroMode = 'L'; // L = omit leading zeros, T = omit trailing zeros
   let absMode = true;
-  let tfFunc = '';
+
+  // Gerber X2/X3 attribute dictionaries: file (TF), aperture (TA), and object (TO)
+  const fileAttrs = new Map();
+  const aperAttrs = new Map();
+  const objAttrs = new Map();
+  const layerComps = x2CompMap || new Map();
 
   const macros = new Map();
   const apertures = new Map();
   let curAper = null;
-  let nextAperIsVia = false;
   let darkPolarity = true;
   let interpMode = 1; // 1 = linear, 2 = CW arc, 3 = CCW arc
   let multiQuad = false;
@@ -3525,8 +3714,10 @@ function parseSingleGerber(text, netReg, x2CompMap) {
   let curX = 0, curY = 0;
   let lastD = 2;
   let curNetIdx = 0;
+  let curNetNames = [];
   let curObjComp = '';
   let curObjPin = '';
+  let curObjCompDirect = '';
 
   const pads = [];
   const segs = [];
@@ -3547,34 +3738,130 @@ function parseSingleGerber(text, netReg, x2CompMap) {
     return sign * (parseInt(digits, 10) / Math.pow(10, decD)) * scale;
   };
 
+  const parseNetList = (rawVal) => {
+    if (!rawVal) return [];
+    const out = [];
+    for (const part of String(rawVal).split(',')) {
+      const name = part.trim();
+      if (!name || name === '$NONE$' || name.toUpperCase() === 'N/C') continue;
+      if (!out.includes(name)) out.push(name);
+    }
+    return out;
+  };
+
+  const syncDerivedObjState = () => {
+    const nAttr = objAttrs.get('.N');
+    curNetNames = nAttr ? nAttr.names : [];
+    curNetIdx = nAttr ? nAttr.firstIdx : 0;
+    const pAttr = objAttrs.get('.P');
+    const cAttr = objAttrs.get('.C') || '';
+    curObjCompDirect = cAttr;
+    curObjComp = (pAttr && pAttr.comp) || cAttr;
+    curObjPin = (pAttr && pAttr.pin) || '';
+  };
+
+  const ensureLayerComp = (refdes) => {
+    if (!refdes || isUnsafeKey(refdes)) return null;
+    let cObj = layerComps.get(refdes);
+    if (!cObj) {
+      cObj = {
+        refdes,
+        pins: new Map(),
+        nets: new Set(),
+        minX: Infinity,
+        minY: Infinity,
+        maxX: -Infinity,
+        maxY: -Infinity,
+        hasCentroid: false,
+        cx: NaN,
+        cy: NaN,
+        firstFlashX: NaN,
+        firstFlashY: NaN,
+        rot: null,
+        mfr: '',
+        mpn: '',
+        val: '',
+        mnt: '',
+        ftp: '',
+        hgt: '',
+        sup: '',
+      };
+      layerComps.set(refdes, cObj);
+    }
+    return cObj;
+  };
+
+  const applyCompObjAttrs = (cObj) => {
+    const rotRaw = objAttrs.get('.CRot');
+    if (rotRaw !== undefined && rotRaw !== '') {
+      const rotVal = parseFloat(rotRaw);
+      if (Number.isFinite(rotVal)) cObj.rot = roundNum(rotVal, 2);
+    }
+    const mfr = objAttrs.get('.CMfr');
+    if (mfr) cObj.mfr = mfr;
+    const mpn = objAttrs.get('.CMPN');
+    if (mpn) cObj.mpn = mpn;
+    const val = objAttrs.get('.CVal');
+    if (val) cObj.val = val;
+    const mnt = objAttrs.get('.CMnt');
+    if (mnt) cObj.mnt = mnt;
+    const ftp = objAttrs.get('.CFtp');
+    if (ftp) cObj.ftp = ftp;
+    const hgt = objAttrs.get('.CHgt');
+    if (hgt) cObj.hgt = hgt;
+    const sup = objAttrs.get('.CSup');
+    if (sup) cObj.sup = sup;
+  };
+
   // Tokenize into extended (%...%) blocks and standard (*-delimited) commands
   const n = text.length;
   let pos = 0;
 
   const handleAttr = (attrStr) => {
     const s = attrStr.replace(/\*$/, '').trim();
-    if (s.startsWith('TF.FileFunction,')) {
-      tfFunc = s.slice('TF.FileFunction,'.length).trim();
-    } else if (s.startsWith('TA.AperFunction,')) {
-      if (/ViaPad/i.test(s)) nextAperIsVia = true;
-    } else if (s === 'TD' || s === 'TD.AperFunction') {
-      nextAperIsVia = false;
-      if (s === 'TD') { curNetIdx = 0; curObjComp = ''; curObjPin = ''; }
-    } else if (s.startsWith('TO.N,')) {
-      const netName = s.slice(5).trim();
-      curNetIdx = netReg ? netReg.getOrAdd(netName) : 0;
-    } else if (s.startsWith('TO.C,')) {
-      curObjComp = s.slice(5).trim();
-    } else if (s.startsWith('TO.P,')) {
-      const pParts = s.slice(5).split(',');
-      curObjComp = (pParts[0] || '').trim();
-      curObjPin = (pParts[1] || '').trim();
-    } else if (s === 'TD.N') {
-      curNetIdx = 0;
-    } else if (s === 'TD.C') {
-      curObjComp = '';
-    } else if (s === 'TD.P') {
-      curObjPin = '';
+    if (!s) return;
+    const prefix = s.slice(0, 2);
+    if (prefix === 'TD') {
+      const key = s.slice(2).trim();
+      if (!key) {
+        aperAttrs.clear();
+        objAttrs.clear();
+      } else {
+        aperAttrs.delete(key);
+        objAttrs.delete(key);
+      }
+      syncDerivedObjState();
+      return;
+    }
+
+    const commaIdx = s.indexOf(',');
+    const key = (commaIdx >= 0 ? s.slice(2, commaIdx) : s.slice(2)).trim();
+    const val = commaIdx >= 0 ? s.slice(commaIdx + 1).trim() : '';
+    if (!key) return;
+
+    if (prefix === 'TF') {
+      fileAttrs.set(key, val);
+    } else if (prefix === 'TA') {
+      aperAttrs.set(key, val);
+    } else if (prefix === 'TO') {
+      if (key === '.N') {
+        const names = parseNetList(val);
+        let firstIdx = 0;
+        for (let i = 0; i < names.length; i++) {
+          const idx = netReg ? netReg.getOrAdd(names[i]) : 0;
+          if (!firstIdx && idx > 0) firstIdx = idx;
+        }
+        objAttrs.set('.N', { names, firstIdx });
+      } else if (key === '.P') {
+        const pParts = val.split(',');
+        objAttrs.set('.P', {
+          comp: (pParts[0] || '').trim(),
+          pin: (pParts[1] || '').trim(),
+        });
+      } else {
+        objAttrs.set(key, val);
+      }
+      syncDerivedObjState();
     }
   };
 
@@ -3614,27 +3901,29 @@ function parseSingleGerber(text, netReg, x2CompMap) {
           if (!Number.isFinite(v)) return minVal;
           return roundNum(Math.min(Math.max(Math.abs(v), minVal), MAX_GERBER_APER_MM));
         };
+        const aperFunc = aperAttrs.get('.AperFunction') || '';
+        const aperIsVia = /^ViaPad\b/i.test(aperFunc);
         let aper;
         if (typeName === 'C') {
           const d = clampAperDim((rawParams[0] || 0) * scale);
-          aper = { st: 0, w: d, h: d, isVia: nextAperIsVia };
+          aper = { st: 0, w: d, h: d, isVia: aperIsVia, aperFunc };
         } else if (typeName === 'R') {
           const w = clampAperDim((rawParams[0] || 0) * scale);
           const h = clampAperDim((rawParams[1] || rawParams[0] || 0) * scale);
-          aper = { st: 1, w, h, isVia: nextAperIsVia };
+          aper = { st: 1, w, h, isVia: aperIsVia, aperFunc };
         } else if (typeName === 'O') {
           const w = clampAperDim((rawParams[0] || 0) * scale);
           const h = clampAperDim((rawParams[1] || rawParams[0] || 0) * scale);
-          aper = { st: 2, w, h, isVia: nextAperIsVia };
+          aper = { st: 2, w, h, isVia: aperIsVia, aperFunc };
         } else if (typeName === 'P') {
           const d = clampAperDim((rawParams[0] || 0) * scale);
-          aper = { st: 0, w: d, h: d, isVia: nextAperIsVia };
+          aper = { st: 0, w: d, h: d, isVia: aperIsVia, aperFunc };
         } else if (macros.has(typeName)) {
           const ev = evaluateGerberMacro(macros.get(typeName), rawParams, scale);
-          aper = { st: ev.st, w: clampAperDim(ev.w, 0.05), h: clampAperDim(ev.h, 0.05), isVia: nextAperIsVia };
+          aper = { st: ev.st, w: clampAperDim(ev.w, 0.05), h: clampAperDim(ev.h, 0.05), isVia: aperIsVia, aperFunc };
         } else {
           const d = clampAperDim((rawParams[0] || 0.2) * scale, 0.05);
-          aper = { st: 0, w: d, h: d, isVia: nextAperIsVia };
+          aper = { st: 0, w: d, h: d, isVia: aperIsVia, aperFunc };
         }
         apertures.set(dCode, aper);
       }
@@ -3646,6 +3935,20 @@ function parseSingleGerber(text, netReg, x2CompMap) {
   const flushRegion = () => {
     if (regionPts.length >= 3 && darkPolarity) {
       polys.push({ n: curNetIdx, c: [{ i: 1, pts: regionPts }] });
+      if (curObjCompDirect) {
+        const cObj = ensureLayerComp(curObjCompDirect);
+        if (cObj) {
+          applyCompObjAttrs(cObj);
+          for (let k = 0; k < regionPts.length; k++) {
+            const rx = regionPts[k][0], ry = regionPts[k][1];
+            if (rx < cObj.minX) cObj.minX = rx;
+            if (rx > cObj.maxX) cObj.maxX = rx;
+            if (ry < cObj.minY) cObj.minY = ry;
+            if (ry > cObj.maxY) cObj.maxY = ry;
+          }
+          for (let k = 0; k < curNetNames.length; k++) cObj.nets.add(curNetNames[k]);
+        }
+      }
     }
     regionPts = [];
   };
@@ -3743,30 +4046,69 @@ function parseSingleGerber(text, netReg, x2CompMap) {
           const x1 = roundNum(curX), y1 = roundNum(curY), x2 = roundNum(nx), y2 = roundNum(ny);
           segs.push([x1, y1, x2, y2, lw, curNetIdx]);
           profileRaw.push([[x1, y1], [x2, y2]]);
+          if (curObjCompDirect) {
+            const cObj = ensureLayerComp(curObjCompDirect);
+            if (cObj) {
+              applyCompObjAttrs(cObj);
+              cObj.minX = Math.min(cObj.minX, x1, x2);
+              cObj.maxX = Math.max(cObj.maxX, x1, x2);
+              cObj.minY = Math.min(cObj.minY, y1, y2);
+              cObj.maxY = Math.max(cObj.maxY, y1, y2);
+              for (let k = 0; k < curNetNames.length; k++) cObj.nets.add(curNetNames[k]);
+            }
+          }
         } else {
           const xc = curX + offI;
           const yc = curY + offJ;
           const cw = interpMode === 2 ? 1 : 0;
-          arcs.push([roundNum(curX), roundNum(curY), roundNum(nx), roundNum(ny), roundNum(xc), roundNum(yc), cw, lw, curNetIdx]);
-          profileRaw.push([[roundNum(curX), roundNum(curY)], ...interpolateArc(curX, curY, nx, ny, xc, yc, cw === 1, 15.0)]);
+          const x1 = roundNum(curX), y1 = roundNum(curY), x2 = roundNum(nx), y2 = roundNum(ny);
+          arcs.push([x1, y1, x2, y2, roundNum(xc), roundNum(yc), cw, lw, curNetIdx]);
+          const arcPts = interpolateArc(curX, curY, nx, ny, xc, yc, cw === 1, 15.0);
+          profileRaw.push([[x1, y1], ...arcPts]);
+          if (curObjCompDirect) {
+            const cObj = ensureLayerComp(curObjCompDirect);
+            if (cObj) {
+              applyCompObjAttrs(cObj);
+              if (x1 < cObj.minX) cObj.minX = x1;
+              if (x1 > cObj.maxX) cObj.maxX = x1;
+              if (y1 < cObj.minY) cObj.minY = y1;
+              if (y1 > cObj.maxY) cObj.maxY = y1;
+              for (let k = 0; k < arcPts.length; k++) {
+                const ax = roundNum(arcPts[k][0]), ay = roundNum(arcPts[k][1]);
+                if (ax < cObj.minX) cObj.minX = ax;
+                if (ax > cObj.maxX) cObj.maxX = ax;
+                if (ay < cObj.minY) cObj.minY = ay;
+                if (ay > cObj.maxY) cObj.maxY = ay;
+              }
+              for (let k = 0; k < curNetNames.length; k++) cObj.nets.add(curNetNames[k]);
+            }
+          }
         }
       } else if (op === 3 && curAper) {
         const px = roundNum(nx), py = roundNum(ny);
         pads.push([px, py, curAper.st, curAper.w, curAper.h, 0, curNetIdx, curAper.isVia ? 1 : 0]);
-        if (x2CompMap && curObjComp) {
-          let cObj = x2CompMap.get(curObjComp);
-          if (!cObj) {
-            cObj = { refdes: curObjComp, pins: new Map(), nets: new Set(), minX: px, minY: py, maxX: px, maxY: py };
-            x2CompMap.set(curObjComp, cObj);
-          }
-          cObj.minX = Math.min(cObj.minX, px - curAper.w * 0.5);
-          cObj.maxX = Math.max(cObj.maxX, px + curAper.w * 0.5);
-          cObj.minY = Math.min(cObj.minY, py - curAper.h * 0.5);
-          cObj.maxY = Math.max(cObj.maxY, py + curAper.h * 0.5);
-          const netName = curNetIdx > 0 && netReg ? netReg.netNames[curNetIdx] : '';
-          if (netName) cObj.nets.add(netName);
-          if (curObjPin) {
-            cObj.pins.set(curObjPin, { pin: curObjPin, x: px, y: py, net: netName });
+        if (curObjComp) {
+          const cObj = ensureLayerComp(curObjComp);
+          if (cObj) {
+            applyCompObjAttrs(cObj);
+            if (/^ComponentMain\b/i.test(curAper.aperFunc || '')) {
+              cObj.hasCentroid = true;
+              cObj.cx = px;
+              cObj.cy = py;
+            } else if (!curObjPin && !Number.isFinite(cObj.firstFlashX)) {
+              cObj.firstFlashX = px;
+              cObj.firstFlashY = py;
+            }
+            cObj.minX = Math.min(cObj.minX, px - curAper.w * 0.5);
+            cObj.maxX = Math.max(cObj.maxX, px + curAper.w * 0.5);
+            cObj.minY = Math.min(cObj.minY, py - curAper.h * 0.5);
+            cObj.maxY = Math.max(cObj.maxY, py + curAper.h * 0.5);
+            for (let k = 0; k < curNetNames.length; k++) {
+              cObj.nets.add(curNetNames[k]);
+            }
+            if (curObjPin) {
+              cObj.pins.set(curObjPin, { pin: curObjPin, x: px, y: py, net: curNetNames[0] || '' });
+            }
           }
         }
       }
@@ -3776,7 +4118,16 @@ function parseSingleGerber(text, netReg, x2CompMap) {
     curY = ny;
   }
 
-  return { tfFunc, pads, lines: segs, arcs, polys, profileRaw };
+  return {
+    tfFunc: fileAttrs.get('.FileFunction') || '',
+    fileAttrs,
+    compMap: layerComps,
+    pads,
+    lines: segs,
+    arcs,
+    polys,
+    profileRaw,
+  };
 }
 
 function splitCsvLineSimple(ln, delim = ',') {
@@ -3850,11 +4201,12 @@ async function isPnpFile(file) {
 }
 
 async function isBomCsvFile(file) {
-  if (!file || !/\.csv$/i.test(String(file.name || ''))) return false;
+  if (!file || !/\.(csv|tsv)$/i.test(String(file.name || ''))) return false;
   const head = await readFileHeadText(file, 8192);
   if (!head) return false;
   if (looksLikePnp(head, file.name)) return false;
-  const rows = parseCsvToRowMaps(head, 25);
+  const delim = detectBomDelimiter(head, file.name);
+  const rows = parseDelimitedRows(head, delim, 25);
   return findBomHeaderSpec(rows) !== null;
 }
 
@@ -4675,9 +5027,9 @@ function enrichGerberPcb(pcb, odbBom, pnpItems = [], ipc356Pads = [], edifPartsO
     } else if (pnp) {
       if (!c.pkg && pnp.pkg) c.pkg = pnp.pkg;
       if (!c.part && pnp.val) c.part = pnp.val;
-      if (pnp.side) c.side = pnp.side;
-      if (Number.isFinite(pnp.x) && Number.isFinite(pnp.y)) { c.x = pnp.x; c.y = pnp.y; }
-      if (Number.isFinite(pnp.rot)) c.rot = roundNum((-pnp.rot % 360 + 360) % 360, 2);
+      if (!c._x3Side && pnp.side) c.side = pnp.side;
+      if (!c._x3Centroid && Number.isFinite(pnp.x) && Number.isFinite(pnp.y)) { c.x = pnp.x; c.y = pnp.y; }
+      if (!c._x3Rot && Number.isFinite(pnp.rot)) c.rot = roundNum((-pnp.rot % 360 + 360) % 360, 2);
     }
     return c;
   };
@@ -4795,7 +5147,7 @@ function enrichGerberPcb(pcb, odbBom, pnpItems = [], ipc356Pads = [], edifPartsO
         if (!fullRef || isUnsafeKey(fullRef)) continue;
         const pnp = pnpByRef.get(fullRef) || null;
         const comp = ensureComp(fullRef, pnp);
-        if (!pnp && ip.access === maxAccess && maxAccess > 1) comp.side = 'bot';
+        if (!pnp && !comp._x3Side && ip.access === maxAccess && maxAccess > 1) comp.side = 'bot';
 
         let cb = compBounds.get(fullRef);
         if (!cb) {
@@ -4841,7 +5193,7 @@ function enrichGerberPcb(pcb, odbBom, pnpItems = [], ipc356Pads = [], edifPartsO
         const y1 = roundNum(cb.maxY + pad);
         c.bbox = [x0, y0, x1, y1];
         c.poly = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
-        if (!pnpByRef.has(c.refdes)) {
+        if (!pnpByRef.has(c.refdes) && !c._x3Centroid) {
           c.x = roundNum((x0 + x1) * 0.5);
           c.y = roundNum((y0 + y1) * 0.5);
         }
@@ -4927,14 +5279,17 @@ async function parseGerberFile(file) {
   }
 
   const netReg = createNetRegistry();
-  const x2CompMap = new Map();
+  const layerCompEntries = [];
   const parsedLayers = [];
   const profileSegments = [];
 
   for (const item of rawItems) {
     const isDrill = looksLikeExcellon(item.text, item.name);
-    const geom = isDrill ? parseExcellonDrill(item.text) : parseSingleGerber(item.text, netReg, x2CompMap);
+    const geom = isDrill ? parseExcellonDrill(item.text) : parseSingleGerber(item.text, netReg);
     const cls = classifyGerberLayer(item.name, geom.tfFunc);
+    if (geom.compMap && geom.compMap.size > 0) {
+      layerCompEntries.push({ cls, compMap: geom.compMap });
+    }
     if (cls.isProfile && geom.profileRaw && geom.profileRaw.length) {
       profileSegments.push(...geom.profileRaw);
     }
@@ -4954,9 +5309,19 @@ async function parseGerberFile(file) {
   let drillIdx = 0;
   let docColorIdx = 0;
 
+  const resolveDrillSpanLayer = (idx) => {
+    if (!(idx >= 1)) return '';
+    if (copperList.length > 0) {
+      return idx <= copperList.length ? copperList[idx - 1].name : '';
+    }
+    return `L${idx}`;
+  };
+
   for (const item of parsedLayers) {
     const { cls, geom } = item;
     let color, label;
+    let startLayer = '';
+    let endLayer = '';
     if (cls.group === 'copper') {
       color = COPPER_COLORS[copperIdx % COPPER_COLORS.length];
       copperIdx++;
@@ -4965,6 +5330,12 @@ async function parseGerberFile(file) {
       color = DRILL_COLORS[drillIdx % DRILL_COLORS.length];
       drillIdx++;
       label = `${item.name} (Drill)`;
+      if (cls.spanFrom > 0 && cls.spanTo > 0) {
+        const lo = Math.min(cls.spanFrom, cls.spanTo);
+        const hi = Math.max(cls.spanFrom, cls.spanTo);
+        startLayer = resolveDrillSpanLayer(lo);
+        endLayer = resolveDrillSpanLayer(hi);
+      }
     } else {
       const low = item.name.toLowerCase();
       if (cls.group === 'silk_screen') color = cls.side === 'bot' ? (MISC_LAYER_COLORS.silk_bottom || '#94a3b8') : (MISC_LAYER_COLORS.silk_top || '#e2e8f0');
@@ -4985,8 +5356,8 @@ async function parseGerberFile(file) {
       group: cls.group,
       side: cls.side,
       color,
-      start_layer: '',
-      end_layer: '',
+      start_layer: startLayer,
+      end_layer: endLayer,
       pads: geom.pads,
       lines: geom.lines,
       arcs: geom.arcs,
@@ -4994,31 +5365,186 @@ async function parseGerberFile(file) {
     });
   }
 
-  // Convert optional Gerber X2 TO.C/TO.P components if present
+  // Two-phase merge of per-layer Gerber X2/X3 component records:
+  // Component layers supply authoritative side, centroid, rotation, and part metadata,
+  // while copper layers contribute pin locations, pad bounds, and nets.
+  const mergedComps = new Map();
+  const ensureMergedComp = (refdes) => {
+    let m = mergedComps.get(refdes);
+    if (!m) {
+      m = {
+        refdes,
+        side: '',
+        sideFromCompLayer: false,
+        hasCentroid: false,
+        cx: NaN,
+        cy: NaN,
+        rot: null,
+        rotFromCompLayer: false,
+        mfr: '',
+        mpn: '',
+        val: '',
+        mnt: '',
+        ftp: '',
+        hgt: '',
+        sup: '',
+        minX: Infinity,
+        minY: Infinity,
+        maxX: -Infinity,
+        maxY: -Infinity,
+        pins: new Map(),
+        nets: new Set(),
+      };
+      mergedComps.set(refdes, m);
+    }
+    return m;
+  };
+
+  // Process Gerber X3 Component layers first, then copper/other layers
+  const orderedCompEntries = [
+    ...layerCompEntries.filter((e) => e.cls.group === 'component'),
+    ...layerCompEntries.filter((e) => e.cls.group !== 'component'),
+  ];
+  for (const { cls, compMap } of orderedCompEntries) {
+    const isCompLayer = cls.group === 'component';
+    const isCopperLayer = cls.group === 'copper';
+    const layerSide = cls.side === 'top' || cls.side === 'bot' ? cls.side : '';
+    for (const c of compMap.values()) {
+      if (!c.refdes || isUnsafeKey(c.refdes)) continue;
+      const m = ensureMergedComp(c.refdes);
+      if (isCompLayer) {
+        if (layerSide) {
+          m.side = layerSide;
+          m.sideFromCompLayer = true;
+        }
+        if (c.hasCentroid && Number.isFinite(c.cx) && Number.isFinite(c.cy)) {
+          m.hasCentroid = true;
+          m.cx = c.cx;
+          m.cy = c.cy;
+        } else if (!m.hasCentroid && Number.isFinite(c.firstFlashX) && Number.isFinite(c.firstFlashY)) {
+          m.hasCentroid = true;
+          m.cx = c.firstFlashX;
+          m.cy = c.firstFlashY;
+        }
+        if (c.rot !== null) {
+          m.rot = c.rot;
+          m.rotFromCompLayer = true;
+        }
+        if (c.mfr) m.mfr = c.mfr;
+        if (c.mpn) m.mpn = c.mpn;
+        if (c.val) m.val = c.val;
+        if (c.mnt) m.mnt = c.mnt;
+        if (c.ftp) m.ftp = c.ftp;
+        if (c.hgt) m.hgt = c.hgt;
+        if (c.sup) m.sup = c.sup;
+      } else {
+        if (!m.sideFromCompLayer && !m.side && layerSide) {
+          m.side = layerSide;
+        }
+        if (!m.rotFromCompLayer && m.rot === null && c.rot !== null) {
+          m.rot = c.rot;
+        }
+        if (!m.mfr && c.mfr) m.mfr = c.mfr;
+        if (!m.mpn && c.mpn) m.mpn = c.mpn;
+        if (!m.val && c.val) m.val = c.val;
+        if (!m.mnt && c.mnt) m.mnt = c.mnt;
+        if (!m.ftp && c.ftp) m.ftp = c.ftp;
+        if (!m.hgt && c.hgt) m.hgt = c.hgt;
+        if (!m.sup && c.sup) m.sup = c.sup;
+      }
+
+      if (Number.isFinite(c.minX) && Number.isFinite(c.maxX) && Number.isFinite(c.minY) && Number.isFinite(c.maxY)) {
+        m.minX = Math.min(m.minX, c.minX);
+        m.maxX = Math.max(m.maxX, c.maxX);
+        m.minY = Math.min(m.minY, c.minY);
+        m.maxY = Math.max(m.maxY, c.maxY);
+      }
+      for (const nm of c.nets) m.nets.add(nm);
+      for (const [pinKey, pinObj] of c.pins.entries()) {
+        const existing = m.pins.get(pinKey);
+        if (!existing) {
+          m.pins.set(pinKey, {
+            pin: pinObj.pin,
+            x: pinObj.x,
+            y: pinObj.y,
+            net: pinObj.net || '',
+            _fromCopper: isCopperLayer,
+          });
+        } else {
+          if (isCopperLayer && !existing._fromCopper) {
+            existing.x = pinObj.x;
+            existing.y = pinObj.y;
+            existing._fromCopper = true;
+          }
+          if (!existing.net && pinObj.net) {
+            existing.net = pinObj.net;
+          }
+        }
+      }
+    }
+  }
+
   const components = [];
   const odbBom = Object.create(null);
-  for (const c of x2CompMap.values()) {
-    const cx = roundNum((c.minX + c.maxX) * 0.5);
-    const cy = roundNum((c.minY + c.maxY) * 0.5);
+  for (const c of mergedComps.values()) {
+    const hasBounds = Number.isFinite(c.minX) && Number.isFinite(c.maxX) && Number.isFinite(c.minY) && Number.isFinite(c.maxY);
+    const cx = c.hasCentroid ? roundNum(c.cx) : (hasBounds ? roundNum((c.minX + c.maxX) * 0.5) : 0);
+    const cy = c.hasCentroid ? roundNum(c.cy) : (hasBounds ? roundNum((c.minY + c.maxY) * 0.5) : 0);
+    let minX = hasBounds ? roundNum(c.minX) : roundNum(cx - 0.5);
+    let minY = hasBounds ? roundNum(c.minY) : roundNum(cy - 0.5);
+    let maxX = hasBounds ? roundNum(c.maxX) : roundNum(cx + 0.5);
+    let maxY = hasBounds ? roundNum(c.maxY) : roundNum(cy + 0.5);
+    if (minX === maxX && minY === maxY) {
+      minX = roundNum(cx - 0.5);
+      minY = roundNum(cy - 0.5);
+      maxX = roundNum(cx + 0.5);
+      maxY = roundNum(cy + 0.5);
+    }
     const poly = [
-      [roundNum(c.minX), roundNum(c.minY)],
-      [roundNum(c.maxX), roundNum(c.minY)],
-      [roundNum(c.maxX), roundNum(c.maxY)],
-      [roundNum(c.minX), roundNum(c.maxY)],
+      [minX, minY],
+      [maxX, minY],
+      [maxX, maxY],
+      [minX, maxY],
     ];
-    components.push({
+    const pinsArr = Array.from(c.pins.values()).map(({ pin, x, y, net }) => ({ pin, x, y, net }));
+    const compObj = {
       refdes: c.refdes,
-      side: 'top',
+      side: c.side || 'top',
       x: cx,
       y: cy,
-      rot: 0,
-      pkg: '',
-      part: '',
-      bbox: [roundNum(c.minX), roundNum(c.minY), roundNum(c.maxX), roundNum(c.maxY)],
+      rot: c.rot !== null ? c.rot : 0,
+      pkg: c.ftp || '',
+      part: c.mpn || c.val || '',
+      bbox: [minX, minY, maxX, maxY],
       poly,
-      pins: Array.from(c.pins.values()),
+      pins: pinsArr,
       nets: Array.from(c.nets),
-    });
+    };
+    if (c.sideFromCompLayer) Object.defineProperty(compObj, '_x3Side', { value: true, enumerable: false });
+    if (c.hasCentroid) Object.defineProperty(compObj, '_x3Centroid', { value: true, enumerable: false });
+    if (c.rot !== null) Object.defineProperty(compObj, '_x3Rot', { value: true, enumerable: false });
+    components.push(compObj);
+
+    if (!isUnsafeKey(c.refdes)) {
+      odbBom[c.refdes] = {
+        mpn: c.mpn || c.val || '',
+        mfg: c.mfr || '',
+        value: c.val || '',
+        tolerance: '',
+        voltage: '',
+        dielectric: '',
+        package: c.ftp || '',
+        desc: '',
+        status: 'POPULATED',
+        block: '',
+        library: '',
+        cell: c.ftp || '',
+        dxdb_lib: '',
+        in_bom: false,
+        in_odb: true,
+        pin_count: pinsArr.length,
+      };
+    }
   }
 
   const profileContours = chainProfileSegments(profileSegments, 0.08);
@@ -5037,9 +5563,12 @@ async function parseGerberFile(file) {
     components,
   };
 
-  // Enrich with bundled Pick & Place and/or IPC-D-356 (works alongside or without Gerber X2 TO.* attributes)
+  // Enrich with bundled Pick & Place and/or IPC-D-356 (works alongside or without Gerber X2/X3 TO.* attributes)
   if (pnpItems.length || ipc356Pads.length) {
     enrichGerberPcb(pcb, odbBom, pnpItems, ipc356Pads);
+  }
+  if (!ipc356Pads.length && netReg.netNames.length > 1) {
+    propagateCopperLayerNets(layersOut.filter((l) => l.group === 'copper'));
   }
 
   return { pcb, odbBom, _isGerber: true, _pnpItems: pnpItems };
@@ -6380,41 +6909,146 @@ function colIdxFromRef(cellRef) {
   return idx;
 }
 
+function isBomRefHeader(norm, compact) {
+  if (!norm) return false;
+  if (norm.includes('designator')) return true;
+  if (norm.includes('refdes') || compact === 'refdes' || compact === 'refdesig') return true;
+  if (!norm.includes('cross') && /\breference(?:s|\s*designators?)?\b/i.test(norm)) return true;
+  if (/^ref\.?$/i.test(norm) || compact === 'ref' || compact === 'refs') return true;
+  return false;
+}
+
+function isBomDnpHeader(norm, compact) {
+  if (!norm) return false;
+  return (
+    compact === 'dnp' ||
+    compact === 'dni' ||
+    compact === 'nm' ||
+    compact === 'nostuff' ||
+    compact === 'status' ||
+    norm.includes('do not populate') ||
+    norm.includes('do not place') ||
+    norm.includes('do not install') ||
+    norm.includes('no mount') ||
+    norm.includes('no stuff') ||
+    norm.includes('dnp') ||
+    norm.includes('dni') ||
+    norm.includes('populat') ||
+    norm.includes('fitted') ||
+    compact === 'fit' ||
+    norm.includes('mount') ||
+    norm.includes('install') ||
+    norm.includes('stuff') ||
+    norm.includes('exclude')
+  );
+}
+
+function parseBomStatusValue(headerNorm, rawVal) {
+  const v = String(rawVal || '').trim().toLowerCase();
+  if (!v) return '';
+  const isNegativeHeader =
+    headerNorm.includes('dnp') ||
+    headerNorm.includes('dni') ||
+    headerNorm.includes('do not') ||
+    headerNorm.includes('no mount') ||
+    headerNorm.includes('no stuff') ||
+    headerNorm.includes('nostuff') ||
+    headerNorm.includes('unpop') ||
+    headerNorm.includes('exclude') ||
+    headerNorm.includes('omit') ||
+    headerNorm === 'nm';
+
+  const explicitDnpVals = new Set([
+    'dnp', 'dni', 'nm', 'nf', 'nc', 'nostuff', 'no stuff',
+    'do not populate', 'do not place', 'do not install',
+    'not populated', 'not fitted', 'not mounted', 'not installed',
+    'unpopulated', 'unstuffed', 'omit', 'exclude', 'excluded',
+  ]);
+  const explicitPopVals = new Set([
+    'populated', 'pop', 'fitted', 'fit', 'mounted', 'mount',
+    'installed', 'stuffed', 'std', 'standard', 'ok',
+  ]);
+  const truthyVals = new Set(['yes', 'y', 'true', '1', 'x']);
+  const falsyVals = new Set(['no', 'n', 'false', '0']);
+
+  if (explicitDnpVals.has(v)) return 'DNP';
+  if (explicitPopVals.has(v)) return 'POPULATED';
+  if (isNegativeHeader) {
+    if (truthyVals.has(v)) return 'DNP';
+    if (falsyVals.has(v)) return 'POPULATED';
+  } else {
+    if (falsyVals.has(v)) return 'DNP';
+    if (truthyVals.has(v)) return 'POPULATED';
+  }
+  return '';
+}
+
 function findBomHeaderSpec(rows) {
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
     let hasHeader = false;
     for (const val of row.values()) {
-      const cname = String(val || '').trim().toLowerCase();
-      if (cname.includes('designator') || cname.includes('refdes') || cname === 'reference' || cname === 'ref') {
+      const norm = String(val || '').trim().toLowerCase();
+      const compact = norm.replace(/[^a-z0-9]/g, '');
+      if (isBomRefHeader(norm, compact)) {
         hasHeader = true;
         break;
       }
     }
     if (hasHeader) {
       const colMap = {};
+      let dnpHeaderNorm = '';
       const sortedCols = Array.from(row.keys()).sort((a, b) => a - b);
       for (const ci of sortedCols) {
-        const cname = String(row.get(ci) || '').trim().toLowerCase();
-        if (cname.includes('designator') || cname.includes('refdes') || cname === 'reference' || cname === 'ref') {
-          if (colMap.refdes === undefined) colMap.refdes = ci;
+        const norm = String(row.get(ci) || '').trim().toLowerCase();
+        const compact = norm.replace(/[^a-z0-9]/g, '');
+        if (colMap.refdes === undefined && isBomRefHeader(norm, compact)) {
+          colMap.refdes = ci;
+        } else if (
+          colMap.mpn === undefined &&
+          (norm.includes('generic') ||
+            norm.includes('mpn') ||
+            norm.includes('mfr part') ||
+            norm.includes('mfg part') ||
+            norm.includes('manufacturer part'))
+        ) {
+          colMap.mpn = ci;
+        } else if (
+          colMap.partNum === undefined &&
+          !norm.includes('generic') &&
+          (norm.includes('part number') || norm.includes('part no') || compact === 'partnum' || compact === 'pn')
+        ) {
+          colMap.partNum = ci;
+        } else if (
+          colMap.mfg === undefined &&
+          !norm.includes('part') &&
+          (norm.includes('manufacturer') || norm.includes('mfg') || norm.includes('mfr'))
+        ) {
+          colMap.mfg = ci;
+        } else if (colMap.desc === undefined && (norm.includes('description') || compact === 'desc')) {
+          colMap.desc = ci;
+        } else if (colMap.value === undefined && (norm.includes('value') || compact === 'val' || norm === 'comment')) {
+          colMap.value = ci;
+        } else if (
+          colMap.pkg === undefined &&
+          (norm.includes('footprint') || norm.includes('package') || compact === 'pkg' || norm.includes('case'))
+        ) {
+          colMap.pkg = ci;
+        } else if (colMap.dnp === undefined && isBomDnpHeader(norm, compact)) {
+          colMap.dnp = ci;
+          dnpHeaderNorm = norm;
         }
-        else if (cname.includes('generic') || cname.includes('mpn')) colMap.mpn = ci;
-        else if (cname.includes('part number') && !cname.includes('generic') && colMap.partNum === undefined) colMap.partNum = ci;
-        else if (cname.includes('manufacturer') || cname.includes('mfg')) colMap.mfg = ci;
-        else if (cname.includes('description')) colMap.desc = ci;
-        else if (cname.includes('value')) colMap.value = ci;
       }
-      if (colMap.refdes !== undefined) return { headerIdx: i, colMap };
+      if (colMap.refdes !== undefined) return { headerIdx: i, colMap, dnpHeaderNorm };
     }
   }
   return null;
 }
 
-function mapBomRowsToDict(rows) {
+function parseBomRows(rows) {
   const spec = findBomHeaderSpec(rows);
-  if (!spec) return {};
-  const { headerIdx, colMap } = spec;
+  if (!spec) return null;
+  const { headerIdx, colMap, dnpHeaderNorm } = spec;
 
   const out = Object.create(null);
   for (let i = headerIdx + 1; i < rows.length; i++) {
@@ -6429,7 +7063,10 @@ function mapBomRowsToDict(rows) {
     const val = colMap.value !== undefined ? (row.get(colMap.value) || '') : '';
     const desc = colMap.desc !== undefined ? (row.get(colMap.desc) || '') : '';
     const mfg = colMap.mfg !== undefined ? (row.get(colMap.mfg) || '') : '';
-    const tolM = desc.match(/\b(\d+(?:\.\d+)?%)\b/);
+    const explicitPkg = colMap.pkg !== undefined ? (row.get(colMap.pkg) || '') : '';
+    const rawDnp = colMap.dnp !== undefined ? (row.get(colMap.dnp) || '') : '';
+    const parsedStatus = colMap.dnp !== undefined ? parseBomStatusValue(dnpHeaderNorm, rawDnp) : '';
+    const tolM = desc.match(/\b(\d+(?:\.\d+)?%)(?=\s|$|[,;)])/);
     const voltM = desc.match(/\b(\d+(?:\.\d+)?V)\b/i);
     const pkgM = desc.match(/\b(0201|0402|0603|0805|1206|SOT\d+|WSON-\d+|SC\d+)\b/i);
 
@@ -6442,9 +7079,9 @@ function mapBomRowsToDict(rows) {
         tolerance: tolM ? tolM[1] : '',
         voltage: voltM ? voltM[1].toUpperCase() : '',
         dielectric: '',
-        package: pkgM ? pkgM[1].toUpperCase() : '',
+        package: explicitPkg || (pkgM ? pkgM[1].toUpperCase() : ''),
         desc,
-        status: 'POPULATED',
+        status: parsedStatus || 'POPULATED',
         block: '',
         library: '',
         cell: '',
@@ -6457,38 +7094,52 @@ function mapBomRowsToDict(rows) {
   return out;
 }
 
-function parseCsvToRowMaps(rawText, maxRows = MAX_XLSX_ROWS) {
+function detectBomDelimiter(text, fileName = '') {
+  const lowName = String(fileName || '').toLowerCase();
+  if (lowName.endsWith('.tsv')) return '\t';
+  const sample = String(text || '').split(/\r?\n/).slice(0, 10).join('\n');
+  const commas = (sample.match(/,/g) || []).length;
+  const tabs = (sample.match(/\t/g) || []).length;
+  const semis = (sample.match(/;/g) || []).length;
+  if (tabs > commas && tabs >= semis) return '\t';
+  if (commas === 0 && semis > 0) return ';';
+  return ',';
+}
+
+function parseDelimitedRows(rawText, delimiter, maxRows = MAX_XLSX_ROWS) {
   const text = String(rawText || '').replace(/^\uFEFF/, '');
-  // Detect delimiter from first non-empty line (comma default, semicolon fallback)
-  let delim = ',';
-  const firstNonEmpty = text.split(/\r?\n/).find((l) => l.trim().length > 0) || '';
-  if (!firstNonEmpty.includes(',') && firstNonEmpty.includes(';')) {
-    delim = ';';
-  }
   const rows = [];
   let rowMap = new Map();
   let colIdx = 0;
   let cur = '';
-  let inQ = false;
+  let inQuote = false;
   let totalCells = 0;
+  const truncateAtLimit = maxRows < MAX_XLSX_ROWS;
 
   const pushCell = () => {
+    totalCells++;
+    if (totalCells > MAX_XLSX_CELLS) {
+      throw new Error(`BOM delimited cell count exceeds safety limit (${MAX_XLSX_CELLS}).`);
+    }
     const trimmed = cur.trim();
-    if (trimmed) {
+    if (trimmed !== '') {
       rowMap.set(colIdx, trimmed);
     }
     colIdx++;
-    totalCells++;
-    if (totalCells > MAX_XLSX_CELLS) {
-      throw new Error(`BOM CSV cell count exceeds safety limit (${MAX_XLSX_CELLS}).`);
-    }
     cur = '';
   };
 
   const pushRow = () => {
     if (rowMap.size) {
       rows.push(rowMap);
-      if (rows.length >= maxRows) return true;
+      if (truncateAtLimit && rows.length >= maxRows) {
+        rowMap = new Map();
+        colIdx = 0;
+        return true;
+      }
+      if (rows.length > MAX_XLSX_ROWS) {
+        throw new Error(`BOM delimited row count exceeds safety limit (${MAX_XLSX_ROWS}).`);
+      }
     }
     rowMap = new Map();
     colIdx = 0;
@@ -6497,16 +7148,22 @@ function parseCsvToRowMaps(rawText, maxRows = MAX_XLSX_ROWS) {
 
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
-    if (ch === '"') {
-      if (inQ && text[i + 1] === '"') {
-        cur += '"';
-        i++;
+    if (inQuote) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          cur += '"';
+          i++;
+        } else {
+          inQuote = false;
+        }
       } else {
-        inQ = !inQ;
+        cur += ch;
       }
-    } else if (ch === delim && !inQ) {
+    } else if (ch === '"' && cur.length === 0) {
+      inQuote = true;
+    } else if (ch === delimiter) {
       pushCell();
-    } else if ((ch === '\n' || ch === '\r') && !inQ) {
+    } else if (ch === '\r' || ch === '\n') {
       if (ch === '\r' && text[i + 1] === '\n') i++;
       pushCell();
       if (pushRow()) break;
@@ -6514,24 +7171,29 @@ function parseCsvToRowMaps(rawText, maxRows = MAX_XLSX_ROWS) {
       cur += ch;
     }
   }
-  if (cur.length > 0 || colIdx > 0) {
+  if ((cur.length > 0 || colIdx > 0) && (!truncateAtLimit || rows.length < maxRows)) {
     pushCell();
     pushRow();
   }
   return rows;
 }
 
+async function parseBomDelimitedFile(file) {
+  const buf = await file.arrayBuffer();
+  const text = decodeCczBytes(new Uint8Array(buf)).replace(/^\uFEFF/, '');
+  const delimiter = detectBomDelimiter(text, file?.name);
+  const rows = parseDelimitedRows(text, delimiter);
+  return parseBomRows(rows) || {};
+}
+
 async function parseBomCsvFile(file) {
-  const text = typeof file.text === 'function'
-    ? await file.text()
-    : new TextDecoder('utf-8').decode(await file.arrayBuffer());
-  const rows = parseCsvToRowMaps(text);
-  return mapBomRowsToDict(rows);
+  return await parseBomDelimitedFile(file);
 }
 
 async function parseBomXlsxFile(file) {
-  if (String(file?.name || '').toLowerCase().endsWith('.csv')) {
-    return await parseBomCsvFile(file);
+  const lowName = String(file?.name || '').toLowerCase();
+  if (lowName.endsWith('.csv') || lowName.endsWith('.tsv')) {
+    return await parseBomDelimitedFile(file);
   }
   const buf = await file.arrayBuffer();
   const zip = await parseZip(buf);
@@ -6550,48 +7212,71 @@ async function parseBomXlsxFile(file) {
     }
   }
 
-  const sheetName = zip.names
-    .filter((n) => n.startsWith('xl/worksheets/sheet') && n.endsWith('.xml'))
-    .sort()[0];
-  if (!sheetName) return {};
+  const sheetNames = zip.names
+    .filter((n) => n.startsWith('xl/worksheets/') && n.endsWith('.xml'))
+    .sort((a, b) => {
+      const ma = a.match(/sheet(\d+)\.xml$/i);
+      const mb = b.match(/sheet(\d+)\.xml$/i);
+      if (ma && mb) return parseInt(ma[1], 10) - parseInt(mb[1], 10);
+      if (ma) return -1;
+      if (mb) return 1;
+      return a.localeCompare(b);
+    });
+  if (!sheetNames.length) return {};
 
-  const sheetXml = await zip.readText(sheetName);
-  const sdoc = parser.parseFromString(sheetXml, 'application/xml');
-  const rowEls = sdoc.getElementsByTagName('row');
-  if (rowEls.length > MAX_XLSX_ROWS) {
-    throw new Error(`BOM XLSX row count exceeds safety limit (${MAX_XLSX_ROWS}).`);
-  }
-  const rows = [];
-  let totalCells = 0;
-
-  for (let i = 0; i < rowEls.length; i++) {
-    const rowMap = new Map();
-    const cEls = rowEls[i].getElementsByTagName('c');
-    totalCells += cEls.length;
-    if (totalCells > MAX_XLSX_CELLS) {
-      throw new Error(`BOM XLSX cell count exceeds safety limit (${MAX_XLSX_CELLS}).`);
+  for (const sheetName of sheetNames) {
+    const sheetXml = await zip.readText(sheetName);
+    if (!sheetXml) continue;
+    const sdoc = parser.parseFromString(sheetXml, 'application/xml');
+    const rowEls = sdoc.getElementsByTagName('row');
+    if (rowEls.length > MAX_XLSX_ROWS) {
+      throw new Error(`BOM XLSX row count exceeds safety limit (${MAX_XLSX_ROWS}).`);
     }
-    for (let j = 0; j < cEls.length; j++) {
-      const c = cEls[j];
-      const idx = colIdxFromRef(c.getAttribute('r') || '');
-      const t = c.getAttribute('t');
-      const vEl = c.getElementsByTagName('v')[0];
-      const isEl = c.getElementsByTagName('is')[0];
-      let val = '';
-      if (vEl && vEl.textContent !== null) {
-        val = t === 's' ? (shared[parseInt(vEl.textContent, 10)] || '') : vEl.textContent;
-      } else if (isEl) {
-        const ts = isEl.getElementsByTagName('t');
-        for (let k = 0; k < ts.length; k++) val += ts[k].textContent || '';
+    const rows = [];
+    let totalCells = 0;
+
+    for (let i = 0; i < rowEls.length; i++) {
+      const rowMap = new Map();
+      const cEls = rowEls[i].getElementsByTagName('c');
+      totalCells += cEls.length;
+      if (totalCells > MAX_XLSX_CELLS) {
+        throw new Error(`BOM XLSX cell count exceeds safety limit (${MAX_XLSX_CELLS}).`);
       }
-      rowMap.set(idx, val.trim());
+      for (let j = 0; j < cEls.length; j++) {
+        const c = cEls[j];
+        const idx = colIdxFromRef(c.getAttribute('r') || '');
+        const t = c.getAttribute('t');
+        const vEl = c.getElementsByTagName('v')[0];
+        const isEl = c.getElementsByTagName('is')[0];
+        let val = '';
+        if (vEl && vEl.textContent !== null) {
+          val = t === 's' ? (shared[parseInt(vEl.textContent, 10)] || '') : vEl.textContent;
+        } else if (isEl) {
+          const ts = isEl.getElementsByTagName('t');
+          for (let k = 0; k < ts.length; k++) val += ts[k].textContent || '';
+        }
+        rowMap.set(idx, val.trim());
+      }
+      if (rowMap.size) {
+        rows.push(rowMap);
+      }
     }
-    if (rowMap.size) {
-      rows.push(rowMap);
+
+    const parsed = parseBomRows(rows);
+    if (parsed && Object.keys(parsed).length > 0) {
+      return parsed;
     }
   }
+  return {};
+}
 
-  return mapBomRowsToDict(rows);
+async function parseBomFile(file) {
+  if (!file) return {};
+  const lowName = String(file.name || '').toLowerCase();
+  if (lowName.endsWith('.csv') || lowName.endsWith('.tsv')) {
+    return await parseBomDelimitedFile(file);
+  }
+  return await parseBomXlsxFile(file);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -9095,9 +9780,9 @@ function readCczAttribs(el, kwMap) {
 
 function decodeCczBytes(bytes) {
   try {
-    return new TextDecoder('iso-8859-1').decode(bytes);
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   } catch (_) {
-    return new TextDecoder('utf-8').decode(bytes);
+    return new TextDecoder('iso-8859-1').decode(bytes);
   }
 }
 
@@ -9780,13 +10465,14 @@ async function processSchematicCcz(file, validComponents, validNets, compPinsMap
     if (ref && inst) instToRef.set(inst, ref);
   }
 
+  const schNetPinsMap = new Map();
   const netEls = root.getElementsByTagName('Net');
   for (let i = 0; i < netEls.length; i++) {
     const nEl = netEls[i];
     const netName = (nEl.getAttribute('name') || '').trim();
     if (!netName || isUnsafeKey(netName)) continue;
     schNetsSet.add(netName);
-    const pairs = [];
+    let pinSet = schNetPinsMap.get(netName);
     for (let cp = nEl.firstElementChild; cp; cp = cp.nextElementSibling) {
       if (cp.tagName !== 'CompPin') continue;
       const attrs = readCczAttribs(cp, kwMap);
@@ -9797,13 +10483,19 @@ async function processSchematicCcz(file, validComponents, validNets, compPinsMap
       if (ref && pinNum) {
         schPinToNet.set(`${ref}|${pinNum}`, netName);
         if (portName) schPinToNet.set(`${ref}|${portName}`, netName);
-        pairs.push([ref, pinNum]);
+        if (!pinSet) {
+          pinSet = new Set();
+          schNetPinsMap.set(netName, pinSet);
+        }
+        pinSet.add(`${ref}.${pinNum}`);
       }
       if (inst && portName) {
         schPinToNet.set(`${inst}|${portName}`, netName);
       }
     }
-    if (pairs.length) schNetPins[netName] = pairs;
+  }
+  for (const [netName, pinSet] of schNetPinsMap.entries()) {
+    if (pinSet.size) schNetPins[netName] = Array.from(pinSet).sort();
   }
 
   // 2. Collect all schematic sheet geometries (geomType="17") and sort by @PRINTORDER
@@ -13271,6 +13963,52 @@ async function parseNativeCadWithWorker(file, expectedRole = null) {
 // 7. Full Offline Dataset Pipeline
 // ─────────────────────────────────────────────────────────────────────────────
 
+function mergeBomEntry(existing, incoming) {
+  if (!existing) {
+    return { ...incoming, status: incoming.status || 'POPULATED' };
+  }
+  const merged = { ...existing };
+  const stringFields = [
+    'mpn', 'mfg', 'value', 'tolerance', 'voltage', 'dielectric',
+    'package', 'desc', 'block', 'library', 'cell', 'dxdb_lib',
+    'keywords', 'view',
+  ];
+  for (const key of stringFields) {
+    const nextVal = incoming[key];
+    if (typeof nextVal === 'string' && nextVal.trim() !== '') {
+      merged[key] = nextVal;
+    }
+  }
+  merged.in_bom = Boolean(existing.in_bom || incoming.in_bom);
+  if ('in_edif' in existing || 'in_edif' in incoming) {
+    merged.in_edif = Boolean(existing.in_edif || incoming.in_edif);
+  }
+  if ('in_ccz' in existing || 'in_ccz' in incoming) {
+    merged.in_ccz = Boolean(existing.in_ccz || incoming.in_ccz);
+  }
+  const existingPins = Number(existing.pin_count) || 0;
+  const incomingPins = Number(incoming.pin_count) || 0;
+  merged.pin_count = Math.max(existingPins, incomingPins);
+  if (existing.status === 'DNP' || incoming.status === 'DNP') {
+    merged.status = 'DNP';
+  } else {
+    merged.status = incoming.status || existing.status || 'POPULATED';
+  }
+  if ((!merged.edif_pins || !merged.edif_pins.length) && Array.isArray(incoming.edif_pins) && incoming.edif_pins.length) {
+    merged.edif_pins = incoming.edif_pins;
+  }
+  return merged;
+}
+
+function mergeBomMap(targetBom, incomingBom) {
+  if (!incomingBom) return;
+  for (const [ref, entry] of Object.entries(incomingBom)) {
+    if (isUnsafeKey(ref) || !entry) continue;
+    const existing = Object.prototype.hasOwnProperty.call(targetBom, ref) ? targetBom[ref] : null;
+    targetBom[ref] = mergeBomEntry(existing, entry);
+  }
+}
+
 function mergePartMetaIntoBom(bom, partsMap, originFlag = 'in_edif') {
   for (const [ref, epart] of Object.entries(partsMap || {})) {
     if (isUnsafeKey(ref)) continue;
@@ -13428,7 +14166,7 @@ async function processDesignFilesOffline(files, onProgress) {
       parseNetlistWithWorker(files.netlist),
       parse3dWithWorker(files.model3d, files.model3dLib || null),
       hasPcbCcz ? parsePcbCczFile(files.pcbCcz, stageLabels.length > 1 ? null : report) : Promise.resolve(null),
-      files.bom ? parseBomXlsxFile(files.bom) : Promise.resolve(null),
+      files.bom ? parseBomFile(files.bom) : Promise.resolve(null),
     ]);
 
     if (parsedPcb) {
@@ -13442,14 +14180,7 @@ async function processDesignFilesOffline(files, onProgress) {
     }
 
     if (xlsxBom) {
-      for (const [ref, entry] of Object.entries(xlsxBom)) {
-        if (isUnsafeKey(ref)) continue;
-        if (Object.prototype.hasOwnProperty.call(bom, ref)) {
-          bom[ref] = { ...bom[ref], ...entry, status: entry.status || bom[ref].status };
-        } else {
-          bom[ref] = entry;
-        }
-      }
+      mergeBomMap(bom, xlsxBom);
     }
 
     let schematic = emptySchematicStub();
@@ -13602,7 +14333,7 @@ async function processDesignFilesOffline(files, onProgress) {
 
   const runBom = async () => {
     if (!files.bom) return null;
-    return await parseBomXlsxFile(files.bom);
+    return await parseBomFile(files.bom);
   };
 
   const runModel3d = () => parse3dWithWorker(files.model3d, files.model3dLib || null);
@@ -13624,14 +14355,7 @@ async function processDesignFilesOffline(files, onProgress) {
     enrichGerberPcb(pcb, bom, parsedOdb?._pnpItems || [], parsedEdif.ipc356Pads, edifParts, edifNetPins);
   }
   if (xlsxBom) {
-    for (const [ref, entry] of Object.entries(xlsxBom)) {
-      if (isUnsafeKey(ref)) continue;
-      if (Object.prototype.hasOwnProperty.call(bom, ref)) {
-        bom[ref] = { ...bom[ref], ...entry, status: entry.status || bom[ref].status };
-      } else {
-        bom[ref] = entry;
-      }
-    }
+    mergeBomMap(bom, xlsxBom);
   }
 
   mergePartMetaIntoBom(bom, edifParts, 'in_edif');
@@ -16482,6 +17206,10 @@ global.__XPROBE_PROCESSOR__ = {
   discoverDesignFiles,
   isIgnoredDesignFile,
   classifyCczFile,
+  decodeCczBytes,
+  parseBomFile,
+  parseBomXlsxFile,
+  mergeBomEntry,
   isOdbZipFile,
   isGerberZipFile,
   isGerberFileName,
@@ -16506,7 +17234,6 @@ global.__XPROBE_PROCESSOR__ = {
   parse3dModelFile,
   detectFabricationFormat,
   parseFabricationFile,
-  parseBomXlsxFile,
   parseBomCsvFile,
   isNetlistFile,
   parseNetlistFile,
