@@ -7751,7 +7751,7 @@ window.initAccessibleTablist = initAccessibleTablist;
         for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
         ctx.closePath();
       }
-      if (state.objects.filledShapes) ctx.fill();
+      if (state.objects.filledShapes) ctx.fill('evenodd');
       ctx.stroke();
       ctx.restore();
     }
@@ -7936,7 +7936,7 @@ window.initAccessibleTablist = initAccessibleTablist;
         for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
         ctx.closePath();
       }
-      if (state.objects.filledShapes) ctx.fill();
+      if (state.objects.filledShapes) ctx.fill('evenodd');
       ctx.stroke();
     }
     ctx.restore();
@@ -11881,6 +11881,33 @@ window.initAccessibleTablist = initAccessibleTablist;
     }
   }
 
+  function resolvePcb3dDrillSpan(lyr, drillStack) {
+    const topIdx = drillStack ? drillStack.topIdx : 0;
+    const botIdx = drillStack ? drillStack.botIdx : 1;
+    const zBot = drillStack ? drillStack.zBot : -0.8;
+    const zTop = drillStack ? drillStack.zTop : 0.8;
+    const fallback = { startIdx: topIdx, endIdx: botIdx, zStart: zBot, zEnd: zTop, isThrough: true };
+    if (!lyr || !drillStack || !drillStack.copperStackByName) return fallback;
+    const sName = String(lyr.start_layer || '').trim();
+    const eName = String(lyr.end_layer || '').trim();
+    if (!sName || !eName) return fallback;
+    const map = drillStack.copperStackByName;
+    const sEntry = map.get(sName) || map.get(sName.toLowerCase());
+    const eEntry = map.get(eName) || map.get(eName.toLowerCase());
+    if (!sEntry || !eEntry) return fallback;
+    const startIdx = Math.min(sEntry.idx, eEntry.idx);
+    const endIdx = Math.max(sEntry.idx, eEntry.idx);
+    const zStart = Math.min(sEntry.z, eEntry.z);
+    const zEnd = Math.max(sEntry.z, eEntry.z);
+    return {
+      startIdx,
+      endIdx,
+      zStart,
+      zEnd,
+      isThrough: startIdx === topIdx && endIdx === botIdx,
+    };
+  }
+
   function composePcb3dSideCanvas(side, sc) {
     const { texW, texH, boardBbox, maskCanvases, scratch1, scratch2 } = sc;
     let col = sc.compositeCanvas;
@@ -11900,13 +11927,20 @@ window.initAccessibleTablist = initAccessibleTablist;
     c1.clearRect(0, 0, texW, texH);
     const layers = CP_DATA?.pcb?.layers || [];
     const wantPrefix = side === 'top' ? 'top-' : 'bot-';
+    const surfaceIdx = sc.drillStack
+      ? (side === 'top' ? sc.drillStack.topIdx : sc.drillStack.botIdx)
+      : (side === 'top' ? 0 : 1);
 
     const findRole = (suffix) => layers.filter(l => get3dLayerRole(l) === (wantPrefix + suffix));
     const cuLyrs = findRole('copper').filter(l => is3dLayerVis(l.name) && maskCanvases.has(l.name));
     const maskLyrs = findRole('mask').filter(l => is3dLayerVis(l.name) && maskCanvases.has(l.name));
     const pasteLyrs = findRole('paste').filter(l => is3dLayerVis(l.name) && maskCanvases.has(l.name));
     const silkLyrs = findRole('silk').filter(l => is3dLayerVis(l.name) && maskCanvases.has(l.name));
-    const drillLyrs = layers.filter(l => l.group === 'drill' && is3dLayerVis(l.name) && maskCanvases.has(l.name));
+    const drillLyrs = layers.filter(l => {
+      if (l.group !== 'drill' || !is3dLayerVis(l.name) || !maskCanvases.has(l.name)) return false;
+      const span = resolvePcb3dDrillSpan(l, sc.drillStack);
+      return surfaceIdx >= span.startIdx && surfaceIdx <= span.endIdx;
+    });
 
     const clipped = v3dApplyProfileClip(c1, texW, texH, boardBbox);
 
@@ -12002,9 +12036,16 @@ window.initAccessibleTablist = initAccessibleTablist;
     c1.drawImage(v3dTintMask(mask, get3dLayerColor(lyr.name, V3D_VG_COLORS.innerPalette[0]), scratch1), 0, 0);
     if (clipped) c1.restore();
     const layers = CP_DATA?.pcb?.layers || [];
+    const innerEntry = sc.drillStack && sc.drillStack.copperStackByName
+      ? (sc.drillStack.copperStackByName.get(lyr.name) || sc.drillStack.copperStackByName.get(String(lyr.name || '').toLowerCase()))
+      : null;
+    const surfaceIdx = innerEntry ? innerEntry.idx : -1;
     for (const dl of layers) {
       if (dl.group === 'drill' && is3dLayerVis(dl.name) && maskCanvases.has(dl.name)) {
-        v3dClipCanvas(col, maskCanvases.get(dl.name), 'destination-out');
+        const span = resolvePcb3dDrillSpan(dl, sc.drillStack);
+        if (surfaceIdx < 0 || (surfaceIdx >= span.startIdx && surfaceIdx <= span.endIdx)) {
+          v3dClipCanvas(col, maskCanvases.get(dl.name), 'destination-out');
+        }
       }
     }
     return col;
@@ -12169,6 +12210,22 @@ window.initAccessibleTablist = initAccessibleTablist;
       edgeMesh = { posBuf, normBuf, count: edgePos.length / 3, color: [0.48, 0.43, 0.29, 1.0] };
     }
 
+    // Copper stackup index/Z lookup for span-aware blind/buried via punching and barrel extrusion
+    const topCuLyrs = layers.filter(l => get3dLayerRole(l) === 'top-copper');
+    const botCuLyrs = layers.filter(l => get3dLayerRole(l) === 'bot-copper');
+    const botIdx = innerSheets.length + 1;
+    const copperStackByName = new Map();
+    const registerStackEntry = (name, idx, z) => {
+      if (!name) return;
+      const entry = { idx, z };
+      copperStackByName.set(name, entry);
+      copperStackByName.set(String(name).toLowerCase(), entry);
+    };
+    for (const tl of topCuLyrs) registerStackEntry(tl.name, 0, zTop);
+    for (let i = 0; i < innerSheets.length; i++) registerStackEntry(innerSheets[i].name, i + 1, innerSheets[i].z);
+    for (const bl of botCuLyrs) registerStackEntry(bl.name, botIdx, zBot);
+    const drillStack = { copperStackByName, topIdx: 0, botIdx, zTop, zBot };
+
     // Plated drill barrels (capped at 4000 unique holes for smooth 60fps WebGL)
     const barrelPos = [];
     const barrelNorm = [];
@@ -12178,11 +12235,16 @@ window.initAccessibleTablist = initAccessibleTablist;
     let barrelCount = 0;
     for (const lyr of layers) {
       if (lyr.group !== 'drill' || !lyr.pads) continue;
+      const span = resolvePcb3dDrillSpan(lyr, drillStack);
+      const bz0 = span.zStart;
+      const bz1 = span.zEnd;
+      if (Math.abs(bz1 - bz0) < 1e-4) continue;
+      const zKey = `${Math.round(bz0 * 1000)},${Math.round(bz1 * 1000)}`;
       for (let i = 0; i < lyr.pads.length && barrelCount < MAX_BARRELS; i++) {
         const p = lyr.pads[i];
         const d = Math.max(p[3] || 0, p[4] || 0);
         if (d < 0.08) continue;
-        const hk = `${Math.round(p[0] * 20)},${Math.round(p[1] * 20)}`;
+        const hk = `${Math.round(p[0] * 20)},${Math.round(p[1] * 20)},${zKey}`;
         if (seenHoles.has(hk)) continue;
         seenHoles.add(hk);
         const [hx, hy] = mapXY(p[0], p[1]);
@@ -12195,8 +12257,8 @@ window.initAccessibleTablist = initAccessibleTablist;
           const x0 = hx + c0 * r, y0 = hy + s0 * r;
           const x1 = hx + c1 * r, y1 = hy + s1 * r;
           barrelPos.push(
-            x0, y0, zBot,  x1, y1, zBot,  x1, y1, zTop,
-            x0, y0, zBot,  x1, y1, zTop,  x0, y0, zTop
+            x0, y0, bz0,  x1, y1, bz0,  x1, y1, bz1,
+            x0, y0, bz0,  x1, y1, bz1,  x0, y0, bz1
           );
           barrelNorm.push(
             -c0, -s0, 0,  -c1, -s1, 0,  -c1, -s1, 0,
@@ -12246,6 +12308,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       topVbo,
       botVbo,
       innerSheets,
+      drillStack,
       edgeMesh,
       barrelMesh,
       barrelCount,
@@ -22035,7 +22098,7 @@ __CROSSPROBE_PANEL_HTML__
             <div class="gem-dropzone-title" id="gem-dropzone-title">Drag and drop design files here, or click to select files</div>
             <div class="gem-dropzone-sub" id="gem-dropzone-sub">Full cross-probe or single mode: KiCad, EAGLE XML, EasyEDA, Specctra, VisECAD .ccz, PDF, PCB fab, or 3D</div>
           </div>
-          <input type="file" id="gem-files-input" multiple accept=".kicad_sch,.kicad_pcb,.sch,.brd,.esch,.epcb,.dsn,.ccz,.cc,.cce,.pdf,.tgz,.gz,.tar,.odb,.zip,.xml,.cvg,.cad,.gcd,.gbr,.ger,.gtl,.gbl,.gts,.gbs,.gto,.gbo,.gtp,.gbp,.gko,.gml,.gm1,.gm2,.gm3,.g1,.g2,.g3,.g4,.drl,.xln,.exc,.pos,.cpl,.csv,.xlsx,.edn,.edf,.net,.frp,.asc,.txt,.tel,.d356,.356,.ipc,.cir,.sp,.spi,.dat,.glb,.gltf,.step,.stp,.stpz,.stl,.ply,.wrl,.vrml,.brep,.brp,.xao,.emn,.emp,.u3d" hidden />
+          <input type="file" id="gem-files-input" multiple accept=".kicad_sch,.kicad_pcb,.sch,.brd,.esch,.epcb,.dsn,.ccz,.cc,.cce,.pdf,.tgz,.gz,.tar,.odb,.zip,.xml,.cvg,.cad,.gcd,.gbr,.ger,.gtl,.gbl,.gts,.gbs,.gto,.gbo,.gtp,.gbp,.gko,.gml,.gm1,.gm2,.gm3,.g1,.g2,.g3,.g4,.drl,.xln,.exc,.pos,.cpl,.csv,.tsv,.xlsx,.edn,.edf,.net,.frp,.asc,.txt,.tel,.d356,.356,.ipc,.cir,.sp,.spi,.dat,.glb,.gltf,.step,.stp,.stpz,.stl,.ply,.wrl,.vrml,.brep,.brp,.xao,.emn,.emp,.u3d" hidden />
         </div>
         <div class="gem-folder-status" id="gem-folder-status">
           <strong>Compatible file sets</strong> (add together or one after the other):
