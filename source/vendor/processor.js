@@ -2081,12 +2081,16 @@ function createNetRegistry() {
 }
 
 function rotatePointCcw(x, y, ccwDeg, mirrorX = false) {
-  const lx = mirrorX ? -x : x;
-  if (!ccwDeg) return [lx, y];
-  const rad = (ccwDeg * Math.PI) / 180.0;
-  const c = Math.cos(rad);
-  const s = Math.sin(rad);
-  return [lx * c - y * s, lx * s + y * c];
+  let rx = x;
+  let ry = y;
+  if (ccwDeg) {
+    const rad = (ccwDeg * Math.PI) / 180.0;
+    const c = Math.cos(rad);
+    const s = Math.sin(rad);
+    rx = x * c - y * s;
+    ry = x * s + y * c;
+  }
+  return [mirrorX ? -rx : rx, ry];
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -3193,7 +3197,7 @@ async function parseIpc2581File(file) {
   // ── Geometry & Transform Helpers ──────────────────────────────────────────
   const composeXform = (parent, child) => {
     const [rx, ry] = rotatePointCcw(child.tx, child.ty, parent.rot, parent.mirror);
-    const rot = parent.mirror ? parent.rot - child.rot : parent.rot + child.rot;
+    const rot = child.mirror ? child.rot - parent.rot : child.rot + parent.rot;
     const mirror = parent.mirror ? !child.mirror : child.mirror;
     return {
       tx: parent.tx + rx,
@@ -3504,29 +3508,88 @@ async function parseIpc2581File(file) {
     }
   };
 
+  const isHollowFill = (node) => {
+    const fd = xmlChild(node, 'FillDesc');
+    return Boolean(fd && String(fd.attrs.fillProperty || '').toUpperCase() === 'HOLLOW');
+  };
+
+  const emitRectOutline = (bucket, wx, wy, hw, hh, ccwRot, mirrorX, lw, netIdx, expState, depth) => {
+    const corners = [
+      [-hw, -hh],
+      [hw, -hh],
+      [hw, hh],
+      [-hw, hh],
+    ].map(([lx, ly]) => {
+      const [rx, ry] = rotatePointCcw(lx, ly, ccwRot, mirrorX);
+      return [roundNum(wx + rx), roundNum(wy + ry)];
+    });
+    for (let k = 0; k < 4; k++) {
+      if (!canEmitPrimitive(expState, depth)) break;
+      const a = corners[k];
+      const b = corners[(k + 1) % 4];
+      bucket.lines.push([a[0], a[1], b[0], b[1], roundNum(lw), netIdx]);
+      recordEmittedPrimitive(expState, depth);
+    }
+  };
+
+  const emitPolyOutline = (bucket, pts, lw, netIdx, expState, depth) => {
+    if (pts.length < 2) return;
+    for (let k = 0; k < pts.length - 1; k++) {
+      if (!canEmitPrimitive(expState, depth)) break;
+      bucket.lines.push([pts[k][0], pts[k][1], pts[k + 1][0], pts[k + 1][1], roundNum(lw), netIdx]);
+      recordEmittedPrimitive(expState, depth);
+    }
+    const first = pts[0];
+    const last = pts[pts.length - 1];
+    if (pts.length >= 3 && (first[0] !== last[0] || first[1] !== last[1]) && canEmitPrimitive(expState, depth)) {
+      bucket.lines.push([last[0], last[1], first[0], first[1], roundNum(lw), netIdx]);
+      recordEmittedPrimitive(expState, depth);
+    }
+  };
+
   const emitStandardPrim = (primNode, scale, bucket, wx, wy, ccwRot, mirrorX, netIdx, isVia, expState = null, depth = 0) => {
     if (!primNode || !canEmitPrimitive(expState, depth)) return;
     const t = primNode.tag;
-    const cwRot = roundNum((-ccwRot % 360 + 360) % 360, 1);
+    const cwRot = roundNum(((mirrorX ? ccwRot : -ccwRot) % 360 + 360) % 360, 1);
+    const hollow = isHollowFill(primNode);
     if (t === 'Circle') {
       const d = (parseFloat(primNode.attrs.diameter || '0') || 0) * scale;
       if (d > 0) {
-        bucket.pads.push([roundNum(wx), roundNum(wy), 0, roundNum(d), roundNum(d), 0, netIdx, isVia ? 1 : 0]);
+        if (hollow) {
+          const lw = Math.max(getLineWidth(primNode, scale), 0.02);
+          if (d > lw) {
+            bucket.pads.push([roundNum(wx), roundNum(wy), 3, roundNum(d + lw), roundNum(d - lw), 0, netIdx, 0]);
+          } else {
+            bucket.pads.push([roundNum(wx), roundNum(wy), 0, roundNum(d + lw), roundNum(d + lw), 0, netIdx, 0]);
+          }
+        } else {
+          bucket.pads.push([roundNum(wx), roundNum(wy), 0, roundNum(d), roundNum(d), 0, netIdx, isVia ? 1 : 0]);
+        }
         recordEmittedPrimitive(expState, depth);
       }
     } else if (t === 'RectCenter') {
       const w = (parseFloat(primNode.attrs.width || '0') || 0) * scale;
       const h = (parseFloat(primNode.attrs.height || '0') || 0) * scale;
       if (w > 0 && h > 0) {
-        bucket.pads.push([roundNum(wx), roundNum(wy), 1, roundNum(w), roundNum(h), cwRot, netIdx, isVia ? 1 : 0]);
-        recordEmittedPrimitive(expState, depth);
+        if (hollow) {
+          const lw = Math.max(getLineWidth(primNode, scale), 0.02);
+          emitRectOutline(bucket, wx, wy, w * 0.5, h * 0.5, ccwRot, mirrorX, lw, netIdx, expState, depth);
+        } else {
+          bucket.pads.push([roundNum(wx), roundNum(wy), 1, roundNum(w), roundNum(h), cwRot, netIdx, isVia ? 1 : 0]);
+          recordEmittedPrimitive(expState, depth);
+        }
       }
     } else if (t === 'RectRound' || t === 'Oval' || t === 'RectCham') {
       const w = (parseFloat(primNode.attrs.width || '0') || 0) * scale;
       const h = (parseFloat(primNode.attrs.height || '0') || 0) * scale;
       if (w > 0 && h > 0) {
-        bucket.pads.push([roundNum(wx), roundNum(wy), 2, roundNum(w), roundNum(h), cwRot, netIdx, isVia ? 1 : 0]);
-        recordEmittedPrimitive(expState, depth);
+        if (hollow) {
+          const lw = Math.max(getLineWidth(primNode, scale), 0.02);
+          emitRectOutline(bucket, wx, wy, w * 0.5, h * 0.5, ccwRot, mirrorX, lw, netIdx, expState, depth);
+        } else {
+          bucket.pads.push([roundNum(wx), roundNum(wy), 2, roundNum(w), roundNum(h), cwRot, netIdx, isVia ? 1 : 0]);
+          recordEmittedPrimitive(expState, depth);
+        }
       }
     } else if (t === 'RectCorner') {
       const x1 = (parseFloat(primNode.attrs.lowerLeftX || '0') || 0) * scale;
@@ -3536,8 +3599,13 @@ async function parseIpc2581File(file) {
       const w = Math.abs(x2 - x1), h = Math.abs(y2 - y1);
       const [rx, ry] = rotatePointCcw((x1 + x2) * 0.5, (y1 + y2) * 0.5, ccwRot, mirrorX);
       if (w > 0 && h > 0) {
-        bucket.pads.push([roundNum(wx + rx), roundNum(wy + ry), 1, roundNum(w), roundNum(h), cwRot, netIdx, isVia ? 1 : 0]);
-        recordEmittedPrimitive(expState, depth);
+        if (hollow) {
+          const lw = Math.max(getLineWidth(primNode, scale), 0.02);
+          emitRectOutline(bucket, wx + rx, wy + ry, w * 0.5, h * 0.5, ccwRot, mirrorX, lw, netIdx, expState, depth);
+        } else {
+          bucket.pads.push([roundNum(wx + rx), roundNum(wy + ry), 1, roundNum(w), roundNum(h), cwRot, netIdx, isVia ? 1 : 0]);
+          recordEmittedPrimitive(expState, depth);
+        }
       }
     } else if (t === 'Donut') {
       const od = (parseFloat(primNode.attrs.outerDiameter || '0') || 0) * scale;
@@ -3555,22 +3623,32 @@ async function parseIpc2581File(file) {
       }
     } else if (t === 'Contour') {
       const contours = [];
+      let emittedHollow = false;
       for (const ch of primNode.children) {
         if (ch.tag === 'Polygon') {
           const pts = readPolyPoints(ch, scale, wx, wy, ccwRot, mirrorX);
-          if (pts.length >= 3) contours.push({ i: 1, pts });
+          if (isHollowFill(ch)) {
+            const lw = Math.max(getLineWidth(ch, scale), 0.02);
+            emitPolyOutline(bucket, pts, lw, netIdx, expState, depth);
+            emittedHollow = true;
+          } else if (pts.length >= 3) {
+            contours.push({ i: 1, pts });
+          }
         } else if (ch.tag === 'Cutout') {
           const pts = readPolyPoints(ch, scale, wx, wy, ccwRot, mirrorX);
           if (pts.length >= 3) contours.push({ i: 0, pts });
         }
       }
-      if (contours.length) {
+      if (contours.length && !emittedHollow) {
         bucket.polys.push({ n: netIdx, c: contours });
         recordEmittedPrimitive(expState, depth);
       }
     } else if (t === 'Polygon') {
       const pts = readPolyPoints(primNode, scale, wx, wy, ccwRot, mirrorX);
-      if (pts.length >= 3) {
+      if (hollow) {
+        const lw = Math.max(getLineWidth(primNode, scale), 0.02);
+        emitPolyOutline(bucket, pts, lw, netIdx, expState, depth);
+      } else if (pts.length >= 3) {
         bucket.polys.push({ n: netIdx, c: [{ i: 1, pts }] });
         recordEmittedPrimitive(expState, depth);
       }
@@ -3658,29 +3736,6 @@ async function parseIpc2581File(file) {
       for (let k = 0; k < pts.length - 1; k++) {
         if (!canEmitPrimitive(localExp, depth)) break;
         bucket.lines.push([pts[k][0], pts[k][1], pts[k + 1][0], pts[k + 1][1], roundNum(lw), netIdx]);
-        recordEmittedPrimitive(localExp, depth);
-      }
-    } else if (t === 'Contour') {
-      if (!canEmitPrimitive(localExp, depth)) return;
-      const contours = [];
-      for (const ch of node.children) {
-        if (ch.tag === 'Polygon') {
-          const pts = readPolyPoints(ch, scale, ox, oy, ccwRot, mirrorX);
-          if (pts.length >= 3) contours.push({ i: 1, pts });
-        } else if (ch.tag === 'Cutout') {
-          const pts = readPolyPoints(ch, scale, ox, oy, ccwRot, mirrorX);
-          if (pts.length >= 3) contours.push({ i: 0, pts });
-        }
-      }
-      if (contours.length) {
-        bucket.polys.push({ n: netIdx, c: contours });
-        recordEmittedPrimitive(localExp, depth);
-      }
-    } else if (t === 'Polygon') {
-      if (!canEmitPrimitive(localExp, depth)) return;
-      const pts = readPolyPoints(node, scale, ox, oy, ccwRot, mirrorX);
-      if (pts.length >= 3) {
-        bucket.polys.push({ n: netIdx, c: [{ i: 1, pts }] });
         recordEmittedPrimitive(localExp, depth);
       }
     } else {
@@ -3840,6 +3895,7 @@ async function parseIpc2581File(file) {
               y: wy,
               net: cleanNet,
               _copper: false,
+              _fromPkg: true,
             });
             if (cleanNet && !compObj.nets.includes(cleanNet)) {
               compObj.nets.push(cleanNet);
@@ -3950,13 +4006,14 @@ async function parseIpc2581File(file) {
           if (comp) {
             const cleanNet = instNet && instNet !== '$NONE$' ? instNet : '';
             const existing = comp._pinMap.get(pinName);
-            if (!existing || !existing._copper || (!existing.net && cleanNet)) {
+            if (!existing || existing._fromPkg || !existing._copper || (!existing.net && cleanNet)) {
               comp._pinMap.set(pinName, {
                 pin: pinName,
                 x: roundNum(instXform.tx),
                 y: roundNum(instXform.ty),
                 net: cleanNet || existing?.net || '',
                 _copper: true,
+                _fromPkg: false,
               });
             }
             if (cleanNet && !comp.nets.includes(cleanNet)) {
@@ -4021,13 +4078,14 @@ async function parseIpc2581File(file) {
                       '';
                     const cleanNet = pNet && pNet !== '$NONE$' ? pNet : '';
                     const existing = comp._pinMap.get(pinName);
-                    if (!existing || (isCopper && !existing._copper) || (!existing.net && cleanNet)) {
+                    if (!existing || existing._fromPkg || (isCopper && !existing._copper) || (!existing.net && cleanNet)) {
                       comp._pinMap.set(pinName, {
                         pin: pinName,
                         x: roundNum(padXform.tx),
                         y: roundNum(padXform.ty),
                         net: cleanNet || existing?.net || '',
                         _copper: isCopper || Boolean(existing?._copper),
+                        _fromPkg: false,
                       });
                     }
                     if (cleanNet && !comp.nets.includes(cleanNet)) {

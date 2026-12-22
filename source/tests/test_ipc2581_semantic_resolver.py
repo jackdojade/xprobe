@@ -681,6 +681,161 @@ class Ipc2581SemanticResolverTests(unittest.TestCase):
         self.assertEqual(len(ra["layers"][0]["pads"]), 1)
         self.assertEqual(results["rev_a"]["warnings"], [])
 
+    @unittest.skipUnless(shutil.which("node"), "node is required")
+    def test_mirror_rotation_order_pin_precedence_and_hollow_fills(self) -> None:
+        xml_mirror_and_prec = """<?xml version="1.0" encoding="UTF-8"?>
+<IPC-2581 revision="C">
+  <Content>
+    <DictionaryStandard units="MILLIMETER">
+      <EntryStandard id="PAD_C"><Circle diameter="1.0"/></EntryStandard>
+      <EntryStandard id="PAD_R"><RectCenter width="2.0" height="0.8"/></EntryStandard>
+    </DictionaryStandard>
+    <DictionaryUser units="MILLIMETER">
+      <EntryUser id="H_CIRC">
+        <UserSpecial>
+          <Circle diameter="1.4">
+            <LineDesc lineWidth="0.2" lineEnd="ROUND"/>
+            <FillDesc fillProperty="HOLLOW"/>
+          </Circle>
+        </UserSpecial>
+      </EntryUser>
+      <EntryUser id="H_RECT">
+        <UserSpecial>
+          <RectRound width="2.0" height="2.0" radius="0.0">
+            <LineDesc lineWidth="0.12" lineEnd="ROUND"/>
+            <FillDesc fillProperty="HOLLOW"/>
+          </RectRound>
+        </UserSpecial>
+      </EntryUser>
+      <EntryUser id="H_POLY">
+        <UserSpecial>
+          <Contour>
+            <Polygon>
+              <PolyBegin x="0" y="0"/>
+              <PolyStepSegment x="3" y="0"/>
+              <PolyStepSegment x="3" y="2"/>
+              <PolyStepSegment x="0" y="2"/>
+              <PolyStepSegment x="0" y="0"/>
+              <LineDesc lineWidth="0.15" lineEnd="ROUND"/>
+              <FillDesc fillProperty="HOLLOW"/>
+            </Polygon>
+          </Contour>
+        </UserSpecial>
+      </EntryUser>
+    </DictionaryUser>
+  </Content>
+  <Ecad>
+    <CadHeader units="MILLIMETER"/>
+    <CadData>
+      <Layer name="TOP" layerFunction="CONDUCTOR" side="TOP"/>
+      <Layer name="BOT" layerFunction="CONDUCTOR" side="BOTTOM"/>
+      <Layer name="B.Mask" layerFunction="SOLDERMASK" side="BOTTOM"/>
+      <Step name="BOARD">
+        <Package name="PKG_MIR">
+          <!-- local (-10, 2), rot=270, mirror=true => M_x * R(270) = (-2, -10) -> (98, -110) -->
+          <Pin number="P1"><Location x="-10" y="2"/></Pin>
+          <!-- local (-19.24, 2.03), overridden by real B.Mask pad at (80.77, -81.76) -->
+          <Pin number="NPTH0"><Location x="-19.24" y="2.03"/></Pin>
+        </Package>
+        <Component refDes="J3" packageRef="PKG_MIR" part="CONN" layerRef="BOT">
+          <Xform rotation="270" mirror="true"/>
+          <Location x="100" y="-100"/>
+        </Component>
+        <LayerFeature layerRef="B.Mask">
+          <Set>
+            <Pad>
+              <Location x="80.77" y="-81.76"/>
+              <StandardPrimitiveRef id="PAD_C"/>
+              <PinRef componentRef="J3" pin="NPTH0"/>
+            </Pad>
+          </Set>
+        </LayerFeature>
+        <LayerFeature layerRef="TOP">
+          <Set net="SIG">
+            <Pad>
+              <Xform rotation="30" mirror="true"/>
+              <Location x="10" y="10"/>
+              <StandardPrimitiveRef id="PAD_R"/>
+            </Pad>
+            <Features>
+              <Location x="20" y="20"/>
+              <UserPrimitiveRef id="H_CIRC"/>
+            </Features>
+            <Features>
+              <Location x="30" y="20"/>
+              <UserPrimitiveRef id="H_RECT"/>
+            </Features>
+            <Features>
+              <Location x="40" y="20"/>
+              <UserPrimitiveRef id="H_POLY"/>
+            </Features>
+          </Set>
+        </LayerFeature>
+      </Step>
+    </CadData>
+  </Ecad>
+</IPC-2581>"""
+        xml_compose = """<?xml version="1.0" encoding="UTF-8"?>
+<IPC-2581 revision="C">
+  <Content/>
+  <Ecad>
+    <CadHeader units="MILLIMETER"/>
+    <CadData>
+      <Layer name="TOP" layerFunction="CONDUCTOR" side="TOP"/>
+      <Step name="CHILD">
+        <Package name="P1">
+          <Pin number="1"><Location x="1" y="0"/></Pin>
+        </Package>
+        <Component refDes="R1" packageRef="P1" part="RES" layerRef="TOP">
+          <Xform rotation="30" mirror="false"/>
+          <Location x="0" y="0"/>
+        </Component>
+        <Component refDes="R2" packageRef="P1" part="RES" layerRef="TOP">
+          <Xform rotation="30" mirror="true"/>
+          <Location x="0" y="0"/>
+        </Component>
+      </Step>
+      <Step name="PANEL">
+        <StepRepeat stepRef="CHILD" x="10" y="0" nx="1" ny="1" angle="90" mirror="true"/>
+      </Step>
+    </CadData>
+  </Ecad>
+</IPC-2581>"""
+        res = _run_ipc_in_node({"fix": xml_mirror_and_prec, "compose": xml_compose})
+
+        # Fix 1 & 3: rotate-then-mirror on J3.P1 + B.Mask NPTH0 overrides Package fallback
+        j3 = {c["refdes"]: c for c in res["fix"]["pcb"]["components"]}["J3"]
+        j3_pins = {p["pin"]: p for p in j3["pins"]}
+        # M_x * R(270) * (-10, 2) = M_x * (2, 10) = (-2, 10) => (98, -90)
+        self.assertAlmostEqual(j3_pins["P1"]["x"], 98.0, places=3)
+        self.assertAlmostEqual(j3_pins["P1"]["y"], -90.0, places=3)
+        self.assertAlmostEqual(j3_pins["NPTH0"]["x"], 80.77, places=3)
+        self.assertAlmostEqual(j3_pins["NPTH0"]["y"], -81.76, places=3)
+
+        top = {l["name"]: l for l in res["fix"]["pcb"]["layers"]}["TOP"]
+        # Fix 4: RectCenter at (10,10) with rot=30, mirror=true => cwRot = 30
+        rect_pad = [p for p in top["pads"] if p[2] == 1][0]
+        self.assertAlmostEqual(rect_pad[5], 30.0, places=1)
+        # Fix 5: H_CIRC -> donut (shape=3, od=1.6, id=1.2)
+        donut_pads = [p for p in top["pads"] if p[2] == 3]
+        self.assertEqual(len(donut_pads), 1)
+        self.assertAlmostEqual(donut_pads[0][3], 1.6, places=3)
+        self.assertAlmostEqual(donut_pads[0][4], 1.2, places=3)
+        # Fix 5: H_RECT (4 lines) + H_POLY (4 lines), 0 filled polys
+        self.assertEqual(len(top["lines"]), 8)
+        self.assertEqual(len(top["polys"]), 0)
+
+        # Fix 2: composeXform M_x*R(90) composed with R(30) and M_x*R(30)
+        comps = {c["refdes"]: c for c in res["compose"]["pcb"]["components"]}
+        # R1: M_x * R(90) * R(30) * (1, 0) = M_x * (cos 120, sin 120) = (0.5, 0.866) + (10, 0)
+        r1p = comps["R1"]["pins"][0]
+        self.assertAlmostEqual(r1p["x"], 10.5, places=2)
+        self.assertAlmostEqual(r1p["y"], math.sin(math.radians(120)), places=2)
+        # R2: M_x * R(90) * M_x * R(30) * (1, 0) = R(-60) * (1, 0) = (0.5, -0.866) + (10, 0)
+        r2p = comps["R2"]["pins"][0]
+        self.assertAlmostEqual(r2p["x"], 10.5, places=2)
+        self.assertAlmostEqual(r2p["y"], -math.sin(math.radians(60)), places=2)
+
 
 @unittest.skipUnless(sync_playwright is not None, "playwright is required for browser tests")
 class BrowserIpc2581SemanticResolverTests(unittest.TestCase):
