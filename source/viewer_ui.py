@@ -1203,6 +1203,10 @@ body.cp-fullwidth #panel-cross-probe {
   margin-bottom: 6px;
   cursor: pointer;
 }
+.cp-kc-sel-dark:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
 .cp-kc-filter-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -1545,6 +1549,38 @@ body.cp-fullwidth #panel-cross-probe {
 }
 .cp-pcb-hint[hidden] {
   display: none;
+}
+.cp-step-loading {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 30;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 24px);
+  padding: 6px 12px;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.94);
+  border: 1px solid rgba(250, 204, 21, 0.45);
+  color: #F8FAFC;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+.cp-step-loading[hidden] {
+  display: none;
+}
+.cp-step-loading .gem-spinner {
+  width: 13px;
+  height: 13px;
+  border-color: rgba(248, 250, 252, 0.22);
+  border-top-color: #FACC15;
 }
 .cp-hint-btn {
   display: inline-flex;
@@ -2382,6 +2418,7 @@ CROSSPROBE_PANEL_HTML = r"""
               <div class="cp-viewport" id="cp-pcb-viewport">
                 <canvas id="cp-pcb-canvas"></canvas>
                 <div class="cp-pcb-hint" id="cp-pcb-hint" hidden></div>
+                <div class="cp-step-loading" id="cp-pcb-step-loading" role="status" aria-live="polite" hidden></div>
                 <div class="cp-tooltip" id="cp-pcb-tooltip"></div>
               </div>
 
@@ -2432,6 +2469,10 @@ CROSSPROBE_PANEL_HTML = r"""
                       <option value="">Viewports</option>
                       <option value="__save__">Save viewport</option>
                       <option value="__delete__">Delete viewport</option>
+                    </select>
+                    <div class="cp-kc-opt-lbl">Board step:</div>
+                    <select id="cp-pcb-step" class="cp-kc-sel-dark" aria-label="PCB board step" title="No other PCB content in this fabrication file." disabled>
+                      <option value="">No other steps</option>
                     </select>
                   </details>
 
@@ -2574,6 +2615,7 @@ CROSSPROBE_PANEL_HTML = r"""
             <div class="cp-viewport cp-3d-viewport" id="cp-3d-viewport">
               <canvas id="cp-3d-canvas"></canvas>
               <canvas id="cp-3d-ruler-canvas"></canvas>
+              <div class="cp-step-loading" id="cp-3d-step-loading" role="status" aria-live="polite" hidden></div>
               <div class="cp-3d-viewcube-wrap" id="cp-3d-viewcube" aria-label="3D ViewCube navigation">
                 <button type="button" class="cp-vc-home" id="cp-3d-vc-home" title="Set default Top view (Space)" aria-label="Set default Top view" data-hk-title="Set default Top view{hk:Space}">
                   <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/></svg>
@@ -2629,6 +2671,10 @@ CROSSPROBE_PANEL_HTML = r"""
                     <button type="button" class="cp-3d-reset-colors" id="cp-3d-hide-all-layers" title="Hide all PCB layers">Hide All</button>
                     <button type="button" class="cp-3d-reset-colors" id="cp-3d-reset-colors" title="Set default 3D layer colors" hidden>Default Colors</button>
                   </div>
+                  <div class="cp-kc-opt-lbl" style="margin-top:6px;">Board step:</div>
+                  <select id="cp-3d-step" class="cp-kc-sel-dark" style="margin-bottom:2px;" aria-label="3D board step" title="No other PCB content in this fabrication file." disabled>
+                    <option value="">No other steps</option>
+                  </select>
                 </details>
 
                 <details class="cp-kc-sec" open>
@@ -2733,6 +2779,7 @@ CROSSPROBE_PANEL_HTML = r"""
             <div class="cp-viewport" id="cp-ar-viewport">
               <video id="cp-ar-video" playsinline autoplay muted></video>
               <canvas id="cp-ar-canvas"></canvas>
+              <div class="cp-step-loading" id="cp-ar-step-loading" role="status" aria-live="polite" hidden></div>
               <div class="cp-tooltip" id="cp-ar-tooltip"></div>
               <div class="ar-hud-bar" id="cp-ar-hud" hidden>
                 <span class="ar-hud-pill" id="cp-ar-hud-markers">Markers: 0</span>
@@ -2797,6 +2844,10 @@ CROSSPROBE_PANEL_HTML = r"""
                         <label for="ar-opt-opacity">Highlight opacity</label>
                         <input type="range" id="ar-opt-opacity" min="25" max="100" value="88" style="width:96px;" />
                       </div>
+                      <div class="cp-kc-opt-lbl" style="margin-top:6px;">Board step:</div>
+                      <select id="ar-opt-step" class="cp-kc-sel-dark" style="margin-bottom:2px;" aria-label="Live AR board step" title="No other PCB content in this fabrication file." disabled>
+                        <option value="">No other steps</option>
+                      </select>
                     </div>
                   </details>
                   <details class="cp-kc-sec ar-sb-section" open>
@@ -3628,6 +3679,19 @@ window.initAccessibleTablist = initAccessibleTablist;
   const arNetFilterInput = document.getElementById('cp-ar-net-filter');
   const presetsSel = document.getElementById('cp-pcb-presets');
   const viewportsSel = document.getElementById('cp-pcb-viewports');
+  const pcbStepSel = document.getElementById('cp-pcb-step');
+  const view3dStepSel = document.getElementById('cp-3d-step');
+  const arStepSel = document.getElementById('ar-opt-step');
+  const boardStepSelects = [pcbStepSel, view3dStepSel, arStepSel].filter(Boolean);
+  const boardStepOverlays = [
+    document.getElementById('cp-pcb-step-loading'),
+    document.getElementById('cp-3d-step-loading'),
+    document.getElementById('cp-ar-step-loading'),
+  ].filter(Boolean);
+  let activeOdbSourceFile = null;
+  let boardStepBusy = false;
+  let boardStepLoadingLabel = '';
+  let boardStepSwitcher = null;
   const flipBoardChk = document.getElementById('cp-flip-board');
   const pcbHint = document.getElementById('cp-pcb-hint');
   const pcbFooter = document.getElementById('cp-pcb-footer');
@@ -4993,6 +5057,10 @@ window.initAccessibleTablist = initAccessibleTablist;
       virtualByName[v.name] = v;
       if (state.layerVis[v.name] === undefined) state.layerVis[v.name] = true;
     });
+    if ((Array.isArray(CP_DATA.pcb?.sub_profiles) && CP_DATA.pcb.sub_profiles.length > 0) || /^panel/i.test(String(CP_DATA.pcb?.step || ''))) {
+      state.layerVis[getFrontCourtyardName()] = false;
+      state.layerVis[getBackCourtyardName()] = false;
+    }
     buildPcbIndices();
 
     const pages = CP_DATA.schematic.pages || [];
@@ -5032,6 +5100,7 @@ window.initAccessibleTablist = initAccessibleTablist;
     buildSchHierarchy();
     renderSchProperties();
     refreshViewportsDropdown();
+    syncBoardStepSelects();
 
     updateMastheadHeight();
     resizeCanvases();
@@ -7303,7 +7372,8 @@ window.initAccessibleTablist = initAccessibleTablist;
         hasPts = true;
       }
       if (hasPts) {
-        ctx.fill('evenodd');
+        const hasHoles = prof.some(c => c && c.i === 0);
+        ctx.fill(hasHoles ? 'evenodd' : 'nonzero');
         return;
       }
     }
@@ -8119,8 +8189,25 @@ window.initAccessibleTablist = initAccessibleTablist;
         for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
         ctx.closePath();
       }
-      if (state.objects.filledShapes) ctx.fill('evenodd');
+      if (state.objects.filledShapes) {
+        const hasHoles = CP_DATA.pcb.profile.some(c => c && c.i === 0);
+        ctx.fill(hasHoles ? 'evenodd' : 'nonzero');
+      }
       ctx.stroke();
+      const subProfs = CP_DATA.pcb.sub_profiles;
+      if (Array.isArray(subProfs) && subProfs.length) {
+        ctx.strokeStyle = 'rgba(234, 179, 8, 0.72)';
+        ctx.lineWidth = (edgeActive ? 1.5 : 1.0) / ovGeom.scale;
+        ctx.beginPath();
+        for (const c of subProfs) {
+          const pts = c.pts;
+          if (!pts || pts.length < 3) continue;
+          ctx.moveTo(pts[0][0], pts[0][1]);
+          for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+          ctx.closePath();
+        }
+        ctx.stroke();
+      }
       ctx.restore();
     }
 
@@ -8304,8 +8391,25 @@ window.initAccessibleTablist = initAccessibleTablist;
         for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
         ctx.closePath();
       }
-      if (state.objects.filledShapes) ctx.fill('evenodd');
+      if (state.objects.filledShapes) {
+        const hasHoles = CP_DATA.pcb.profile.some(c => c && c.i === 0);
+        ctx.fill(hasHoles ? 'evenodd' : 'nonzero');
+      }
       ctx.stroke();
+      const subProfs = CP_DATA.pcb.sub_profiles;
+      if (Array.isArray(subProfs) && subProfs.length) {
+        ctx.strokeStyle = 'rgba(234, 179, 8, 0.72)';
+        ctx.lineWidth = (edgeActive ? 1.5 : 1.0) / scale;
+        ctx.beginPath();
+        for (const c of subProfs) {
+          const pts = c.pts;
+          if (!pts || pts.length < 3) continue;
+          ctx.moveTo(pts[0][0], pts[0][1]);
+          for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+          ctx.closePath();
+        }
+        ctx.stroke();
+      }
     }
     ctx.restore();
 
@@ -10739,6 +10843,72 @@ window.initAccessibleTablist = initAccessibleTablist;
     renderPcb();
   });
 
+  function formatBoardStepLabel(stepMeta) {
+    const name = String(stepMeta && stepMeta.name || '').trim();
+    if (!name) return '';
+    if (stepMeta && stepMeta.kind === 'panel') return `${name} (Panel)`;
+    if (stepMeta && stepMeta.kind === 'assembly') return `${name} (Assembly)`;
+    return `${name} (Board)`;
+  }
+
+  function syncBoardStepOverlays() {
+    for (const el of boardStepOverlays) {
+      if (boardStepBusy) {
+        const lbl = boardStepLoadingLabel ? `Opening <strong>${escHtml(boardStepLoadingLabel)}</strong>...` : 'Opening board step...';
+        el.innerHTML = `<span class="gem-spinner" aria-hidden="true"></span><span>${lbl}</span>`;
+        el.hidden = false;
+      } else {
+        el.hidden = true;
+        el.innerHTML = '';
+      }
+    }
+  }
+
+  function syncBoardStepSelects() {
+    const steps = Array.isArray(CP_DATA && CP_DATA.pcb && CP_DATA.pcb.steps) ? CP_DATA.pcb.steps : [];
+    const hasAlt = Boolean(activeOdbSourceFile && steps.length > 1);
+    const activeStep = String((CP_DATA && CP_DATA.pcb && CP_DATA.pcb.step) || '');
+    for (const sel of boardStepSelects) {
+      sel.innerHTML = '';
+      if (!hasAlt) {
+        const opt = document.createElement('option');
+        opt.value = activeStep;
+        opt.textContent = steps.length === 1 && steps[0] && steps[0].name ? formatBoardStepLabel(steps[0]) : 'No other steps';
+        sel.appendChild(opt);
+        sel.disabled = true;
+        sel.setAttribute('aria-disabled', 'true');
+        sel.title = 'No other PCB content in this fabrication file.';
+      } else {
+        for (const st of steps) {
+          const opt = document.createElement('option');
+          opt.value = st.name;
+          opt.textContent = formatBoardStepLabel(st);
+          sel.appendChild(opt);
+        }
+        sel.value = activeStep || (steps[0] ? steps[0].name : '');
+        sel.disabled = Boolean(boardStepBusy);
+        sel.setAttribute('aria-disabled', boardStepBusy ? 'true' : 'false');
+        sel.title = boardStepBusy
+          ? 'Opening selected board step...'
+          : 'Switch between board and panel fabrication steps.';
+      }
+    }
+  }
+
+  for (const sel of boardStepSelects) {
+    sel.addEventListener('change', () => {
+      const targetStep = sel.value;
+      const currentStep = String((CP_DATA && CP_DATA.pcb && CP_DATA.pcb.step) || '');
+      if (!targetStep || targetStep === currentStep || boardStepBusy || typeof boardStepSwitcher !== 'function') {
+        syncBoardStepSelects();
+        return;
+      }
+      Promise.resolve(boardStepSwitcher(targetStep, activeOdbSourceFile)).catch(() => {
+        syncBoardStepSelects();
+      });
+    });
+  }
+
   presetsSel.addEventListener('change', () => {
     applyLayerPreset(presetsSel.value);
   });
@@ -12420,7 +12590,8 @@ window.initAccessibleTablist = initAccessibleTablist;
     }
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     if (hasPts) {
-      ctx.clip('evenodd');
+      const hasHoles = prof.some(c => c && c.i === 0);
+      ctx.clip(hasHoles ? 'evenodd' : 'nonzero');
       return true;
     }
     ctx.restore();
@@ -19458,8 +19629,16 @@ window.initAccessibleTablist = initAccessibleTablist;
       resize3dCanvas();
       renderAll();
     },
-    loadDataset: (newData) => {
+    loadDataset: (newData, opts = null) => {
       if (!newData) return;
+      if (opts && Object.prototype.hasOwnProperty.call(opts, 'odbFile')) {
+        activeOdbSourceFile = opts.odbFile || null;
+      } else if (!opts || !opts.preserveOdbFile) {
+        activeOdbSourceFile = null;
+      }
+      boardStepBusy = false;
+      boardStepLoadingLabel = '';
+      syncBoardStepOverlays();
       releaseOverviewCanvases();
       revokeActiveObjectUrls();
       CP_DATA = newData;
@@ -19482,6 +19661,74 @@ window.initAccessibleTablist = initAccessibleTablist;
       arState.refBoardKey = '';
       arCompListDirty = true;
       window.XprobeAR?.cvEngine?.clearBoardRefCache?.();
+      arResetTracker();
+      if (arState.mounted) arEnsureBoardRefs();
+      syncArSelection();
+    },
+    setBoardStepSwitcher: (fn) => {
+      boardStepSwitcher = typeof fn === 'function' ? fn : null;
+    },
+    setBoardStepBusy: (busy, stepLabel = '') => {
+      boardStepBusy = Boolean(busy);
+      boardStepLoadingLabel = boardStepBusy ? String(stepLabel || '').trim() : '';
+      syncBoardStepSelects();
+      syncBoardStepOverlays();
+    },
+    syncBoardStepSelects: () => {
+      syncBoardStepSelects();
+    },
+    replacePcbData: (newPcb) => {
+      if (!CP_DATA || !newPcb) return;
+      CP_DATA.pcb = newPcb;
+      state.selection = [];
+      state.hoverPcb = null;
+      state.layerVis = Object.create(null);
+      state.hiddenNets = new Set();
+      state.hiddenClasses = new Set();
+      invalidatePcbCache();
+      lastPcbFooterHtml = '';
+      compByRef = Object.create(null);
+      (CP_DATA.pcb.components || []).forEach(c => { compByRef[c.refdes] = c; });
+      netNameToIdx = Object.create(null);
+      (CP_DATA.pcb.nets || []).forEach((n, idx) => { netNameToIdx[n] = idx; });
+      layerByName = Object.create(null);
+      (CP_DATA.pcb.layers || []).forEach(l => {
+        layerByName[l.name] = l;
+        state.layerVis[l.name] = true;
+      });
+      virtualByName = Object.create(null);
+      getActiveVirtualLayers().forEach(v => {
+        virtualByName[v.name] = v;
+        state.layerVis[v.name] = true;
+      });
+      if ((Array.isArray(CP_DATA.pcb?.sub_profiles) && CP_DATA.pcb.sub_profiles.length > 0) || /^panel/i.test(String(CP_DATA.pcb?.step || ''))) {
+        state.layerVis[getFrontCourtyardName()] = false;
+        state.layerVis[getBackCourtyardName()] = false;
+      }
+      buildPcbIndices();
+      const ordered = getOrderedLayers();
+      const firstCopper = ordered.find(l => l.group === 'copper') || ordered[0];
+      if (firstCopper) setActiveLayer(firstCopper.name, { skipRender: true });
+      buildKcLayersPanel();
+      buildKcObjectsPanel();
+      renderPcbComponentList();
+      buildKcNetsPanel();
+      updatePcbLayerNavButtons();
+      syncBoardStepSelects();
+      resizeCanvases();
+      fitPcb();
+      updateFooters();
+      renderPcb();
+      upload3dModel(CP_DATA.model3d || null);
+      if (is3dViewMounted()) {
+        resize3dCanvas();
+        fit3dCamera(false);
+      }
+      arState.alignData = { top: null, bottom: null };
+      arState.refBoardKey = '';
+      arCompListDirty = true;
+      window.XprobeAR?.cvEngine?.clearBoardRefCache?.();
+      arResetTracker();
       if (arState.mounted) arEnsureBoardRefs();
       syncArSelection();
     },
@@ -19504,7 +19751,12 @@ window.initAccessibleTablist = initAccessibleTablist;
       releaseOverviewCanvases();
       revokeActiveObjectUrls();
       CP_DATA = null;
+      activeOdbSourceFile = null;
+      boardStepBusy = false;
+      boardStepLoadingLabel = '';
       window.__CROSSPROBE_DATA__ = null;
+      syncBoardStepSelects();
+      syncBoardStepOverlays();
       arState.alignData = { top: null, bottom: null };
       arState.refTopImgData = null;
       arState.refBotImgData = null;
@@ -25449,6 +25701,35 @@ GEMINI_SHELL_JS = r"""
     return processorModulePromise;
   }
 
+  window.__CP_API__?.setBoardStepSwitcher?.(async (targetStep, odbFile) => {
+    if (!targetStep || !odbFile) return;
+    window.__CP_API__?.setBoardStepBusy?.(true, targetStep);
+    window.announceStatus?.(`Opening board step ${targetStep}...`, { politeness: 'polite', dedupeKey: 'board-step-progress' });
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    try {
+      const proc = await loadOfflineProcessor();
+      const runner = typeof proc.parseFabricationStepWithWorker === 'function'
+        ? proc.parseFabricationStepWithWorker(odbFile, targetStep)
+        : proc.parseFabricationFile(odbFile, { stepName: targetStep });
+      const parsed = await runner;
+      if (!parsed || !parsed.pcb) {
+        throw new Error(`No PCB data found for step "${targetStep}".`);
+      }
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      window.__CP_API__?.replacePcbData?.(parsed.pcb);
+      renderSearchResults();
+      window.announceStatus?.(`Board step ${parsed.pcb.step || targetStep} is open.`, { politeness: 'polite', dedupeKey: 'board-step-done' });
+    } catch (err) {
+      window.announceStatus?.(
+        `Could not open board step ${targetStep}: ${err?.message || err}`,
+        { politeness: 'assertive', dedupeKey: 'board-step-error' }
+      );
+      throw err;
+    } finally {
+      window.__CP_API__?.setBoardStepBusy?.(false);
+    }
+  });
+
   async function processStagedFiles(summary) {
     if (isProcessingFolder) return;
     const proc = await loadOfflineProcessor().catch((err) => {
@@ -25488,7 +25769,7 @@ GEMINI_SHELL_JS = r"""
         filesToProcess.companionLibs = stagedCompanionLibs.slice();
       }
       const dataset = await proc.processDesignFilesOffline(filesToProcess, setProgress);
-      window.__CP_API__?.loadDataset(dataset);
+      window.__CP_API__?.loadDataset(dataset, { odbFile: filesToProcess.odb || null });
       updateSchDatasetNotice(dataset.warnings);
       syncViewModeAvailability(dataset);
       searchInput.value = '';
