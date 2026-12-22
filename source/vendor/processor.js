@@ -202,6 +202,21 @@ function isIpc2581FileName(name) {
   return /\.(xml|cvg)$/i.test(String(name || ''));
 }
 
+function isLikelyPnpFileName(name) {
+  const low = String(name || '').toLowerCase();
+  if (/\.(pos|cpl|xy|xyrs)$/i.test(low)) return true;
+  return /(?:^|[^a-z0-9])(pnp|cpl|pos|position|positions|placement|centroid|pick[-_\s]*(?:and[-_\s]*)?place|xy|xyrs)(?:[^a-z0-9]|$)/i.test(low);
+}
+
+function isBomFileName(name) {
+  const low = String(name || '').toLowerCase();
+  if (low.endsWith('.xlsx')) return true;
+  if (low.endsWith('.csv') || low.endsWith('.tsv')) {
+    return !isLikelyPnpFileName(low);
+  }
+  return false;
+}
+
 function isNativeSchFileName(name) {
   return /\.(kicad_sch|esch|sch)$/i.test(String(name || ''));
 }
@@ -252,7 +267,7 @@ function discoverDesignFiles(fileList) {
       files: { sch: null, odb: null, bom: null, netlist: null, schCcz: null, pcbCcz: null, model3d: null, model3dLib: null },
       cczUnknown: [],
       cceFiles: [],
-      missing: ['SCH (Schematic PDF)', 'PCB (Fabrication output file)', 'BOM (Excel .xlsx)', 'NETLIST (Netlist file)'],
+      missing: ['SCH (Schematic PDF)', 'PCB (Fabrication output file)', 'BOM (.xlsx / .csv / .tsv)', 'NETLIST (Netlist file)'],
     };
   }
 
@@ -330,8 +345,18 @@ function discoverDesignFiles(fileList) {
     }
   }
 
-  const xlsxCandidates = files.filter((f) => f.name.toLowerCase().endsWith('.xlsx'));
-  const bom = xlsxCandidates.find((f) => f.name.toUpperCase().includes('BOM')) || xlsxCandidates[0] || null;
+  const bomCandidates = files.filter((f) => isBomFileName(f.name));
+  const bomPriority = (name) => {
+    const low = String(name || '').toLowerCase();
+    const isXlsx = low.endsWith('.xlsx');
+    const hasBomName = low.includes('bom');
+    if (isXlsx && hasBomName) return 1;
+    if (!isXlsx && hasBomName) return 2;
+    if (isXlsx) return 3;
+    return 4;
+  };
+  bomCandidates.sort((a, b) => bomPriority(a.name) - bomPriority(b.name));
+  const bom = bomCandidates[0] || null;
 
   const netlist = files.find((f) => /\.(edn|edf|net|frp|asc|tel|d356|356|ipc)$/i.test(f.name)) || null;
 
@@ -359,7 +384,7 @@ function discoverDesignFiles(fileList) {
     if (!sch) missing.push('SCH (KiCad / EAGLE / EasyEDA / PDF)');
     if (!odb) missing.push('PCB (KiCad / EAGLE / EasyEDA / Specctra / Fabrication output)');
     if (!sch && !odb) {
-      if (!bom) missing.push('BOM (BOM Excel: *.xlsx)');
+      if (!bom) missing.push('BOM (*.xlsx, *.csv, *.tsv)');
       if (!netlist) missing.push('NETLIST (Netlist file)');
     } else if (sch && !odb && !netlist && !isNativeSch) {
       missing.push('NETLIST (Netlist file)');
@@ -6772,6 +6797,270 @@ function colIdxFromRef(cellRef) {
   return idx;
 }
 
+function isBomRefHeader(norm, compact) {
+  if (!norm) return false;
+  if (norm.includes('designator')) return true;
+  if (norm.includes('refdes') || compact === 'refdes' || compact === 'refdesig') return true;
+  if (!norm.includes('cross') && /\breference(?:s|\s*designators?)?\b/i.test(norm)) return true;
+  if (/^ref\.?$/i.test(norm) || compact === 'ref' || compact === 'refs') return true;
+  return false;
+}
+
+function isBomDnpHeader(norm, compact) {
+  if (!norm) return false;
+  return (
+    compact === 'dnp' ||
+    compact === 'dni' ||
+    compact === 'nm' ||
+    compact === 'nostuff' ||
+    compact === 'status' ||
+    norm.includes('do not populate') ||
+    norm.includes('do not place') ||
+    norm.includes('do not install') ||
+    norm.includes('no mount') ||
+    norm.includes('no stuff') ||
+    norm.includes('dnp') ||
+    norm.includes('dni') ||
+    norm.includes('populat') ||
+    norm.includes('fitted') ||
+    compact === 'fit' ||
+    norm.includes('mount') ||
+    norm.includes('install') ||
+    norm.includes('stuff') ||
+    norm.includes('exclude')
+  );
+}
+
+function parseBomStatusValue(headerNorm, rawVal) {
+  const v = String(rawVal || '').trim().toLowerCase();
+  if (!v) return '';
+  const isNegativeHeader =
+    headerNorm.includes('dnp') ||
+    headerNorm.includes('dni') ||
+    headerNorm.includes('do not') ||
+    headerNorm.includes('no mount') ||
+    headerNorm.includes('no stuff') ||
+    headerNorm.includes('nostuff') ||
+    headerNorm.includes('unpop') ||
+    headerNorm.includes('exclude') ||
+    headerNorm.includes('omit') ||
+    headerNorm === 'nm';
+
+  const explicitDnpVals = new Set([
+    'dnp', 'dni', 'nm', 'nf', 'nc', 'nostuff', 'no stuff',
+    'do not populate', 'do not place', 'do not install',
+    'not populated', 'not fitted', 'not mounted', 'not installed',
+    'unpopulated', 'unstuffed', 'omit', 'exclude', 'excluded',
+  ]);
+  const explicitPopVals = new Set([
+    'populated', 'pop', 'fitted', 'fit', 'mounted', 'mount',
+    'installed', 'stuffed', 'std', 'standard', 'ok',
+  ]);
+  const truthyVals = new Set(['yes', 'y', 'true', '1', 'x']);
+  const falsyVals = new Set(['no', 'n', 'false', '0']);
+
+  if (explicitDnpVals.has(v)) return 'DNP';
+  if (explicitPopVals.has(v)) return 'POPULATED';
+  if (isNegativeHeader) {
+    if (truthyVals.has(v)) return 'DNP';
+    if (falsyVals.has(v)) return 'POPULATED';
+  } else {
+    if (falsyVals.has(v)) return 'DNP';
+    if (truthyVals.has(v)) return 'POPULATED';
+  }
+  return '';
+}
+
+function parseBomRows(rows) {
+  let headerIdx = -1;
+  const colMap = {};
+  let dnpHeaderNorm = '';
+
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    let hasHeader = false;
+    for (const val of row.values()) {
+      const norm = String(val || '').trim().toLowerCase();
+      const compact = norm.replace(/[^a-z0-9]/g, '');
+      if (isBomRefHeader(norm, compact)) {
+        hasHeader = true;
+        break;
+      }
+    }
+    if (hasHeader) {
+      headerIdx = i;
+      const sortedCols = Array.from(row.keys()).sort((a, b) => a - b);
+      for (const ci of sortedCols) {
+        const norm = String(row.get(ci) || '').trim().toLowerCase();
+        const compact = norm.replace(/[^a-z0-9]/g, '');
+        if (colMap.refdes === undefined && isBomRefHeader(norm, compact)) {
+          colMap.refdes = ci;
+        } else if (
+          colMap.mpn === undefined &&
+          (norm.includes('generic') ||
+            norm.includes('mpn') ||
+            norm.includes('mfr part') ||
+            norm.includes('mfg part') ||
+            norm.includes('manufacturer part'))
+        ) {
+          colMap.mpn = ci;
+        } else if (
+          colMap.partNum === undefined &&
+          !norm.includes('generic') &&
+          (norm.includes('part number') || norm.includes('part no') || compact === 'partnum' || compact === 'pn')
+        ) {
+          colMap.partNum = ci;
+        } else if (
+          colMap.mfg === undefined &&
+          !norm.includes('part') &&
+          (norm.includes('manufacturer') || norm.includes('mfg') || norm.includes('mfr'))
+        ) {
+          colMap.mfg = ci;
+        } else if (colMap.desc === undefined && (norm.includes('description') || compact === 'desc')) {
+          colMap.desc = ci;
+        } else if (colMap.value === undefined && (norm.includes('value') || compact === 'val' || norm === 'comment')) {
+          colMap.value = ci;
+        } else if (
+          colMap.pkg === undefined &&
+          (norm.includes('footprint') || norm.includes('package') || compact === 'pkg' || norm.includes('case'))
+        ) {
+          colMap.pkg = ci;
+        } else if (colMap.dnp === undefined && isBomDnpHeader(norm, compact)) {
+          colMap.dnp = ci;
+          dnpHeaderNorm = norm;
+        }
+      }
+      break;
+    }
+  }
+  if (headerIdx < 0 || colMap.refdes === undefined) return null;
+
+  const out = Object.create(null);
+  for (let i = headerIdx + 1; i < rows.length; i++) {
+    const row = rows[i];
+    const refdesVal = row.get(colMap.refdes);
+    if (!refdesVal) continue;
+    const refs = expandRefdesList(refdesVal);
+    if (!refs.length) continue;
+    const partNum = colMap.partNum !== undefined ? (row.get(colMap.partNum) || '') : '';
+    let mpn = colMap.mpn !== undefined ? (row.get(colMap.mpn) || '') : '';
+    if (!mpn && partNum) mpn = partNum;
+    const val = colMap.value !== undefined ? (row.get(colMap.value) || '') : '';
+    const desc = colMap.desc !== undefined ? (row.get(colMap.desc) || '') : '';
+    const mfg = colMap.mfg !== undefined ? (row.get(colMap.mfg) || '') : '';
+    const explicitPkg = colMap.pkg !== undefined ? (row.get(colMap.pkg) || '') : '';
+    const rawDnp = colMap.dnp !== undefined ? (row.get(colMap.dnp) || '') : '';
+    const parsedStatus = colMap.dnp !== undefined ? parseBomStatusValue(dnpHeaderNorm, rawDnp) : '';
+    const tolM = desc.match(/\b(\d+(?:\.\d+)?%)(?=\s|$|[,;)])/);
+    const voltM = desc.match(/\b(\d+(?:\.\d+)?V)\b/i);
+    const pkgM = desc.match(/\b(0201|0402|0603|0805|1206|SOT\d+|WSON-\d+|SC\d+)\b/i);
+
+    for (const ref of refs) {
+      if (isUnsafeKey(ref)) continue;
+      out[ref] = {
+        mpn,
+        mfg,
+        value: val,
+        tolerance: tolM ? tolM[1] : '',
+        voltage: voltM ? voltM[1].toUpperCase() : '',
+        dielectric: '',
+        package: explicitPkg || (pkgM ? pkgM[1].toUpperCase() : ''),
+        desc,
+        status: parsedStatus || 'POPULATED',
+        block: '',
+        library: '',
+        cell: '',
+        in_bom: true,
+        in_edif: false,
+        pin_count: 0,
+      };
+    }
+  }
+  return out;
+}
+
+function parseDelimitedRows(rawText, delimiter) {
+  const text = String(rawText || '').replace(/^\uFEFF/, '');
+  const rows = [];
+  let rowMap = new Map();
+  let colIdx = 0;
+  let cur = '';
+  let inQuote = false;
+  let totalCells = 0;
+
+  const pushCell = () => {
+    totalCells++;
+    if (totalCells > MAX_XLSX_CELLS) {
+      throw new Error(`BOM delimited cell count exceeds safety limit (${MAX_XLSX_CELLS}).`);
+    }
+    const trimmed = cur.trim();
+    if (trimmed !== '') {
+      rowMap.set(colIdx, trimmed);
+    }
+    colIdx++;
+    cur = '';
+  };
+
+  const pushRow = () => {
+    if (rowMap.size) {
+      rows.push(rowMap);
+      if (rows.length > MAX_XLSX_ROWS) {
+        throw new Error(`BOM delimited row count exceeds safety limit (${MAX_XLSX_ROWS}).`);
+      }
+    }
+    rowMap = new Map();
+    colIdx = 0;
+  };
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuote) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          cur += '"';
+          i++;
+        } else {
+          inQuote = false;
+        }
+      } else {
+        cur += ch;
+      }
+    } else if (ch === '"' && cur.length === 0) {
+      inQuote = true;
+    } else if (ch === delimiter) {
+      pushCell();
+    } else if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && text[i + 1] === '\n') i++;
+      pushCell();
+      pushRow();
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.length > 0 || colIdx > 0) {
+    pushCell();
+    pushRow();
+  }
+  return rows;
+}
+
+async function parseBomDelimitedFile(file) {
+  const buf = await file.arrayBuffer();
+  const text = decodeCczBytes(new Uint8Array(buf)).replace(/^\uFEFF/, '');
+  const lowName = String(file?.name || '').toLowerCase();
+  let delimiter = lowName.endsWith('.tsv') ? '\t' : ',';
+  if (!lowName.endsWith('.tsv')) {
+    const sample = text.split(/\r?\n/).slice(0, 10).join('\n');
+    const commas = (sample.match(/,/g) || []).length;
+    const tabs = (sample.match(/\t/g) || []).length;
+    const semis = (sample.match(/;/g) || []).length;
+    if (tabs > commas && tabs >= semis) delimiter = '\t';
+    else if (commas === 0 && semis > 0) delimiter = ';';
+  }
+  const rows = parseDelimitedRows(text, delimiter);
+  return parseBomRows(rows) || {};
+}
+
 async function parseBomXlsxFile(file) {
   const buf = await file.arrayBuffer();
   const zip = await parseZip(buf);
@@ -6790,115 +7079,71 @@ async function parseBomXlsxFile(file) {
     }
   }
 
-  const sheetName = zip.names
-    .filter((n) => n.startsWith('xl/worksheets/sheet') && n.endsWith('.xml'))
-    .sort()[0];
-  if (!sheetName) return {};
+  const sheetNames = zip.names
+    .filter((n) => n.startsWith('xl/worksheets/') && n.endsWith('.xml'))
+    .sort((a, b) => {
+      const ma = a.match(/sheet(\d+)\.xml$/i);
+      const mb = b.match(/sheet(\d+)\.xml$/i);
+      if (ma && mb) return parseInt(ma[1], 10) - parseInt(mb[1], 10);
+      if (ma) return -1;
+      if (mb) return 1;
+      return a.localeCompare(b);
+    });
+  if (!sheetNames.length) return {};
 
-  const sheetXml = await zip.readText(sheetName);
-  const sdoc = parser.parseFromString(sheetXml, 'application/xml');
-  const rowEls = sdoc.getElementsByTagName('row');
-  if (rowEls.length > MAX_XLSX_ROWS) {
-    throw new Error(`BOM XLSX row count exceeds safety limit (${MAX_XLSX_ROWS}).`);
-  }
-  const rows = [];
-  let totalCells = 0;
-
-  for (let i = 0; i < rowEls.length; i++) {
-    const rowMap = new Map();
-    const cEls = rowEls[i].getElementsByTagName('c');
-    totalCells += cEls.length;
-    if (totalCells > MAX_XLSX_CELLS) {
-      throw new Error(`BOM XLSX cell count exceeds safety limit (${MAX_XLSX_CELLS}).`);
+  for (const sheetName of sheetNames) {
+    const sheetXml = await zip.readText(sheetName);
+    if (!sheetXml) continue;
+    const sdoc = parser.parseFromString(sheetXml, 'application/xml');
+    const rowEls = sdoc.getElementsByTagName('row');
+    if (rowEls.length > MAX_XLSX_ROWS) {
+      throw new Error(`BOM XLSX row count exceeds safety limit (${MAX_XLSX_ROWS}).`);
     }
-    for (let j = 0; j < cEls.length; j++) {
-      const c = cEls[j];
-      const idx = colIdxFromRef(c.getAttribute('r') || '');
-      const t = c.getAttribute('t');
-      const vEl = c.getElementsByTagName('v')[0];
-      const isEl = c.getElementsByTagName('is')[0];
-      let val = '';
-      if (vEl && vEl.textContent !== null) {
-        val = t === 's' ? (shared[parseInt(vEl.textContent, 10)] || '') : vEl.textContent;
-      } else if (isEl) {
-        const ts = isEl.getElementsByTagName('t');
-        for (let k = 0; k < ts.length; k++) val += ts[k].textContent || '';
+    const rows = [];
+    let totalCells = 0;
+
+    for (let i = 0; i < rowEls.length; i++) {
+      const rowMap = new Map();
+      const cEls = rowEls[i].getElementsByTagName('c');
+      totalCells += cEls.length;
+      if (totalCells > MAX_XLSX_CELLS) {
+        throw new Error(`BOM XLSX cell count exceeds safety limit (${MAX_XLSX_CELLS}).`);
       }
-      rowMap.set(idx, val.trim());
-    }
-    if (rowMap.size) {
-      rows.push(rowMap);
-    }
-  }
-
-  let headerIdx = -1;
-  const colMap = {};
-  for (let i = 0; i < rows.length; i++) {
-    const row = rows[i];
-    let hasHeader = false;
-    for (const val of row.values()) {
-      const cname = val.toLowerCase();
-      if (cname.includes('designator') || cname.includes('refdes')) {
-        hasHeader = true;
-        break;
+      for (let j = 0; j < cEls.length; j++) {
+        const c = cEls[j];
+        const idx = colIdxFromRef(c.getAttribute('r') || '');
+        const t = c.getAttribute('t');
+        const vEl = c.getElementsByTagName('v')[0];
+        const isEl = c.getElementsByTagName('is')[0];
+        let val = '';
+        if (vEl && vEl.textContent !== null) {
+          val = t === 's' ? (shared[parseInt(vEl.textContent, 10)] || '') : vEl.textContent;
+        } else if (isEl) {
+          const ts = isEl.getElementsByTagName('t');
+          for (let k = 0; k < ts.length; k++) val += ts[k].textContent || '';
+        }
+        rowMap.set(idx, val.trim());
+      }
+      if (rowMap.size) {
+        rows.push(rowMap);
       }
     }
-    if (hasHeader) {
-      headerIdx = i;
-      const sortedCols = Array.from(row.keys()).sort((a, b) => a - b);
-      for (const ci of sortedCols) {
-        const cname = row.get(ci).toLowerCase();
-        if (cname.includes('designator') || cname.includes('refdes')) colMap.refdes = ci;
-        else if (cname.includes('generic') || cname.includes('mpn')) colMap.mpn = ci;
-        else if (cname.includes('part number') && !cname.includes('generic') && colMap.partNum === undefined) colMap.partNum = ci;
-        else if (cname.includes('manufacturer') || cname.includes('mfg')) colMap.mfg = ci;
-        else if (cname.includes('description')) colMap.desc = ci;
-        else if (cname.includes('value')) colMap.value = ci;
-      }
-      break;
+
+    const parsed = parseBomRows(rows);
+    if (parsed && Object.keys(parsed).length > 0) {
+      return parsed;
     }
   }
-  if (headerIdx < 0 || colMap.refdes === undefined) return {};
+  return {};
+}
 
-  const out = Object.create(null);
-  for (let i = headerIdx + 1; i < rows.length; i++) {
-    const row = rows[i];
-    const refdesVal = row.get(colMap.refdes);
-    if (!refdesVal) continue;
-    const refs = expandRefdesList(refdesVal);
-    if (!refs.length) continue;
-    const partNum = colMap.partNum !== undefined ? (row.get(colMap.partNum) || '') : '';
-    let mpn = colMap.mpn !== undefined ? (row.get(colMap.mpn) || '') : '';
-    if (!mpn && partNum) mpn = partNum;
-    const val = colMap.value !== undefined ? (row.get(colMap.value) || '') : '';
-    const desc = colMap.desc !== undefined ? (row.get(colMap.desc) || '') : '';
-    const mfg = colMap.mfg !== undefined ? (row.get(colMap.mfg) || '') : '';
-    const tolM = desc.match(/\b(\d+(?:\.\d+)?%)\b/);
-    const voltM = desc.match(/\b(\d+(?:\.\d+)?V)\b/i);
-    const pkgM = desc.match(/\b(0201|0402|0603|0805|1206|SOT\d+|WSON-\d+|SC\d+)\b/i);
-
-    for (const ref of refs) {
-      if (isUnsafeKey(ref)) continue;
-      out[ref] = {
-        mpn,
-        mfg,
-        value: val,
-        tolerance: tolM ? tolM[1] : '',
-        voltage: voltM ? voltM[1].toUpperCase() : '',
-        dielectric: '',
-        package: pkgM ? pkgM[1].toUpperCase() : '',
-        desc,
-        status: 'POPULATED',
-        block: '',
-        library: '',
-        cell: '',
-        in_bom: true,
-        in_edif: false,
-        pin_count: 0,
-      };
-    }
+async function parseBomFile(file) {
+  if (!file) return {};
+  const lowName = String(file.name || '').toLowerCase();
+  if (lowName.endsWith('.csv') || lowName.endsWith('.tsv')) {
+    return await parseBomDelimitedFile(file);
   }
-  return out;
+  return await parseBomXlsxFile(file);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -9402,9 +9647,9 @@ function readCczAttribs(el, kwMap) {
 
 function decodeCczBytes(bytes) {
   try {
-    return new TextDecoder('iso-8859-1').decode(bytes);
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   } catch (_) {
-    return new TextDecoder('utf-8').decode(bytes);
+    return new TextDecoder('iso-8859-1').decode(bytes);
   }
 }
 
@@ -10087,13 +10332,14 @@ async function processSchematicCcz(file, validComponents, validNets, compPinsMap
     if (ref && inst) instToRef.set(inst, ref);
   }
 
+  const schNetPinsMap = new Map();
   const netEls = root.getElementsByTagName('Net');
   for (let i = 0; i < netEls.length; i++) {
     const nEl = netEls[i];
     const netName = (nEl.getAttribute('name') || '').trim();
     if (!netName || isUnsafeKey(netName)) continue;
     schNetsSet.add(netName);
-    const pairs = [];
+    let pinSet = schNetPinsMap.get(netName);
     for (let cp = nEl.firstElementChild; cp; cp = cp.nextElementSibling) {
       if (cp.tagName !== 'CompPin') continue;
       const attrs = readCczAttribs(cp, kwMap);
@@ -10104,13 +10350,19 @@ async function processSchematicCcz(file, validComponents, validNets, compPinsMap
       if (ref && pinNum) {
         schPinToNet.set(`${ref}|${pinNum}`, netName);
         if (portName) schPinToNet.set(`${ref}|${portName}`, netName);
-        pairs.push([ref, pinNum]);
+        if (!pinSet) {
+          pinSet = new Set();
+          schNetPinsMap.set(netName, pinSet);
+        }
+        pinSet.add(`${ref}.${pinNum}`);
       }
       if (inst && portName) {
         schPinToNet.set(`${inst}|${portName}`, netName);
       }
     }
-    if (pairs.length) schNetPins[netName] = pairs;
+  }
+  for (const [netName, pinSet] of schNetPinsMap.entries()) {
+    if (pinSet.size) schNetPins[netName] = Array.from(pinSet).sort();
   }
 
   // 2. Collect all schematic sheet geometries (geomType="17") and sort by @PRINTORDER
@@ -13578,6 +13830,52 @@ async function parseNativeCadWithWorker(file, expectedRole = null) {
 // 7. Full Offline Dataset Pipeline
 // ─────────────────────────────────────────────────────────────────────────────
 
+function mergeBomEntry(existing, incoming) {
+  if (!existing) {
+    return { ...incoming, status: incoming.status || 'POPULATED' };
+  }
+  const merged = { ...existing };
+  const stringFields = [
+    'mpn', 'mfg', 'value', 'tolerance', 'voltage', 'dielectric',
+    'package', 'desc', 'block', 'library', 'cell', 'dxdb_lib',
+    'keywords', 'view',
+  ];
+  for (const key of stringFields) {
+    const nextVal = incoming[key];
+    if (typeof nextVal === 'string' && nextVal.trim() !== '') {
+      merged[key] = nextVal;
+    }
+  }
+  merged.in_bom = Boolean(existing.in_bom || incoming.in_bom);
+  if ('in_edif' in existing || 'in_edif' in incoming) {
+    merged.in_edif = Boolean(existing.in_edif || incoming.in_edif);
+  }
+  if ('in_ccz' in existing || 'in_ccz' in incoming) {
+    merged.in_ccz = Boolean(existing.in_ccz || incoming.in_ccz);
+  }
+  const existingPins = Number(existing.pin_count) || 0;
+  const incomingPins = Number(incoming.pin_count) || 0;
+  merged.pin_count = Math.max(existingPins, incomingPins);
+  if (existing.status === 'DNP' || incoming.status === 'DNP') {
+    merged.status = 'DNP';
+  } else {
+    merged.status = incoming.status || existing.status || 'POPULATED';
+  }
+  if ((!merged.edif_pins || !merged.edif_pins.length) && Array.isArray(incoming.edif_pins) && incoming.edif_pins.length) {
+    merged.edif_pins = incoming.edif_pins;
+  }
+  return merged;
+}
+
+function mergeBomMap(targetBom, incomingBom) {
+  if (!incomingBom) return;
+  for (const [ref, entry] of Object.entries(incomingBom)) {
+    if (isUnsafeKey(ref) || !entry) continue;
+    const existing = Object.prototype.hasOwnProperty.call(targetBom, ref) ? targetBom[ref] : null;
+    targetBom[ref] = mergeBomEntry(existing, entry);
+  }
+}
+
 function mergePartMetaIntoBom(bom, partsMap, originFlag = 'in_edif') {
   for (const [ref, epart] of Object.entries(partsMap || {})) {
     if (isUnsafeKey(ref)) continue;
@@ -13735,7 +14033,7 @@ async function processDesignFilesOffline(files, onProgress) {
       parseNetlistWithWorker(files.netlist),
       parse3dWithWorker(files.model3d, files.model3dLib || null),
       hasPcbCcz ? parsePcbCczFile(files.pcbCcz, stageLabels.length > 1 ? null : report) : Promise.resolve(null),
-      files.bom ? parseBomXlsxFile(files.bom) : Promise.resolve(null),
+      files.bom ? parseBomFile(files.bom) : Promise.resolve(null),
     ]);
 
     if (parsedPcb) {
@@ -13749,14 +14047,7 @@ async function processDesignFilesOffline(files, onProgress) {
     }
 
     if (xlsxBom) {
-      for (const [ref, entry] of Object.entries(xlsxBom)) {
-        if (isUnsafeKey(ref)) continue;
-        if (Object.prototype.hasOwnProperty.call(bom, ref)) {
-          bom[ref] = { ...bom[ref], ...entry, status: entry.status || bom[ref].status };
-        } else {
-          bom[ref] = entry;
-        }
-      }
+      mergeBomMap(bom, xlsxBom);
     }
 
     let schematic = emptySchematicStub();
@@ -13909,7 +14200,7 @@ async function processDesignFilesOffline(files, onProgress) {
 
   const runBom = async () => {
     if (!files.bom) return null;
-    return await parseBomXlsxFile(files.bom);
+    return await parseBomFile(files.bom);
   };
 
   const runModel3d = () => parse3dWithWorker(files.model3d, files.model3dLib || null);
@@ -13931,14 +14222,7 @@ async function processDesignFilesOffline(files, onProgress) {
     enrichGerberPcb(pcb, bom, parsedOdb?._pnpItems || [], parsedEdif.ipc356Pads, edifParts, edifNetPins);
   }
   if (xlsxBom) {
-    for (const [ref, entry] of Object.entries(xlsxBom)) {
-      if (isUnsafeKey(ref)) continue;
-      if (Object.prototype.hasOwnProperty.call(bom, ref)) {
-        bom[ref] = { ...bom[ref], ...entry, status: entry.status || bom[ref].status };
-      } else {
-        bom[ref] = entry;
-      }
-    }
+    mergeBomMap(bom, xlsxBom);
   }
 
   mergePartMetaIntoBom(bom, edifParts, 'in_edif');
@@ -16788,6 +17072,10 @@ async function clearLocalOpfsData() {
 global.__XPROBE_PROCESSOR__ = {
   discoverDesignFiles,
   classifyCczFile,
+  decodeCczBytes,
+  parseBomFile,
+  parseBomXlsxFile,
+  mergeBomEntry,
   isOdbZipFile,
   isGerberZipFile,
   isGerberFileName,
