@@ -429,12 +429,78 @@ function testNetVotingHoleAndClearStepExclusion(exp) {
   console.log('PASS: net-voting-hole-and-clear-exclusion');
 }
 
+async function testGerberMaskAndCompoundIpneg(exp) {
+  const maskGbr = [
+    '%TF.FileFunction,Soldermask,Top*%',
+    '%TF.FilePolarity,Negative*%',
+    '%FSLAX46Y46*%',
+    '%MOMM*%',
+    '%ADD10C,1.5*%',
+    '%LPD*%',
+    'D10*',
+    'X5000000Y5000000D03*',
+    'M02*',
+  ].join('\n');
+
+  const compoundNegPlane = [
+    '%FSLAX46Y46*%',
+    '%MOMM*%',
+    '%IR0*IPNEG*OFA0.00000B0.00000*MIA0B0*SFA1.00000B1.00000*%',
+    '%ADD10C,2.0*%',
+    '%LPC*%',
+    'D10*',
+    'X10000000Y10000000D03*',
+    'M02*',
+  ].join('\n');
+
+  const res = await exp.parseGerberFile({
+    name: 'mask_and_compound',
+    isGerberSet: true,
+    files: [
+      makeMockFile('board-F_Mask.gts', maskGbr),
+      makeMockFile('board-In1_Plane.g1', compoundNegPlane),
+    ],
+  });
+
+  const mask = res.pcb.layers.find((l) => l.name === 'board-F_Mask');
+  const plane = res.pcb.layers.find((l) => l.name === 'board-In1_Plane');
+  assert.ok(mask, 'F_Mask layer must exist');
+  assert.strictEqual(mask.group, 'solder_mask');
+  assert.strictEqual(mask.polarity, 'P', 'KiCad negative-header solder mask opening file with no %LPC* must remain positive openings');
+  assert.strictEqual(mask.polarity_steps, undefined, 'opening-only solder mask must stay on direct positive path');
+  assert.strictEqual(mask.pads.length, 1);
+
+  assert.ok(plane, 'In1_Plane layer must exist');
+  assert.strictEqual(plane.polarity, 'N', 'compound RS-274X %IR0*IPNEG*...*% must set polarity to N');
+  assert.ok(Array.isArray(plane.polarity_steps) && plane.polarity_steps[0].polarity === 'N');
+
+  // Nested island (c.i === 1) inside hole (c.i === 0) must still vote for polygon net
+  const outer = [[0, 0], [30, 0], [30, 30], [0, 30]];
+  const hole = [[5, 5], [25, 5], [25, 25], [5, 25]];
+  const island = [[12, 12], [18, 12], [18, 18], [12, 18]];
+  const lyrNested = {
+    pads: [
+      [15, 15, 0, 0.5, 0.5, 0, 4, 0], // inside nested island
+      [8, 8, 0, 0.5, 0.5, 0, 9, 0],   // inside hole ring (outside island)
+      [8.5, 8, 0, 0.5, 0.5, 0, 9, 0],
+    ],
+    lines: [],
+    arcs: [],
+    polys: [{ n: 0, c: [{ i: 1, pts: outer }, { i: 0, pts: hole }, { i: 1, pts: island }] }],
+  };
+  exp.propagateCopperLayerNets([lyrNested]);
+  assert.strictEqual(lyrNested.polys[0].n, 4, 'pad on nested island inside hole must vote while hole-ring pads are excluded');
+
+  console.log('PASS: gerber-mask-compound-ipneg-and-nested-island');
+}
+
 (async () => {
   const exp = loadProcessorExports();
   await testOdbNegativePolarity(exp);
   await testIpc2581NegativeSet(exp);
   await testGerberLpcClearPolarity(exp);
   testNetVotingHoleAndClearStepExclusion(exp);
+  await testGerberMaskAndCompoundIpneg(exp);
   console.log('ALL COPPER POLARITY TESTS PASSED');
 })().catch((err) => {
   console.error(err);

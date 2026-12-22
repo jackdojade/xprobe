@@ -32,6 +32,7 @@ class CopperPolarityTests(unittest.TestCase):
         self.assertIn("PASS: ipc2581-negative-set", proc.stdout)
         self.assertIn("PASS: gerber-lpc-clear-polarity", proc.stdout)
         self.assertIn("PASS: net-voting-hole-and-clear-exclusion", proc.stdout)
+        self.assertIn("PASS: gerber-mask-compound-ipneg-and-nested-island", proc.stdout)
 
     def test_viewer_offscreen_compositing_and_void_hit_testing_hooks(self) -> None:
         html = viewer_builder.render_standalone_viewer_html(None, pwa=False)
