@@ -52,7 +52,7 @@ You can host the static PWA on Cloudflare Pages, Netlify, Vercel, or an internal
    - **Android (Chrome or Edge):** Tap **Install app** (or **Menu → Install app**).
    - **iPhone or iPad (Safari):** Tap **Share → Add to Home Screen**.
 
-The Service Worker caches all runtime files (`pdf.js`, `opencv.js`, `ar_engine.js`, `processor.js`, lazy-loaded `vendor/native_cad.js`, fonts, and icons) on the first load. After that, xprobe operates fully offline.
+On first load, the Service Worker precaches the core app shell (`index.html`, `app.js`, `processor.js`, `manifest.webmanifest`, fonts, icons, and license texts). Optional feature modules and guides — `pdf.js`, `opencv.js`, `ar_engine.js`, `vendor/native_cad.js`, and `./howto/mode-*.webp` — are cached lazily in a separate vendor cache on first use of PDF schematics, Live AR, native CAD, or How-to features (open each needed feature once while online before going offline). Turning **Settings → Automatic update checks → Off** unregisters the Service Worker to stop background `./sw.js` and `./version.json` requests, which also pauses PWA offline caching until re-enabled.
 
 ---
 
