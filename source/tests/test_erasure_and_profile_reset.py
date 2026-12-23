@@ -442,6 +442,473 @@ class ErasureAndDesktopProfileResetTests(unittest.TestCase):
                             f"Pre-flight symlink refusal must not delete sibling {other_target}",
                         )
 
+    def test_clear_local_data_wires_parse_cancellation_and_worker_termination(self) -> None:
+        html_inline = viewer_builder.render_standalone_viewer_html(None, pwa=False)
+        processor_js = (SOURCE_DIR / "vendor" / "processor.js").read_text(encoding="utf-8")
+
+        # UI cancellation token & AbortController wiring
+        self.assertIn("let parseSessionToken = 0;", html_inline)
+        self.assertIn("let activeParseAbortController = null;", html_inline)
+        self.assertIn("function cancelActiveDesignParse()", html_inline)
+        self.assertIn("window.__XPROBE_PROCESSOR__?.cancelActiveProcessing?.()", html_inline)
+        self.assertIn("proc.processDesignFilesOffline(filesToProcess, setProgress, { signal: abortController?.signal })", html_inline)
+        self.assertIn("dataset?.schematic?._pdfRuntime?.destroy?.()", html_inline)
+
+        # clearAllAppLocalData and clearDataBtn invoke cancelActiveDesignParse before clearing storage / dataset
+        clear_all_idx = html_inline.index("async function clearAllAppLocalData()")
+        clear_all_body = html_inline[clear_all_idx : clear_all_idx + 240]
+        self.assertIn("cancelActiveDesignParse();", clear_all_body)
+
+        clear_btn_idx = html_inline.index("clearDataBtn.addEventListener('click'")
+        clear_btn_body = html_inline[clear_btn_idx : clear_btn_idx + 300]
+        self.assertIn("cancelActiveDesignParse();", clear_btn_body)
+        self.assertLess(clear_btn_body.index("cancelActiveDesignParse();"), clear_btn_body.index("clearAllAppLocalData()"))
+
+        # processor.js exports cancelActiveProcessing and terminateActiveWorkers
+        self.assertIn("cancelActiveProcessing,", processor_js)
+        self.assertIn("terminateActiveWorkers,", processor_js)
+
+    def test_processor_worker_cancellation_fallback_and_opfs_abort_runtime(self) -> None:
+        processor_path = SOURCE_DIR / "vendor" / "processor.js"
+        node_script = r"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+const processorSrc = fs.readFileSync(process.argv[1], 'utf8');
+
+function createHarness() {
+  const workers = [];
+  class MockWorker {
+    constructor(url) {
+      this.url = url;
+      this.terminated = false;
+      this.messages = [];
+      this.onmessage = null;
+      this.onerror = null;
+      workers.push(this);
+    }
+    postMessage(msg) {
+      this.messages.push(msg);
+      if (typeof MockWorker.onPostMessage === 'function') {
+        MockWorker.onPostMessage(this, msg);
+      }
+    }
+    terminate() {
+      this.terminated = true;
+    }
+  }
+  MockWorker.onPostMessage = null;
+
+  const opfsLog = { getDirectoryCalls: 0, writes: [], closes: [], aborts: [] };
+  const makeMockOpfs = (onStep) => ({
+    async getDirectory() {
+      opfsLog.getDirectoryCalls++;
+      if (onStep) await onStep('getDirectory');
+      const makeDir = (path) => ({
+        async getDirectoryHandle(name) {
+          if (onStep) await onStep(`dir:${path}/${name}`);
+          return makeDir(`${path}/${name}`);
+        },
+        async getFileHandle(name) {
+          if (onStep) await onStep(`file:${path}/${name}`);
+          return {
+            async createWritable() {
+              if (onStep) await onStep(`writable:${path}/${name}`);
+              return {
+                async write(data) {
+                  opfsLog.writes.push(`${path}/${name}`);
+                  if (onStep) await onStep(`write:${path}/${name}`);
+                },
+                async close() {
+                  opfsLog.closes.push(`${path}/${name}`);
+                },
+                async abort() {
+                  opfsLog.aborts.push(`${path}/${name}`);
+                },
+              };
+            },
+          };
+        },
+      });
+      return makeDir('');
+    },
+  });
+
+  const sandbox = {
+    console,
+    setTimeout,
+    clearTimeout,
+    URL,
+    AbortController,
+    DOMException,
+    TextEncoder,
+    TextDecoder,
+    Uint8Array,
+    Uint16Array,
+    Uint32Array,
+    Int32Array,
+    Float32Array,
+    Float64Array,
+    ArrayBuffer,
+    DataView,
+    Map,
+    Set,
+    WeakMap,
+    Promise,
+    Math,
+    Date,
+    RegExp,
+    JSON,
+    Object,
+    Array,
+    Number,
+    String,
+    Boolean,
+    Error,
+    TypeError,
+    RangeError,
+    Worker: MockWorker,
+    location: { protocol: 'https:', href: 'https://xprobe.local/index.html' },
+    navigator: { storage: makeMockOpfs(null) },
+  };
+  sandbox.globalThis = sandbox;
+  sandbox.window = sandbox;
+  sandbox.self = sandbox;
+
+  vm.runInNewContext(processorSrc, sandbox, {
+    filename: 'processor.js',
+    importModuleDynamically: async () => {
+      return await import(
+        'data:text/javascript,' +
+        encodeURIComponent(
+          'export const GlobalWorkerOptions = {}; ' +
+          'export const OPS = { moveTo: 13, lineTo: 14, stroke: 20 }; ' +
+          'export function getDocument(...args) { return globalThis.__mockPdfGetDocument(...args); }'
+        )
+      );
+    },
+  });
+  return {
+    proc: sandbox.__XPROBE_PROCESSOR__,
+    workers,
+    MockWorker,
+    sandbox,
+    opfsLog,
+    setOpfsHook(fn) {
+      sandbox.navigator.storage = makeMockOpfs(fn);
+    },
+  };
+}
+
+function makeFile(name, text) {
+  const bytes = new TextEncoder().encode(text);
+  return {
+    name,
+    size: bytes.byteLength,
+    async arrayBuffer() {
+      return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    },
+    async text() {
+      return text;
+    },
+  };
+}
+
+const VALID_GENCAD = [
+  '$HEADER',
+  'GENCAD 1.4',
+  'UNITS MM',
+  '$ENDHEADER',
+  '$BOARD',
+  'LINE 0 0 10 0',
+  'LINE 10 0 10 10',
+  'LINE 10 10 0 10',
+  'LINE 0 10 0 0',
+  '$ENDBOARD',
+  '$PADS',
+  'PAD P1 ROUND 1',
+  '$ENDPADS',
+  '$SHAPES',
+  'SHAPE S1',
+  'PIN 1 P1 0 0 TOP 0 0',
+  '$ENDSHAPES',
+  '$COMPONENTS',
+  'COMPONENT U1',
+  'SHAPE S1 0 0',
+  'PLACE 5 5',
+  'LAYER TOP',
+  'ROTATION 0',
+  '$ENDCOMPONENTS',
+  '$SIGNALS',
+  'SIGNAL VCC_SECRET_BOARD',
+  'NODE U1 1',
+  '$ENDSIGNALS',
+].join('\n');
+
+const VALID_EDIF = `(edif confidential_board
+  (edifVersion 2 0 0)
+  (edifLevel 0)
+  (keywordMap (keywordLevel 0))
+  (library LIB
+    (edifLevel 0)
+    (technology (numberDefinition))
+    (cell IC (cellType GENERIC)
+      (view NET (viewType NETLIST)
+        (interface (port P1 (direction INPUT)))
+      )
+    )
+  )
+  (design TOP
+    (cellRef TOP (libraryRef LIB))
+  )
+)`;
+
+const VALID_ASCII_STL = [
+  'solid board_3d',
+  '  facet normal 0 0 1',
+  '    outer loop',
+  '      vertex 0 0 0',
+  '      vertex 10 0 0',
+  '      vertex 0 10 0',
+  '    endloop',
+  '  endfacet',
+  'endsolid board_3d',
+].join('\n');
+
+(async () => {
+  // 1. In-flight worker cancellation race across parseFab, parseNetlist, parse3d
+  {
+    const { proc, workers, MockWorker } = createHarness();
+    const ac = new AbortController();
+    const dispatchedCmds = [];
+    let allDispatched;
+    const waitAll = new Promise((r) => { allDispatched = r; });
+
+    MockWorker.onPostMessage = (w, msg) => {
+      dispatchedCmds.push(msg.cmd);
+      if (dispatchedCmds.length === 3) allDispatched();
+    };
+
+    let progressAfterCancel = 0;
+    let cancelledFlag = false;
+    const parsePromise = proc.processDesignFilesOffline(
+      {
+        odb: makeFile('confidential_board.cad', VALID_GENCAD),
+        netlist: makeFile('confidential_board.edf', VALID_EDIF),
+        model3d: makeFile('confidential_board.stl', VALID_ASCII_STL),
+      },
+      () => { if (cancelledFlag) progressAfterCancel++; },
+      { signal: ac.signal }
+    );
+
+    await waitAll;
+    assert.equal(workers.length, 3, 'Expected 3 in-flight workers (parseFab, parseNetlist, parse3d)');
+    assert.equal(workers.filter((w) => !w.terminated).length, 3);
+
+    // Simulate Clear Local Data: abort signal + cancelActiveProcessing()
+    cancelledFlag = true;
+    ac.abort();
+    const cancelRes = proc.cancelActiveProcessing();
+    assert.equal(cancelRes.cancelled, true);
+
+    // Every worker must be terminated immediately
+    assert.equal(workers.filter((w) => !w.terminated).length, 0, 'All active workers must be terminated');
+
+    // Even if a rogue worker tries to post a late result, processDesignFilesOffline must reject with AbortError
+    for (const w of workers) {
+      if (w.onmessage && w.messages[0]) {
+        w.onmessage({ data: { id: w.messages[0].id, ok: true, result: { pcb: { components: [{ refdes: 'U1' }] } } } });
+      }
+    }
+
+    await assert.rejects(parsePromise, (err) => err && err.name === 'AbortError');
+    assert.equal(progressAfterCancel, 0, 'No progress updates should fire after cancellation');
+  }
+
+  // 2. Legacy caller (no opts.signal) cancelled via cancelActiveProcessing()
+  {
+    const { proc, workers, MockWorker } = createHarness();
+    let dispatched;
+    const waitDispatched = new Promise((r) => { dispatched = r; });
+    MockWorker.onPostMessage = () => dispatched();
+
+    const p = proc.processDesignFilesOffline({
+      odb: makeFile('secret_step.cad', VALID_GENCAD),
+    });
+    await waitDispatched;
+    assert.equal(workers.length, 1);
+    const res = proc.cancelActiveProcessing();
+    assert.equal(res.terminatedWorkers, 1);
+    assert.equal(workers[0].terminated, true);
+    await assert.rejects(p, (err) => err && err.name === 'AbortError');
+  }
+
+  // 3. parseFabricationStepWithWorker cancellation must not fall back to main thread
+  {
+    const { proc, workers, MockWorker } = createHarness();
+    const ac = new AbortController();
+    let dispatched;
+    const waitDispatched = new Promise((r) => { dispatched = r; });
+    MockWorker.onPostMessage = () => dispatched();
+
+    // Use invalid content so main-thread parseFabricationFile would throw a non-AbortError if reached
+    const p = proc.parseFabricationStepWithWorker(
+      makeFile('board.cad', 'NOT_A_VALID_FABRICATION_FILE'),
+      'pcb',
+      { signal: ac.signal }
+    );
+    await waitDispatched;
+    assert.equal(workers.length, 1);
+    ac.abort();
+    assert.equal(workers[0].terminated, true);
+    await assert.rejects(p, (err) => err && err.name === 'AbortError');
+  }
+
+  // 4. analyzeWorker cancellation inside processSchematicPdf must terminate worker & destroy doc without main-thread fallback
+  {
+    const { proc, workers, MockWorker } = createHarness();
+    let docDestroyed = false;
+    globalThis.__mockPdfGetDocument = () => ({
+      promise: Promise.resolve({
+        numPages: 1,
+        async getPage() {
+          return {
+            getViewport() { return { width: 100, height: 100, transform: [1, 0, 0, -1, 0, 100] }; },
+            async getTextContent() { return { items: [{ str: 'U1', transform: [1, 0, 0, 1, 10, 10], width: 10, height: 5 }] }; },
+            async getOperatorList() { return { fnArray: [], argsArray: [] }; },
+            cleanup() {},
+          };
+        },
+        destroy() { docDestroyed = true; },
+      }),
+    });
+
+    const ac = new AbortController();
+    let analyzeStarted;
+    const waitAnalyze = new Promise((r) => { analyzeStarted = r; });
+
+    MockWorker.onPostMessage = (w, msg) => {
+      if (msg.cmd === 'parseFab') {
+        w.onmessage({
+          data: {
+            id: msg.id,
+            ok: true,
+            result: {
+              pcb: {
+                source: 'b.cad',
+                bbox: [0, 0, 10, 10],
+                profile: [],
+                nets: ['$NONE$', 'VCC_SECRET_BOARD'],
+                layers: [],
+                components: [{ refdes: 'U1', x: 5, y: 5, bbox: [4, 4, 6, 6], side: 'top', pins: [{ pin: '1', net: 'VCC_SECRET_BOARD' }] }],
+              },
+              odbBom: {},
+            },
+          },
+        });
+      } else if (msg.cmd === 'initSchContext') {
+        w.onmessage({ data: { id: msg.id, ok: true, result: { ok: true } } });
+      } else if (msg.cmd === 'analyzePage') {
+        analyzeStarted();
+      }
+    };
+
+    const p = proc.processDesignFilesOffline(
+      {
+        sch: makeFile('confidential_sch.pdf', '%PDF-1.4\n'),
+        odb: makeFile('confidential_board.cad', VALID_GENCAD),
+      },
+      null,
+      { signal: ac.signal }
+    );
+
+    await waitAnalyze;
+    const analyzeWorkers = workers.filter((w) => w.messages.some((m) => m.cmd === 'analyzePage'));
+    assert.equal(analyzeWorkers.length, 1);
+    assert.equal(analyzeWorkers[0].terminated, false);
+
+    ac.abort();
+    assert.equal(analyzeWorkers[0].terminated, true, 'analyzeWorker must be terminated on abort');
+    await assert.rejects(p, (err) => err && err.name === 'AbortError');
+    assert.equal(docDestroyed, true, 'PDF document must be destroyed on abort');
+  }
+
+  // 5. Genuine worker onerror (uncancelled) must still fall back to main-thread parsing
+  {
+    const { proc, workers, MockWorker } = createHarness();
+    MockWorker.onPostMessage = (w) => {
+      setTimeout(() => {
+        if (!w.terminated && w.onerror) {
+          w.onerror(new Error('Simulated CSP/worker crash'));
+        }
+      }, 0);
+    };
+
+    const dataset = await proc.processDesignFilesOffline({
+      odb: makeFile('fallback_board.cad', VALID_GENCAD),
+      model3d: makeFile('fallback_board.stl', VALID_ASCII_STL),
+    });
+    assert.equal(workers.length, 2);
+    assert.ok(dataset && dataset.pcb, 'Dataset should load via main-thread fallback');
+    assert.equal(dataset.pcb.components.length, 1);
+    assert.equal(dataset.pcb.components[0].refdes, 'U1');
+    assert.ok(dataset.model3d && dataset.model3d.stats.triangles === 1);
+  }
+
+  // 6. saveProcessedToDerived with { persistOpfs: true, signal } aborts before and during OPFS writes
+  {
+    const { proc, opfsLog, setOpfsHook } = createHarness();
+    const dummyDataset = { design_id: 'SECRET_BOARD', schematic: { pages: [] } };
+
+    // 6a. Pre-aborted signal must not touch OPFS at all
+    const preAborted = new AbortController();
+    preAborted.abort();
+    await assert.rejects(
+      proc.saveProcessedToDerived(dummyDataset, [], { persistOpfs: true, signal: preAborted.signal }),
+      (err) => err && err.name === 'AbortError'
+    );
+    assert.equal(opfsLog.getDirectoryCalls, 0);
+    assert.equal(opfsLog.writes.length, 0);
+
+    // 6b. Signal aborted mid-write must abort writable stream and stop further page blob writes
+    const midAbort = new AbortController();
+    setOpfsHook(async (step) => {
+      if (step.startsWith('writable:')) {
+        midAbort.abort();
+      }
+    });
+    await assert.rejects(
+      proc.saveProcessedToDerived(
+        dummyDataset,
+        [{ filename: 'page-01.png', blob: new Uint8Array([1, 2, 3]) }],
+        { persistOpfs: true, signal: midAbort.signal }
+      ),
+      (err) => err && err.name === 'AbortError'
+    );
+    assert.equal(opfsLog.writes.length, 0, 'No OPFS write should commit after mid-flight abort');
+    assert.equal(opfsLog.closes.length, 0, 'No OPFS file should close after mid-flight abort');
+    assert.equal(opfsLog.aborts.length, 1, 'Open writable stream should be aborted');
+  }
+
+  console.log('ALL_PROCESSOR_CANCELLATION_TESTS_PASSED');
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+        res = subprocess.run(
+            ["node", "--experimental-vm-modules", "-e", node_script, str(processor_path)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(
+            res.returncode,
+            0,
+            f"Node worker cancellation runtime test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}",
+        )
+        self.assertIn("ALL_PROCESSOR_CANCELLATION_TESTS_PASSED", res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
