@@ -22,6 +22,30 @@ CROSSPROBE_CSS = r"""
   white-space: nowrap;
   border: 0;
 }
+.sr-only-focusable:focus,
+.sr-only-focusable:focus-visible {
+  position: fixed;
+  top: 8px;
+  left: 8px;
+  z-index: 10000;
+  width: auto;
+  height: auto;
+  padding: 8px 14px;
+  margin: 0;
+  overflow: visible;
+  clip: auto;
+  clip-path: none;
+  white-space: normal;
+  border-radius: 8px;
+  background: var(--gem-surface, #1E1F20);
+  color: var(--gem-ink, #E3E3E3);
+  border: 1px solid var(--gem-accent, #A8C7FA);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+  font: 600 13px/1.3 var(--gem-font-ui, system-ui, sans-serif);
+  text-decoration: none;
+  outline: 2px solid var(--gem-accent, #A8C7FA);
+  outline-offset: 2px;
+}
 .cp-workspace,
 .cp-workspace * {
   box-sizing: border-box;
@@ -20468,6 +20492,38 @@ __PWA_HEAD_TAGS__
       color: var(--gem-ink);
       border-bottom-color: var(--gem-ink);
     }
+    .gem-docs-nav {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px 7px;
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px solid var(--gem-border);
+      font-family: var(--font-sans);
+      font-size: 11px;
+      line-height: 1.4;
+      color: var(--gem-muted);
+    }
+    .gem-docs-nav-lbl {
+      font-weight: 600;
+      color: var(--gem-ink);
+      opacity: 0.85;
+      margin-right: 2px;
+    }
+    .gem-docs-nav a {
+      color: var(--gem-muted);
+      text-decoration: none;
+      border-bottom: 1px dotted transparent;
+      transition: color 0.14s, border-color 0.14s;
+    }
+    .gem-docs-nav a:hover {
+      color: var(--gem-ring);
+      border-bottom-color: var(--gem-ring);
+    }
+    .gem-docs-nav-sep {
+      opacity: 0.45;
+    }
     .gem-ver-badge {
       display: inline-flex;
       align-items: center;
@@ -22667,6 +22723,7 @@ __PWA_HEAD_TAGS__
   </style>
 </head>
 <body class="cp-fullwidth">
+<a href="#panel-cross-probe" class="sr-only sr-only-focusable">Skip to main content</a>
 <div class="gem-shell">
   <header class="gem-topbar" id="gem-topbar" aria-label="Viewer Toolbar">
     <button type="button" class="gem-topbar-menu-btn" id="gem-topbar-menu-btn" aria-label="Open sidebar" aria-expanded="false">
@@ -22931,6 +22988,7 @@ __PWA_HEAD_TAGS__
   </aside>
 
   <main class="wrap gem-main">
+    <h1 class="sr-only">xprobe — Offline Schematic, PCB, 3D &amp; Live AR Cross-Probe Viewer</h1>
 __CROSSPROBE_PANEL_HTML__
   </main>
 </div>
@@ -22974,6 +23032,7 @@ __CROSSPROBE_PANEL_HTML__
         </div>
       </div>
 
+      __PWA_DOCS_NAV__
       <div class="gem-credits">
         <span class="gem-credits-block">
           <span class="gem-ver-badge">v__APP_VERSION__</span>
@@ -23604,6 +23663,7 @@ __CROSSPROBE_PANEL_HTML__
 <div id="xprobe-live-polite" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
 <div id="xprobe-live-assertive" class="sr-only" role="alert" aria-live="assertive" aria-atomic="true"></div>
 
+__PWA_NOSCRIPT_FALLBACK__
 __VIEWER_SCRIPTS__
 </body>
 </html>

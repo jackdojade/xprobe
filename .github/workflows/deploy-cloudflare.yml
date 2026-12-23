@@ -113,11 +113,19 @@ jobs:
                   "$OUT_DIR/README.md"
           fi
 
-          for req in index.html app.js processor.js sw.js version.json manifest.webmanifest _headers; do
+          for req in index.html index.md app.js processor.js sw.js version.json manifest.webmanifest _headers robots.txt sitemap.xml llms.txt llms-full.txt; do
             if [ ! -f "$OUT_DIR/$req" ]; then
               echo "::error::Missing required PWA file in bundle: $req"
               exit 1
             fi
+          done
+          for slug in formats kicad-viewer odb-ipc2581-viewer gerber-viewer 3d-live-ar faq; do
+            for fname in index.html index.md; do
+              if [ ! -f "$OUT_DIR/$slug/$fname" ]; then
+                echo "::error::Missing required static guide file: $slug/$fname"
+                exit 1
+              fi
+            done
           done
 
           if find "$OUT_DIR" \( -name "*.jks" -o -name ".env*" -o -name "*.key" -o -name "*.pem" \) | grep -q .; then
@@ -136,11 +144,29 @@ jobs:
           import json, os, pathlib
           cfg = {
               "name": os.environ["CLOUDFLARE_PROJECT_NAME"],
+              "main": str(pathlib.Path("source/cf_worker.js").resolve()),
               "compatibility_date": "2026-12-18",
               "workers_dev": False,
               "keep_vars": True,
               "assets": {
                   "directory": str(pathlib.Path(os.environ["RUNNER_TEMP"]) / "xprobe-web"),
+                  "binding": "ASSETS",
+                  "run_worker_first": [
+                      "/",
+                      "/index.html",
+                      "/formats",
+                      "/formats/*",
+                      "/kicad-viewer",
+                      "/kicad-viewer/*",
+                      "/odb-ipc2581-viewer",
+                      "/odb-ipc2581-viewer/*",
+                      "/gerber-viewer",
+                      "/gerber-viewer/*",
+                      "/3d-live-ar",
+                      "/3d-live-ar/*",
+                      "/faq",
+                      "/faq/*",
+                  ],
               },
           }
           out_path = pathlib.Path(os.environ["RUNNER_TEMP"]) / "wrangler.json"

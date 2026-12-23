@@ -671,28 +671,36 @@ class PwaSeoAndAeoTests(unittest.TestCase):
     def test_pwa_html_includes_seo_og_twitter_and_json_ld(self) -> None:
         html = viewer_builder.render_standalone_viewer_html(None, pwa=True, version="1.16.0")
         self.assertIn('<meta name="description" content="', html)
+        desc_match = re.search(r'<meta name="description" content="([^"]*)" />', html)
+        self.assertIsNotNone(desc_match)
+        self.assertGreaterEqual(len(desc_match.group(1)), 50)
+        self.assertLessEqual(len(desc_match.group(1)), 160)
         self.assertIn('<meta name="robots" content="index, follow" />', html)
         self.assertIn('<link rel="canonical" href="https://xprobe.jackdojade.top/" />', html)
+        self.assertIn('<link rel="alternate" type="text/plain" href="./llms.txt" title="LLM summary" />', html)
         self.assertIn('<meta property="og:type" content="website" />', html)
         self.assertIn('<meta property="og:site_name" content="xprobe" />', html)
         self.assertIn('<meta property="og:url" content="https://xprobe.jackdojade.top/" />', html)
         self.assertIn(
-            '<meta property="og:image" content="https://xprobe.jackdojade.top/howto/mode-cross-probe.webp" />',
+            '<meta property="og:image" content="https://xprobe.jackdojade.top/icons/og-preview.png" />',
             html,
         )
+        self.assertIn('<meta property="og:image:type" content="image/png" />', html)
+        self.assertIn('<meta property="og:image:width" content="1200" />', html)
+        self.assertIn('<meta property="og:image:height" content="630" />', html)
         self.assertIn('<meta name="twitter:card" content="summary_large_image" />', html)
         self.assertIn(
-            '<meta name="twitter:image" content="https://xprobe.jackdojade.top/howto/mode-cross-probe.webp" />',
+            '<meta name="twitter:image" content="https://xprobe.jackdojade.top/icons/og-preview.png" />',
             html,
         )
 
-        m = re.search(
+        ld_blocks = re.findall(
             r'<script\s+type="application/ld\+json">([\s\S]*?)</script>',
             html,
             flags=re.IGNORECASE,
         )
-        self.assertIsNotNone(m, "Expected JSON-LD structured data block in PWA index.html")
-        data = json.loads(m.group(1))
+        self.assertGreaterEqual(len(ld_blocks), 2, "Expected SoftwareApplication and FAQPage JSON-LD blocks")
+        data = json.loads(ld_blocks[0])
         self.assertEqual(data["@context"], "https://schema.org")
         self.assertIn("SoftwareApplication", data["@type"])
         self.assertEqual(data["name"], "xprobe")
@@ -703,11 +711,30 @@ class PwaSeoAndAeoTests(unittest.TestCase):
         self.assertTrue(data["isAccessibleForFree"])
         self.assertEqual(len(data["screenshot"]), 5)
 
+        faq = json.loads(ld_blocks[1])
+        self.assertEqual(faq["@context"], "https://schema.org")
+        self.assertEqual(faq["@type"], "FAQPage")
+        self.assertGreaterEqual(len(faq["mainEntity"]), 4)
+
+        self.assertIn('<a href="#panel-cross-probe" class="sr-only sr-only-focusable">Skip to main content</a>', html)
+        h1_matches = re.findall(r"<h1\b[^>]*>[\s\S]*?</h1>", html, flags=re.IGNORECASE)
+        self.assertEqual(len(h1_matches), 1, f"Expected exactly one <h1> in PWA HTML, found {len(h1_matches)}")
+        self.assertIn('<h1 class="sr-only">xprobe', h1_matches[0])
+        self.assertIn("<noscript>", html)
+        self.assertIn("<h2>xprobe (v1.16.0)", html)
+        self.assertIn("https://xprobe.jackdojade.top/llms.txt", html)
+        self.assertIn('<link rel="alternate" type="text/markdown" href="./index.md" title="Markdown version" />', html)
+        self.assertIn('<nav class="gem-docs-nav" aria-label="Documentation guides">', html)
+        for slug in ("formats", "kicad-viewer", "odb-ipc2581-viewer", "gerber-viewer", "3d-live-ar", "faq"):
+            self.assertIn(f'href="./{slug}/"', html)
+
     def test_non_pwa_html_omits_pwa_seo_head_tags(self) -> None:
         html = viewer_builder.render_standalone_viewer_html({"project": "test"}, pwa=False)
         self.assertNotIn('rel="canonical"', html)
         self.assertNotIn('application/ld+json', html)
         self.assertNotIn('property="og:url"', html)
+        self.assertNotIn("<noscript>", html)
+        self.assertNotIn('class="gem-docs-nav"', html)
 
     def test_write_standalone_pwa_emits_robots_sitemap_and_llms_txt(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -744,14 +771,141 @@ class PwaSeoAndAeoTests(unittest.TestCase):
             self.assertIn("'/robots.txt'", sw_js)
             self.assertIn("'/sitemap.xml'", sw_js)
             self.assertIn("'/llms.txt'", sw_js)
+            self.assertIn("'/llms-full.txt'", sw_js)
+            self.assertIn("'.md'", sw_js)
+            self.assertIn("kicad-viewer", sw_js)
 
-            # Web deployment package must include all three SEO/AEO files
+            # Static subpages, Markdown mirrors, and llms-full.txt (Phase 3 & 4)
+            expected_slugs = (
+                "formats",
+                "kicad-viewer",
+                "odb-ipc2581-viewer",
+                "gerber-viewer",
+                "3d-live-ar",
+                "faq",
+            )
+            root_md = (out_dir / "index.md").read_text(encoding="utf-8")
+            self.assertIn("# xprobe (v1.16.0)", root_md)
+            llms_full = (out_dir / "llms-full.txt").read_text(encoding="utf-8")
+            self.assertIn("# xprobe v1.16.0 — Full Reference", llms_full)
+            self.assertIn("## Keyboard Shortcuts", llms_full)
+            self.assertIn("https://xprobe.jackdojade.top/llms-full.txt", llms)
+
+            for slug in expected_slugs:
+                self.assertIn(f"https://xprobe.jackdojade.top/{slug}/", locs)
+                self.assertIn(f"https://xprobe.jackdojade.top/{slug}/", llms)
+                self.assertIn(f"https://xprobe.jackdojade.top/{slug}/index.md", llms)
+
+                page_html = (out_dir / slug / "index.html").read_text(encoding="utf-8")
+                title_match = re.search(r"<title>([^<]+)</title>", page_html)
+                self.assertIsNotNone(title_match)
+                self.assertGreaterEqual(len(title_match.group(1)), 10)
+                self.assertLessEqual(len(title_match.group(1)), 65)
+
+                desc_match = re.search(r'<meta name="description" content="([^"]*)" />', page_html)
+                self.assertIsNotNone(desc_match)
+                self.assertGreaterEqual(len(desc_match.group(1)), 50)
+                self.assertLessEqual(len(desc_match.group(1)), 160)
+
+                h1_matches = re.findall(r"<h1\b[^>]*>[\s\S]*?</h1>", page_html, flags=re.IGNORECASE)
+                self.assertEqual(len(h1_matches), 1, f"Expected 1 <h1> in /{slug}/")
+                self.assertIn(f'<link rel="canonical" href="https://xprobe.jackdojade.top/{slug}/" />', page_html)
+                self.assertIn('<link rel="alternate" type="text/markdown" href="./index.md" title="Markdown version" />', page_html)
+                self.assertIn('class="xprobe-wordmark"', page_html)
+                self.assertNotIn("<script src=", page_html)
+                self.assertIn('href="../"', page_html)
+
+                ld_blocks = re.findall(
+                    r'<script\s+type="application/ld\+json">([\s\S]*?)</script>',
+                    page_html,
+                    flags=re.IGNORECASE,
+                )
+                self.assertGreaterEqual(len(ld_blocks), 3 if slug == "faq" else 2)
+                for block in ld_blocks:
+                    json.loads(block)
+
+                page_md = (out_dir / slug / "index.md").read_text(encoding="utf-8")
+                self.assertTrue(page_md.startswith("# "))
+                self.assertIn(f"https://xprobe.jackdojade.top/{slug}/", page_md)
+
+            # Web deployment package must include all SEO/AEO files, static guides, and Markdown mirrors
+            self.assertTrue((out_dir / "icons" / "og-preview.png").is_file())
             zip_path = viewer_builder._write_web_deployment_package(out_dir, base / "web.zip", version="1.16.0")
             with zipfile.ZipFile(zip_path, "r") as zf:
                 names = set(zf.namelist())
                 self.assertIn("robots.txt", names)
                 self.assertIn("sitemap.xml", names)
                 self.assertIn("llms.txt", names)
+                self.assertIn("llms-full.txt", names)
+                self.assertIn("index.md", names)
+                for slug in expected_slugs:
+                    self.assertIn(f"{slug}/index.html", names)
+                    self.assertIn(f"{slug}/index.md", names)
+
+    def test_cf_worker_markdown_content_negotiation(self) -> None:
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("node is not available")
+        worker_path = (viewer_builder.SOURCE_DIR / "cf_worker.js").resolve()
+        self.assertTrue(worker_path.is_file())
+        script = f"""
+import assert from 'node:assert/strict';
+import worker, {{ prefersMarkdown, markdownMirrorPath }} from {json.dumps(worker_path.as_uri())};
+
+assert.equal(prefersMarkdown('text/markdown'), true);
+assert.equal(prefersMarkdown('text/markdown, text/html;q=0.8'), true);
+assert.equal(prefersMarkdown('text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'), false);
+assert.equal(prefersMarkdown('text/html;q=0.9, text/markdown;q=0.5'), false);
+assert.equal(prefersMarkdown(''), false);
+assert.equal(markdownMirrorPath('/'), '/index.md');
+assert.equal(markdownMirrorPath('/formats/'), '/formats/index.md');
+assert.equal(markdownMirrorPath('/kicad-viewer'), '/kicad-viewer/index.md');
+assert.equal(markdownMirrorPath('/app.js'), null);
+
+const env = {{
+  ASSETS: {{
+    async fetch(req) {{
+      const u = new URL(req.url);
+      if (u.pathname.endsWith('.md')) {{
+        return new Response('# md ' + u.pathname, {{
+          status: 200,
+          headers: {{ 'Content-Type': 'text/plain', 'X-Content-Type-Options': 'nosniff' }},
+        }});
+      }}
+      return new Response('<html>' + u.pathname + '</html>', {{
+        status: 200,
+        headers: {{ 'Content-Type': 'text/html; charset=utf-8' }},
+      }});
+    }},
+  }},
+}};
+
+const mdResp = await worker.fetch(new Request('https://xprobe.jackdojade.top/formats/', {{
+  headers: {{ Accept: 'text/markdown' }},
+}}), env);
+assert.equal(mdResp.status, 200);
+assert.equal(mdResp.headers.get('Content-Type'), 'text/markdown; charset=utf-8');
+assert.equal(mdResp.headers.get('Vary'), 'Accept');
+assert.equal(mdResp.headers.get('X-Content-Type-Options'), 'nosniff');
+assert.equal(await mdResp.text(), '# md /formats/index.md');
+
+const htmlResp = await worker.fetch(new Request('https://xprobe.jackdojade.top/formats/', {{
+  headers: {{ Accept: 'text/html,application/xhtml+xml' }},
+}}), env);
+assert.equal(htmlResp.status, 200);
+assert.equal(htmlResp.headers.get('Content-Type'), 'text/html; charset=utf-8');
+assert.equal(htmlResp.headers.get('Vary'), 'Accept');
+assert.equal(await htmlResp.text(), '<html>/formats/</html>');
+console.log('WORKER_OK');
+"""
+        proc = subprocess.run(
+            [node_bin, "--input-type=module", "-e", script],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr or proc.stdout)
+        self.assertIn("WORKER_OK", proc.stdout)
 
 
 if __name__ == "__main__":

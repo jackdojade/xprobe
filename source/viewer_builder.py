@@ -47,6 +47,15 @@ THIRD_PARTY_LICENSES_PATH = REPO_ROOT / "THIRD_PARTY_LICENSES.txt"
 if str(SOURCE_DIR) not in sys.path:
     sys.path.insert(0, str(SOURCE_DIR))
 
+from seo_pages import (  # noqa: E402
+    SEO_PAGES,
+    SEO_PAGE_SLUGS,
+    render_llms_full_txt,
+    render_pwa_docs_nav_html,
+    render_root_markdown,
+    render_seo_page_html,
+    render_seo_page_markdown,
+)
 from viewer_ui import (  # noqa: E402
     CROSSPROBE_CSS,
     CROSSPROBE_JS,
@@ -106,8 +115,8 @@ def _load_local_env() -> dict[str, str]:
 
 
 _PWA_META_DESCRIPTION = (
-    "Free offline Schematic, PCB, 3D model, and Live AR cross-probe viewer for KiCad, EAGLE, "
-    "EasyEDA, OrCAD, Allegro, VisECAD, ODB++, IPC-2581, GenCAD, and Gerber. Runs 100% locally in your browser."
+    "Free offline Schematic, PCB, 3D, and Live AR cross-probe viewer for KiCad, EAGLE, "
+    "EasyEDA, OrCAD, Allegro, ODB++, IPC-2581, and Gerber. 100% local PWA."
 )
 
 _PWA_HOWTO_IMAGES: tuple[tuple[str, str, str], ...] = (
@@ -182,24 +191,126 @@ def _pwa_json_ld(version: str = APP_VERSION, site_url: str = PUBLIC_SITE_URL) ->
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
 
 
+def _pwa_faq_json_ld() -> str:
+    payload = {
+        "@context": "https://schema.org",
+        "@type": "FAQPage",
+        "mainEntity": [
+            {
+                "@type": "Question",
+                "name": "What schematic and PCB file formats does xprobe support?",
+                "acceptedAnswer": {
+                    "@type": "Answer",
+                    "text": (
+                        "xprobe opens native CAD files from KiCad 4-10, EAGLE and Fusion XML, EasyEDA, "
+                        "Cadence OrCAD Capture (.DSN), Cadence Allegro v16 (.brd, .mcm, .dra), Specctra (.dsn), "
+                        "and Siemens VisECAD (*_SCH.ccz, *_PCB.ccz). It also opens standard CAD exports "
+                        "(Schematic PDF, ODB++, IPC-2581, GenCAD, Gerber/Excellon, BOM spreadsheets, and netlists) "
+                        "and 3D models (STEP, GLB, glTF, STL, PLY, VRML, U3D, 3D PDF, BREP, XAO, and IDF EMN/EMP)."
+                    ),
+                },
+            },
+            {
+                "@type": "Question",
+                "name": "Does xprobe upload my PCB or schematic files to a cloud server?",
+                "acceptedAnswer": {
+                    "@type": "Answer",
+                    "text": (
+                        "No. xprobe parses, renders, tracks camera frames, and cross-probes all design files "
+                        "locally in your device memory (RAM). No design file, BOM, netlist, or camera frame "
+                        "is uploaded to a remote server."
+                    ),
+                },
+            },
+            {
+                "@type": "Question",
+                "name": "Can I install and use xprobe completely offline?",
+                "acceptedAnswer": {
+                    "@type": "Answer",
+                    "text": (
+                        "Yes. You can install xprobe as an offline Progressive Web App (PWA) from your browser, "
+                        "or download standalone single-file offline installers for macOS (.dmg), Windows (.vbs), "
+                        "Linux (.sh), Android (.apk), and iOS/iPadOS (.mobileconfig) from GitHub Releases."
+                    ),
+                },
+            },
+            {
+                "@type": "Question",
+                "name": "Is xprobe free and open source?",
+                "acceptedAnswer": {
+                    "@type": "Answer",
+                    "text": (
+                        "Yes. xprobe is free and open-source software licensed under the Apache License, Version 2.0, "
+                        "with full source code available on GitHub at https://github.com/jackdojade/xprobe."
+                    ),
+                },
+            },
+        ],
+    }
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
+
+
+def _pwa_noscript_fallback(version: str = APP_VERSION, site_url: str = PUBLIC_SITE_URL) -> str:
+    base = site_url.rstrip("/")
+    ver_escaped = html_escape(version)
+    return f"""<noscript>
+  <article style="max-width:860px;margin:24px auto;padding:24px;font-family:system-ui,sans-serif;line-height:1.6;color:#E3E3E3;background:#1E1F20;border:1px solid #444746;border-radius:12px;">
+    <h2>xprobe (v{ver_escaped}) — Offline Schematic, PCB, 3D &amp; Live AR Cross-Probe Viewer</h2>
+    <p>xprobe is a free, open-source (Apache-2.0) offline Schematic, PCB, 3D model, and Live AR cross-probing application for hardware engineers. Enable JavaScript to launch the interactive viewer. All file parsing, rendering, camera tracking, and cross-probing run locally in device memory with zero cloud uploads.</p>
+    <h3>Supported File Formats</h3>
+    <ul>
+      <li><strong>Native CAD:</strong> KiCad 6–10 (.kicad_sch, .kicad_pcb), legacy KiCad 4/5 (.sch, .lib, -cache.lib, .kicad_pcb), EAGLE / Fusion XML (.sch, .brd), EasyEDA (.esch, .epcb), Cadence OrCAD Capture (.DSN), Cadence Allegro v16 (.brd, .mcm, .dra), Specctra (.dsn), and Siemens VisECAD (*_SCH.ccz, *_PCB.ccz).</li>
+      <li><strong>Standard CAD Exports:</strong> Schematic PDF, ODB++, IPC-2581, GenCAD, Gerber / Excellon, Pick-and-Place, BOM (.xlsx, .csv, .tsv), and netlists.</li>
+      <li><strong>3D Models:</strong> STEP (.step, .stpz), GLB, glTF, STL, PLY, VRML (.wrl), U3D, 3D PDF, BREP, XAO, and IDF (.emn/.emp).</li>
+    </ul>
+    <h3>Core Features</h3>
+    <ul>
+      <li><strong>Schematic &lt;-&gt; PCB Cross-Probing:</strong> Select any component, pin, or net to highlight and jump between schematic sheets and PCB layout.</li>
+      <li><strong>WebGL2 3D Viewer &amp; Offline Live AR:</strong> Inspect 3D PCB assemblies and align live camera overlays on physical boards with offline OpenCV.js.</li>
+      <li><strong>Offline Desktop &amp; Mobile Installers:</strong> Install as a browser PWA or download standalone installers for macOS, Windows, Linux, Android, and iOS/iPadOS.</li>
+    </ul>
+    <h3>Resources</h3>
+    <ul>
+      <li><a href="{base}/formats/" style="color:#A8C7FA;">Supported PCB &amp; Schematic Formats</a></li>
+      <li><a href="{base}/kicad-viewer/" style="color:#A8C7FA;">Offline KiCad 4–10 Viewer</a></li>
+      <li><a href="{base}/odb-ipc2581-viewer/" style="color:#A8C7FA;">Free Offline ODB++ &amp; IPC-2581 Viewer</a></li>
+      <li><a href="{base}/gerber-viewer/" style="color:#A8C7FA;">Private Offline Gerber &amp; Excellon Viewer</a></li>
+      <li><a href="{base}/3d-live-ar/" style="color:#A8C7FA;">WebGL2 3D PCB Viewer &amp; Offline Live AR</a></li>
+      <li><a href="{base}/faq/" style="color:#A8C7FA;">FAQ, Privacy &amp; Offline Installers</a></li>
+      <li><a href="{PUBLIC_REPO_URL}" style="color:#A8C7FA;">GitHub Repository</a></li>
+      <li><a href="{PUBLIC_REPO_URL}/releases" style="color:#A8C7FA;">Offline Installers (GitHub Releases)</a></li>
+      <li><a href="{base}/llms.txt" style="color:#A8C7FA;">LLM Summary (llms.txt)</a></li>
+      <li><a href="{base}/llms-full.txt" style="color:#A8C7FA;">Full LLM Reference (llms-full.txt)</a></li>
+      <li><a href="{base}/LICENSE" style="color:#A8C7FA;">Apache-2.0 License</a></li>
+    </ul>
+  </article>
+</noscript>"""
+
+
 def _pwa_head_tags(version: str = APP_VERSION, site_url: str = PUBLIC_SITE_URL) -> str:
     base = site_url.rstrip("/")
     canonical_url = f"{base}/"
-    og_image_url = f"{base}/howto/mode-cross-probe.webp"
+    og_image_url = f"{base}/icons/og-preview.png"
     og_image_alt = "xprobe offline Schematic, PCB, 3D model, and Live AR cross-probe viewer"
     desc_escaped = html_escape(_PWA_META_DESCRIPTION, quote=True)
     title_escaped = html_escape(STANDALONE_VIEWER_TITLE, quote=True)
     json_ld = _pwa_json_ld(version=version, site_url=site_url)
+    faq_json_ld = _pwa_faq_json_ld()
     return f"""  <meta name="description" content="{desc_escaped}" />
   <meta name="keywords" content="xprobe, PCB viewer, schematic viewer, cross-probe, KiCad viewer, ODB++ viewer, IPC-2581 viewer, Gerber viewer, GenCAD, EAGLE, EasyEDA, OrCAD, Allegro, VisECAD, 3D PCB, Live AR PCB, offline EDA, PWA" />
   <meta name="robots" content="index, follow" />
   <link rel="canonical" href="{canonical_url}" />
+  <link rel="alternate" type="text/markdown" href="./index.md" title="Markdown version" />
+  <link rel="alternate" type="text/plain" href="./llms.txt" title="LLM summary" />
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="xprobe" />
   <meta property="og:title" content="{title_escaped}" />
   <meta property="og:description" content="{desc_escaped}" />
   <meta property="og:url" content="{canonical_url}" />
   <meta property="og:image" content="{og_image_url}" />
+  <meta property="og:image:type" content="image/png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
   <meta property="og:image:alt" content="{og_image_alt}" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="{title_escaped}" />
@@ -215,7 +326,8 @@ def _pwa_head_tags(version: str = APP_VERSION, site_url: str = PUBLIC_SITE_URL) 
   <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
-  <script type="application/ld+json">{json_ld}</script>"""
+  <script type="application/ld+json">{json_ld}</script>
+  <script type="application/ld+json">{faq_json_ld}</script>"""
 
 
 _PWA_HEAD_TAGS = _pwa_head_tags()
@@ -271,6 +383,14 @@ def _pwa_sitemap_xml(site_url: str = PUBLIC_SITE_URL) -> str:
     </image:image>"""
         for rel, img_title, img_caption in _PWA_HOWTO_IMAGES
     )
+    subpage_nodes = "\n".join(
+        f"""  <url>
+    <loc>{base}/{page.slug}/</loc>
+    <changefreq>monthly</changefreq>
+    <priority>0.8</priority>
+  </url>"""
+        for page in SEO_PAGES
+    )
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
         xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
@@ -280,12 +400,17 @@ def _pwa_sitemap_xml(site_url: str = PUBLIC_SITE_URL) -> str:
     <priority>1.0</priority>
 {image_nodes}
   </url>
+{subpage_nodes}
 </urlset>
 """
 
 
 def _pwa_llms_txt(version: str = APP_VERSION, site_url: str = PUBLIC_SITE_URL) -> str:
     base = site_url.rstrip("/")
+    guide_lines = "\n".join(
+        f"- [{page.h1}]({base}/{page.slug}/) ([Markdown]({base}/{page.slug}/index.md)): {page.description}"
+        for page in SEO_PAGES
+    )
     return f"""# xprobe
 
 > xprobe (v{version}) is a free, open-source (Apache-2.0), offline-first Schematic, PCB, 3D model, and Live AR cross-probe viewer for hardware engineers. All parsing, rendering, camera tracking, and cross-probing run locally in device memory with zero cloud uploads or telemetry.
@@ -304,14 +429,19 @@ def _pwa_llms_txt(version: str = APP_VERSION, site_url: str = PUBLIC_SITE_URL) -
 - **Standard CAD Exports:** Schematic `.pdf`, ODB++, IPC-2581, GenCAD, Gerber / Excellon, Pick-and-Place, BOM (`.xlsx`, `.csv`, `.tsv`), and netlists.
 - **3D Models:** `.glb`, `.gltf`, `.step`, `.stpz`, `.u3d`, 3D `.pdf`, `.wrl`, `.ply`, `.stl`, `.brep`, `.xao`, `.emn`/`.emp`.
 
+## Documentation Guides
+
+{guide_lines}
+
 ## Platforms & Installation
 
 - **Web App (PWA):** Open {base}/ in any modern browser and install for offline use.
 - **Standalone Offline Installers (GitHub Releases):** macOS (`.dmg`), Windows (`.vbs`), Linux (`.sh`), Android (`.apk`), iOS / iPadOS (`.mobileconfig`), and static web package (`xprobe_Web_v{version}.zip`).
 
-## Links
+## Links & Agent Mirrors
 
-- [Live Web App]({base}/): Launch xprobe directly in the browser (no account or upload required)
+- [Live Web App]({base}/) ([Markdown]({base}/index.md)): Launch xprobe directly in the browser (no account or upload required)
+- [Full LLM Reference (llms-full.txt)]({base}/llms-full.txt): Single-fetch reference covering all formats, guides, shortcuts, and FAQs
 - [GitHub Repository]({PUBLIC_REPO_URL}): Source code, documentation, and issue tracker
 - [GitHub Releases]({PUBLIC_REPO_URL}/releases): Download standalone offline installers for desktop and mobile
 - [Apache-2.0 License]({base}/LICENSE): Open-source license terms
@@ -470,7 +600,8 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname.startsWith('/cdn-cgi/')) return;
   if (url.pathname.endsWith('/version.json')) return;
   if (url.pathname.endsWith('/sw.js')) return;
-  if (url.pathname.endsWith('/robots.txt') || url.pathname.endsWith('/sitemap.xml') || url.pathname.endsWith('/llms.txt')) return;
+  if (url.pathname.endsWith('/robots.txt') || url.pathname.endsWith('/sitemap.xml') || url.pathname.endsWith('/llms.txt') || url.pathname.endsWith('/llms-full.txt') || url.pathname.endsWith('.md')) return;
+  if (/\\/(?:formats|kicad-viewer|odb-ipc2581-viewer|gerber-viewer|3d-live-ar|faq)(?:\\/(?:index\\.(?:html|md))?)?$/i.test(url.pathname)) return;
 
   // Atomic cache-first for precached app shell: consistent offline version until user installs update
   const isShellDoc =
@@ -959,6 +1090,8 @@ def render_standalone_viewer_html(
         .replace("__HTML_HEADER_COMMENT__", _html_header_comment(version))
         .replace("__TITLE__", html_escape(doc_title))
         .replace("__PWA_HEAD_TAGS__", _pwa_head_tags(version=version) if pwa else "")
+        .replace("__PWA_NOSCRIPT_FALLBACK__", _pwa_noscript_fallback(version=version) if pwa else "")
+        .replace("__PWA_DOCS_NAV__", render_pwa_docs_nav_html() if pwa else "")
         .replace("__APP_VERSION__", html_escape(version))
         .replace("__CROSSPROBE_CSS__", CROSSPROBE_CSS.strip())
         .replace("__CROSSPROBE_PANEL_HTML__", active_panel.strip())
@@ -2282,6 +2415,46 @@ def write_standalone_pwa(
     (pwa_dir / "robots.txt").write_text(_pwa_robots_txt(), encoding="utf-8")
     (pwa_dir / "sitemap.xml").write_text(_pwa_sitemap_xml(), encoding="utf-8")
     (pwa_dir / "llms.txt").write_text(_pwa_llms_txt(version=version), encoding="utf-8")
+    (pwa_dir / "llms-full.txt").write_text(
+        render_llms_full_txt(
+            version=version,
+            site_url=PUBLIC_SITE_URL,
+            repo_url=PUBLIC_REPO_URL,
+            meta_description=_PWA_META_DESCRIPTION,
+        ),
+        encoding="utf-8",
+    )
+    (pwa_dir / "index.md").write_text(
+        render_root_markdown(
+            version=version,
+            site_url=PUBLIC_SITE_URL,
+            repo_url=PUBLIC_REPO_URL,
+            meta_description=_PWA_META_DESCRIPTION,
+        ),
+        encoding="utf-8",
+    )
+    for seo_page in SEO_PAGES:
+        page_dir = pwa_dir / seo_page.slug
+        page_dir.mkdir(parents=True, exist_ok=True)
+        (page_dir / "index.html").write_text(
+            render_seo_page_html(
+                seo_page,
+                version=version,
+                site_url=PUBLIC_SITE_URL,
+                repo_url=PUBLIC_REPO_URL,
+                header_comment=_html_header_comment(version),
+            ),
+            encoding="utf-8",
+        )
+        (page_dir / "index.md").write_text(
+            render_seo_page_markdown(
+                seo_page,
+                version=version,
+                site_url=PUBLIC_SITE_URL,
+                repo_url=PUBLIC_REPO_URL,
+            ),
+            encoding="utf-8",
+        )
 
     # 2. Offline processor (minified into viewer/) & vendored pdf.js + icons
     required_assets = [
@@ -2293,6 +2466,7 @@ def write_standalone_pwa(
         (VENDOR_DIR / "icons" / "apple-touch-icon.png", icons_out / "apple-touch-icon.png"),
         (VENDOR_DIR / "icons" / "icon-192.png", icons_out / "icon-192.png"),
         (VENDOR_DIR / "icons" / "icon-512.png", icons_out / "icon-512.png"),
+        (VENDOR_DIR / "icons" / "og-preview.png", icons_out / "og-preview.png"),
         (VENDOR_DIR / "icons" / "buycoffee-primary--en.png", icons_out / "buycoffee-primary--en.png"),
         (VENDOR_DIR / "icons" / "buycoffee-white--en.png", icons_out / "buycoffee-white--en.png"),
         (VENDOR_DIR / "fonts" / "roboto-400.woff2", fonts_out / "roboto-400.woff2"),
