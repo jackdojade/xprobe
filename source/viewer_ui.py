@@ -69,6 +69,9 @@ body.cp-fullwidth #panel-cross-probe {
   padding: 0;
   margin: 0;
 }
+#panel-cross-probe:focus:not(:focus-visible) {
+  outline: none;
+}
 
 .cp-workspace {
   display: flex;
@@ -2288,7 +2291,7 @@ CROSSPROBE_NAV_BTN = r"""              <button type="button" class="nav-menu-ite
 
 CROSSPROBE_PANEL_HTML = r"""
   <!-- TAB 7: SCHEMATIC <-> PCB CROSS-PROBE -->
-  <section id="panel-cross-probe" class="panel" role="tabpanel">
+  <section id="panel-cross-probe" class="panel" role="tabpanel" tabindex="-1">
     <div class="cp-workspace" id="cp-workspace">
       <div class="cp-split" id="cp-split">
         <!-- MAIN SLOT (LEFT in vertical split, TOP in horizontal split) -->
@@ -22963,7 +22966,7 @@ __PWA_HEAD_TAGS__
     </div>
 
     <!-- Navigation: Add new files | divider | How to use, Cross-probe | divider | Schematic, PCB layout, 3D model, Live AR view (+ Search in collapsed state) -->
-    <div class="gem-view-nav" role="group" aria-label="Viewer navigation">
+    <nav class="gem-view-nav" aria-label="View modes">
       <button type="button" class="gem-nav-row" id="gem-add-files-btn" aria-label="Add files" aria-keyshortcuts="a">
         <!-- Google Material Icons: add -->
         <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -23033,7 +23036,7 @@ __PWA_HEAD_TAGS__
         </svg>
         <span class="gem-tip" id="gem-search-tip-collapsed">Search items</span>
       </button>
-    </div>
+    </nav>
 
     <div class="gem-spacer"></div>
 
