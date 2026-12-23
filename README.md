@@ -107,8 +107,8 @@ python3 source/launch_viewer.py --open
 
 ## License and Third-Party Components
 
-Copyright 2026 Viktar Hryhoryeu. Licensed with the **Apache License, Version 2.0**. Refer to [LICENSE](LICENSE) for full license terms and third-party notices (Mozilla PDF.js, OpenCV.js, Roboto, Roboto Mono, Space Grotesk, Google Material Icons and Material Symbols, and buycoffee.to brand assets).
+Copyright 2026 Viktar Hryhoryeu. Licensed with the **Apache License, Version 2.0**. Refer to [LICENSE](LICENSE) for full license terms and third-party notices (Newstroke Vector Stroke Font, Mozilla PDF.js, OpenCV.js, Roboto, Roboto Mono, Space Grotesk, Google Material Icons and Material Symbols, and buycoffee.to brand assets).
 
-xprobe includes a new internal vector font (`source/vendor/native_cad/00_common.js` and `viewer/vendor/native_cad.js`) for native CAD silkscreen and assembly text. It contains printable ASCII characters, lowercase letters with descenders, and symbols (`°`, `µ`, `Ω`). Copyright 2026 Viktar Hryhoryeu. The **Apache License, Version 2.0** applies to this vector font. xprobe does not include third-party vector font files or GPL font data.
+xprobe includes the **Newstroke Vector Stroke Font** (`source/vendor/native_cad/00_common.js` and `viewer/vendor/native_cad.js`) by Vladimir Uryvaev, dedicated to the public domain under **CC0 1.0 Universal (`CC0-1.0`)**, for native CAD silkscreen and assembly text. The included subset covers Basic Latin (`U+0020..U+007E`), Latin-1 Supplement (`U+00A0..U+00FF`), Greek (`U+0391..U+03C9`), and 22 EDA punctuation, arrow, and math symbols. GPL wrapper code, Source Han Sans CJK glyphs, Autodesk EAGLE Vector Font data, and Cadence Allegro `ansifont.dat` data are not included.
 
 External sources (no code or files included): `arucogrid.com` (Sebastian Bitsch, all rights reserved), `ARDW` (`ubicomplab/ar-debug-workbench`, GPL-3.0), and `KiCad` (`kicad.org`, GPL-3.0-or-later).

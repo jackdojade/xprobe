@@ -1067,6 +1067,27 @@ class NativeCadParserRegistryTests(unittest.TestCase):
         readme = README_MD.read_text(encoding="utf-8")
         for tok in (".kicad_sch", ".kicad_pcb", ".sch", ".lib", ".brd", ".mcm", ".dra", ".esch", ".epcb", ".dsn", ".DSN"):
             self.assertIn(tok, readme, f"Missing {tok} in README.md")
+        for notice in ("Newstroke Vector Stroke Font", "Vladimir Uryvaev", "CC0 1.0 Universal"):
+            self.assertIn(notice, readme, f"Missing {notice} in README.md")
+        for stale in (
+            "new internal vector font",
+            "applies to this vector font",
+            "does not include third-party vector font files",
+        ):
+            self.assertNotIn(stale, readme, f"Found stale vector font claim in README.md: {stale}")
+
+    def test_readme_documents_newstroke_cc0_attribution(self) -> None:
+        readme = README_MD.read_text(encoding="utf-8")
+        for tok in (".kicad_sch", ".kicad_pcb", ".sch", ".lib", ".brd", ".mcm", ".dra", ".esch", ".epcb", ".dsn", ".DSN"):
+            self.assertIn(tok, readme, f"Missing {tok} in README.md")
+        for notice in ("Newstroke Vector Stroke Font", "Vladimir Uryvaev", "CC0 1.0 Universal"):
+            self.assertIn(notice, readme, f"Missing {notice} in README.md")
+        for stale in (
+            "new internal vector font",
+            "applies to this vector font",
+            "does not include third-party vector font files",
+        ):
+            self.assertNotIn(stale, readme, f"Found stale vector font claim in README.md: {stale}")
 
     def test_newstroke_font_renders_ascii_latin1_greek_and_italic(self) -> None:
         node = shutil.which("node")
