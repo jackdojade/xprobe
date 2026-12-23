@@ -2208,9 +2208,9 @@ body.cp-fullwidth #panel-cross-probe {
   font-weight: 400;
   line-height: 1.4;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
-  pointer-events: none;
+  pointer-events: auto;
 }
-.ar-floating-tip[hidden] { display: none; }
+.ar-floating-tip[hidden] { display: none; pointer-events: none; }
 
 .ar-gen-preview-col {
   display: flex;
@@ -3275,6 +3275,7 @@ CROSSPROBE_JS = r"""
 
   function open(modalEl, opts = {}) {
     if (!modalEl) return false;
+    if (window.__XPROBE_TOOLTIP_MANAGER__) window.__XPROBE_TOOLTIP_MANAGER__.hide();
     const existingIdx = findIndex(modalEl);
     let entry;
     if (existingIdx >= 0) {
@@ -3302,6 +3303,7 @@ CROSSPROBE_JS = r"""
 
   function close(modalEl, opts = {}) {
     if (!modalEl) return false;
+    if (window.__XPROBE_TOOLTIP_MANAGER__) window.__XPROBE_TOOLTIP_MANAGER__.hide();
     const idx = findIndex(modalEl);
     if (idx < 0) {
       modalEl.classList.remove('open');
@@ -3364,6 +3366,15 @@ CROSSPROBE_JS = r"""
   }
 
   window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      const tm = window.__XPROBE_TOOLTIP_MANAGER__;
+      if (tm && tm.isOpen()) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        tm.dismissByEscape();
+        return;
+      }
+    }
     if (stack.length === 0) return;
     const top = stack[stack.length - 1];
     if (!top || !top.el || !top.el.classList.contains('open')) return;
@@ -3411,6 +3422,282 @@ CROSSPROBE_JS = r"""
     hasOpenModal,
     getTop,
     getFocusableElements,
+  };
+})();
+
+(function initXprobeTooltipManager() {
+  if (window.__XPROBE_TOOLTIP_MANAGER__) return;
+
+  const HIDE_DELAY_MS = 200;
+  let active = null;
+  let hideTimer = null;
+  let lastInputWasPointer = false;
+  const boundTooltips = new WeakSet();
+  const suppressionCleanups = new WeakMap();
+
+  window.addEventListener('pointerdown', () => { lastInputWasPointer = true; }, true);
+  window.addEventListener('keydown', () => { lastInputWasPointer = false; }, true);
+
+  function clearHideTimer() {
+    if (hideTimer !== null) {
+      window.clearTimeout(hideTimer);
+      hideTimer = null;
+    }
+  }
+
+  function clearSuppression(trigger) {
+    if (!trigger) return;
+    trigger.removeAttribute('data-tip-suppressed');
+    const cleanup = suppressionCleanups.get(trigger);
+    if (cleanup) {
+      cleanup();
+      suppressionCleanups.delete(trigger);
+    }
+  }
+
+  function suppressTrigger(trigger) {
+    if (!trigger) return;
+    clearSuppression(trigger);
+    trigger.setAttribute('data-tip-suppressed', '1');
+    const onClear = () => clearSuppression(trigger);
+    trigger.addEventListener('blur', onClear);
+    trigger.addEventListener('pointerenter', onClear);
+    suppressionCleanups.set(trigger, () => {
+      trigger.removeEventListener('blur', onClear);
+      trigger.removeEventListener('pointerenter', onClear);
+    });
+  }
+
+  function addDescribedBy(trigger, tipId) {
+    if (!trigger || !tipId) return;
+    const cur = (trigger.getAttribute('aria-describedby') || '').trim();
+    const tokens = cur ? cur.split(/\s+/).filter(Boolean) : [];
+    if (!tokens.includes(tipId)) {
+      tokens.push(tipId);
+      trigger.setAttribute('aria-describedby', tokens.join(' '));
+    }
+  }
+
+  function removeDescribedBy(trigger, tipId) {
+    if (!trigger || !tipId) return;
+    const cur = (trigger.getAttribute('aria-describedby') || '').trim();
+    if (!cur) return;
+    const tokens = cur.split(/\s+/).filter((t) => t && t !== tipId);
+    if (tokens.length > 0) trigger.setAttribute('aria-describedby', tokens.join(' '));
+    else trigger.removeAttribute('aria-describedby');
+  }
+
+  function isTriggerVisible(trigger) {
+    if (!trigger || !trigger.isConnected) return false;
+    if (trigger.hidden || trigger.closest('[hidden], [inert]')) return false;
+    const style = window.getComputedStyle(trigger);
+    if (!style || style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') {
+      return false;
+    }
+    if (trigger.getClientRects().length === 0) return false;
+    const rect = trigger.getBoundingClientRect();
+    return rect.width > 0 || rect.height > 0;
+  }
+
+  function isTooltipVisible(tooltip) {
+    if (!tooltip || !tooltip.isConnected) return false;
+    if (tooltip.hidden) return false;
+    const style = window.getComputedStyle(tooltip);
+    if (!style || style.display === 'none' || style.visibility === 'hidden') return false;
+    return true;
+  }
+
+  function isOpen() {
+    if (!active) return false;
+    if (!isTriggerVisible(active.trigger) || !isTooltipVisible(active.tooltip)) {
+      hide();
+      return false;
+    }
+    return true;
+  }
+
+  function hide() {
+    clearHideTimer();
+    if (!active) return false;
+    const prev = active;
+    active = null;
+    if (prev.mode === 'hidden') {
+      prev.tooltip.hidden = true;
+    } else {
+      prev.tooltip.classList.remove('tip-open');
+    }
+    if (prev.dynamicDescribedBy && prev.tooltip.id) {
+      removeDescribedBy(prev.trigger, prev.tooltip.id);
+    }
+    if (typeof prev.onAfterHide === 'function') {
+      try { prev.onAfterHide(prev.trigger, prev.tooltip); } catch (_) {}
+    }
+    return true;
+  }
+
+  function scheduleHide(entry) {
+    clearHideTimer();
+    hideTimer = window.setTimeout(() => {
+      hideTimer = null;
+      if (active !== entry) return;
+      if (entry.isTriggerHovered || entry.isTooltipHovered || entry.isFocusedOpen) return;
+      hide();
+    }, HIDE_DELAY_MS);
+  }
+
+  function show(entry) {
+    if (!entry || !entry.trigger || !entry.tooltip) return false;
+    if (!isTriggerVisible(entry.trigger)) {
+      if (active === entry) hide();
+      return false;
+    }
+    if (typeof entry.canShow === 'function' && !entry.canShow(entry.trigger, entry.tooltip)) {
+      if (active === entry) hide();
+      return false;
+    }
+    if (active && active !== entry) {
+      hide();
+    }
+    clearHideTimer();
+    if (entry.mode === 'hidden') {
+      if (typeof entry.onBeforeShow === 'function') {
+        const ok = entry.onBeforeShow(entry.trigger, entry.tooltip);
+        if (ok === false) return false;
+      }
+      entry.tooltip.hidden = false;
+      if (typeof entry.onPosition === 'function') {
+        entry.onPosition(entry.trigger, entry.tooltip);
+      }
+    } else {
+      if (typeof entry.onBeforeShow === 'function') {
+        const ok = entry.onBeforeShow(entry.trigger, entry.tooltip);
+        if (ok === false) return false;
+      }
+      entry.tooltip.classList.add('tip-open');
+    }
+    if (entry.dynamicDescribedBy && entry.tooltip.id) {
+      addDescribedBy(entry.trigger, entry.tooltip.id);
+    }
+    active = entry;
+    return true;
+  }
+
+  function dismissByEscape() {
+    if (!active) return false;
+    const trigger = active.trigger;
+    active.isTriggerHovered = false;
+    active.isTooltipHovered = false;
+    active.isFocusedOpen = false;
+    hide();
+    suppressTrigger(trigger);
+    return true;
+  }
+
+  function bindTooltipSurface(tooltip) {
+    if (!tooltip || boundTooltips.has(tooltip)) return;
+    boundTooltips.add(tooltip);
+    tooltip.addEventListener('pointerenter', (e) => {
+      if (e.pointerType === 'touch') return;
+      if (!active || active.tooltip !== tooltip) return;
+      clearHideTimer();
+      active.isTooltipHovered = true;
+    });
+    tooltip.addEventListener('pointerleave', (e) => {
+      if (e.pointerType === 'touch') return;
+      if (!active || active.tooltip !== tooltip) return;
+      active.isTooltipHovered = false;
+      if (!active.isTriggerHovered && !active.isFocusedOpen) {
+        scheduleHide(active);
+      }
+    });
+  }
+
+  function register(opts) {
+    if (!opts || !opts.trigger || !opts.tooltip) return null;
+    const entry = {
+      trigger: opts.trigger,
+      tooltip: opts.tooltip,
+      mode: opts.mode === 'hidden' ? 'hidden' : 'class',
+      dynamicDescribedBy: !!opts.dynamicDescribedBy,
+      canShow: typeof opts.canShow === 'function' ? opts.canShow : null,
+      onBeforeShow: typeof opts.onBeforeShow === 'function' ? opts.onBeforeShow : null,
+      onPosition: typeof opts.onPosition === 'function' ? opts.onPosition : null,
+      onAfterHide: typeof opts.onAfterHide === 'function' ? opts.onAfterHide : null,
+      isTriggerHovered: false,
+      isTooltipHovered: false,
+      isFocusedOpen: false,
+    };
+
+    if (!entry.tooltip.getAttribute('role')) {
+      entry.tooltip.setAttribute('role', 'tooltip');
+    }
+    if (!entry.dynamicDescribedBy && entry.tooltip.id) {
+      addDescribedBy(entry.trigger, entry.tooltip.id);
+    }
+
+    bindTooltipSurface(entry.tooltip);
+
+    entry.trigger.addEventListener('pointerenter', (e) => {
+      if (e.pointerType === 'touch') return;
+      clearSuppression(entry.trigger);
+      entry.isTriggerHovered = true;
+      clearHideTimer();
+      show(entry);
+    });
+
+    entry.trigger.addEventListener('pointerleave', (e) => {
+      if (e.pointerType === 'touch') return;
+      entry.isTriggerHovered = false;
+      if (active === entry && !entry.isTooltipHovered && !entry.isFocusedOpen) {
+        scheduleHide(entry);
+      }
+    });
+
+    entry.trigger.addEventListener('focus', () => {
+      if (entry.trigger.hasAttribute('data-tip-suppressed')) return;
+      let isKeyboardFocus = !lastInputWasPointer;
+      try {
+        if (entry.trigger.matches(':focus-visible')) isKeyboardFocus = true;
+      } catch (_) {}
+      if (!isKeyboardFocus) return;
+      entry.isFocusedOpen = true;
+      clearHideTimer();
+      show(entry);
+    });
+
+    entry.trigger.addEventListener('blur', () => {
+      clearSuppression(entry.trigger);
+      entry.isFocusedOpen = false;
+      if (active === entry && !entry.isTriggerHovered && !entry.isTooltipHovered) {
+        hide();
+      }
+    });
+
+    return entry;
+  }
+
+  window.addEventListener('resize', () => {
+    if (active) hide();
+  });
+  window.addEventListener('blur', () => {
+    if (active) hide();
+  });
+  window.addEventListener('scroll', () => {
+    if (!active) return;
+    if (active.mode === 'hidden' || !isTriggerVisible(active.trigger)) {
+      hide();
+    }
+  }, true);
+
+  window.__XPROBE_TOOLTIP_MANAGER__ = {
+    HIDE_DELAY_MS,
+    register,
+    isOpen,
+    hide,
+    dismissByEscape,
+    suppressTrigger,
+    clearSuppression,
+    getActive: () => (active ? { trigger: active.trigger, tooltip: active.tooltip } : null),
   };
 })();
 
@@ -19402,16 +19689,13 @@ window.initAccessibleTablist = initAccessibleTablist;
 
   // Floating unclipped info tooltips for Target Generator (avoids modal/scroll clipping)
   const arFloatingTip = document.createElement('div');
+  arFloatingTip.id = 'ar-floating-tip';
   arFloatingTip.className = 'ar-floating-tip';
   arFloatingTip.setAttribute('role', 'tooltip');
   arFloatingTip.hidden = true;
   document.body.appendChild(arFloatingTip);
 
-  function showArInfoTip(el) {
-    const txt = el?.getAttribute('data-tip');
-    if (!txt) return;
-    arFloatingTip.textContent = txt;
-    arFloatingTip.hidden = false;
+  function positionArInfoTip(el) {
     const r = el.getBoundingClientRect();
     const tr = arFloatingTip.getBoundingClientRect();
     let left = r.left + r.width * 0.5 - tr.width * 0.5;
@@ -19421,15 +19705,27 @@ window.initAccessibleTablist = initAccessibleTablist;
     arFloatingTip.style.left = `${Math.round(left)}px`;
     arFloatingTip.style.top = `${Math.round(top)}px`;
   }
-  function hideArInfoTip() { arFloatingTip.hidden = true; }
 
   if (arSetupModal) {
+    const tm = window.__XPROBE_TOOLTIP_MANAGER__;
     arSetupModal.querySelectorAll('.ar-info-tip').forEach((tip) => {
       tip.setAttribute('tabindex', '0');
-      tip.addEventListener('mouseenter', () => showArInfoTip(tip));
-      tip.addEventListener('mouseleave', hideArInfoTip);
-      tip.addEventListener('focus', () => showArInfoTip(tip));
-      tip.addEventListener('blur', hideArInfoTip);
+      if (tm) {
+        tm.register({
+          trigger: tip,
+          tooltip: arFloatingTip,
+          mode: 'hidden',
+          dynamicDescribedBy: true,
+          canShow: () => arSetupModal.classList.contains('open'),
+          onBeforeShow: (el) => {
+            const txt = el?.getAttribute('data-tip');
+            if (!txt) return false;
+            arFloatingTip.textContent = txt;
+            return true;
+          },
+          onPosition: (el) => positionArInfoTip(el),
+        });
+      }
     });
   }
   arSyncAlignModeButtons();
@@ -20268,13 +20564,14 @@ __PWA_HEAD_TAGS__
       z-index: 80;
     }
     /* Collapsed logo tooltip ("Open sidebar") -> right of logo; hidden in expanded state */
-    .gem-sidebar:not(.expanded) .gem-brand-link:hover .gem-logo-tooltip,
-    .gem-sidebar:not(.expanded) .gem-brand-link:focus-visible .gem-logo-tooltip {
+    .gem-sidebar:not(.expanded) .gem-brand-link .gem-logo-tooltip.tip-open {
       opacity: 1;
+      pointer-events: auto;
     }
     .gem-sidebar.expanded .gem-brand-link .gem-logo-tooltip {
       display: none !important;
       opacity: 0 !important;
+      pointer-events: none !important;
     }
     /* Collapse button tooltip ("Close sidebar") -> to the left of the collapse icon */
     .gem-collapse-btn .gem-tip {
@@ -20283,9 +20580,9 @@ __PWA_HEAD_TAGS__
       top: 50%;
       transform: translateY(-50%);
     }
-    .gem-sidebar.expanded .gem-collapse-btn:hover .gem-tip,
-    .gem-sidebar.expanded .gem-collapse-btn:focus-visible .gem-tip {
+    .gem-sidebar.expanded .gem-collapse-btn .gem-tip.tip-open {
       opacity: 1;
+      pointer-events: auto;
     }
     /* Search button tooltip ("Search items ...") -> beneath the search icon in both states */
     .gem-search-top-btn .gem-tip {
@@ -20293,20 +20590,19 @@ __PWA_HEAD_TAGS__
       top: calc(100% + 8px);
       transform: translateX(-50%);
     }
-    .gem-sidebar.expanded .gem-search-top-btn:hover .gem-tip,
-    .gem-sidebar.expanded .gem-search-top-btn:focus-visible .gem-tip {
+    .gem-sidebar.expanded .gem-search-top-btn .gem-tip.tip-open {
       opacity: 1;
+      pointer-events: auto;
     }
     .gem-search-collapsed-btn .gem-tip {
       left: 0;
       top: calc(100% + 8px);
       transform: none;
     }
-    .gem-sidebar:not(.expanded) .gem-search-collapsed-btn:hover .gem-tip,
-    .gem-sidebar:not(.expanded) .gem-search-collapsed-btn:focus-visible:not([data-tip-suppressed]) .gem-tip,
-    .gem-sidebar:not(.expanded) .gem-nav-row:hover .gem-tip,
-    .gem-sidebar:not(.expanded) .gem-nav-row:focus-visible:not([data-tip-suppressed]) .gem-tip {
+    .gem-sidebar:not(.expanded) .gem-search-collapsed-btn .gem-tip.tip-open,
+    .gem-sidebar:not(.expanded) .gem-nav-row .gem-tip.tip-open {
       opacity: 1;
+      pointer-events: auto;
     }
     .gem-sidebar.expanded .gem-nav-row .gem-tip,
     .gem-sidebar.expanded .gem-search-collapsed-btn .gem-tip {
@@ -22914,7 +23210,7 @@ __PWA_HEAD_TAGS__
 
   <aside class="gem-sidebar" id="gem-sidebar" aria-label="Viewer Navigation">
     <div class="gem-top">
-      <a class="gem-brand-link" id="gem-brand-link" role="button" tabindex="0" aria-label="Open sidebar" aria-expanded="false">
+      <a class="gem-brand-link" id="gem-brand-link" role="button" tabindex="0" aria-label="Open sidebar" aria-expanded="false" aria-describedby="gem-logo-tooltip">
         <span class="gem-logo-box">
           <svg class="gem-logo-svg" viewBox="0 0 32 32" fill="none" aria-hidden="true">
             <defs>
@@ -22936,17 +23232,17 @@ __PWA_HEAD_TAGS__
           </svg>
         </span>
         <span class="gem-brand-title"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span>
-        <span class="gem-logo-tooltip" id="gem-logo-tooltip">Open sidebar</span>
+        <span class="gem-logo-tooltip" id="gem-logo-tooltip" role="tooltip">Open sidebar</span>
       </a>
       <div class="gem-top-actions">
-        <button type="button" class="gem-top-btn gem-search-top-btn" id="gem-search-btn-top" aria-label="Search items">
+        <button type="button" class="gem-top-btn gem-search-top-btn" id="gem-search-btn-top" aria-label="Search items" aria-describedby="gem-search-tip-top">
           <!-- Google Material Icons: search -->
           <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
             <path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z" />
           </svg>
-          <span class="gem-tip" id="gem-search-tip-top">Search items</span>
+          <span class="gem-tip" id="gem-search-tip-top" role="tooltip">Search items</span>
         </button>
-        <button type="button" class="gem-top-btn gem-collapse-btn" id="gem-collapse-btn" aria-label="Close sidebar">
+        <button type="button" class="gem-top-btn gem-collapse-btn" id="gem-collapse-btn" aria-label="Close sidebar" aria-describedby="gem-collapse-tip">
           <!-- Google Material Symbols: left_panel_open (default) / left_panel_close (hover) -->
           <svg class="gem-collapse-ico-default" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="4" y="4" width="16" height="16" rx="3.5" />
@@ -22957,31 +23253,31 @@ __PWA_HEAD_TAGS__
             <line x1="8.5" y1="8" x2="8.5" y2="16" />
             <polyline points="14.5 9.5 11.8 12 14.5 14.5" />
           </svg>
-          <span class="gem-tip">Close sidebar</span>
+          <span class="gem-tip" id="gem-collapse-tip" role="tooltip">Close sidebar</span>
         </button>
       </div>
     </div>
 
     <!-- Navigation: Add new files | divider | How to use, Cross-probe | divider | Schematic, PCB layout, 3D model, Live AR view (+ Search in collapsed state) -->
     <div class="gem-view-nav" role="group" aria-label="Viewer navigation">
-      <button type="button" class="gem-nav-row" id="gem-add-files-btn" aria-label="Add files" aria-keyshortcuts="a">
+      <button type="button" class="gem-nav-row" id="gem-add-files-btn" aria-label="Add files" aria-keyshortcuts="a" aria-describedby="gem-add-files-tip">
         <!-- Google Material Icons: add -->
         <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
           <path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z" />
         </svg>
         <span class="gem-nav-label">Add files</span>
-        <span class="gem-tip" id="gem-add-files-tip">Add files</span>
+        <span class="gem-tip" id="gem-add-files-tip" role="tooltip">Add files</span>
       </button>
       <div class="gem-nav-divider" role="separator" aria-hidden="true"></div>
-      <button type="button" class="gem-nav-row" id="gem-howto-btn" aria-label="How to use">
+      <button type="button" class="gem-nav-row" id="gem-howto-btn" aria-label="How to use" aria-describedby="gem-howto-tip">
         <!-- Google Material Icons: info (outlined) -->
         <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
           <path d="M11 7h2v2h-2V7zm0 4h2v6h-2v-6zm1-9C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z" />
         </svg>
         <span class="gem-nav-label">How to use</span>
-        <span class="gem-tip">How to use</span>
+        <span class="gem-tip" id="gem-howto-tip" role="tooltip">How to use</span>
       </button>
-      <button type="button" class="gem-nav-row active" id="gem-view-split" data-view-mode="split" aria-label="Cross-probe SCH • PCB" aria-pressed="true">
+      <button type="button" class="gem-nav-row active" id="gem-view-split" data-view-mode="split" aria-label="Cross-probe SCH • PCB" aria-pressed="true" aria-describedby="gem-view-split-tip">
         <!-- Material Icons: vertical_split -->
         <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
           <path d="M3 15h8v-2H3v2zm0 4h8v-2H3v2zm0-8h8V9H3v2zm0-6v2h8V5H3zm10 0h8v14h-8V5z" />
@@ -22990,48 +23286,48 @@ __PWA_HEAD_TAGS__
           <span>Cross-probe</span>
           <span class="gem-ver-badge gem-split-badge" id="gem-sidebar-split-badge">SCH • PCB</span>
         </span>
-        <span class="gem-tip" id="gem-view-split-tip">Cross-probe (SCH • PCB)</span>
+        <span class="gem-tip" id="gem-view-split-tip" role="tooltip">Cross-probe (SCH • PCB)</span>
       </button>
       <div class="gem-nav-divider" role="separator" aria-hidden="true"></div>
-      <button type="button" class="gem-nav-row" id="gem-view-sch" data-view-mode="sch" aria-label="Schematic" aria-pressed="false">
+      <button type="button" class="gem-nav-row" id="gem-view-sch" data-view-mode="sch" aria-label="Schematic" aria-pressed="false" aria-describedby="gem-view-sch-tip">
         <!-- Material Icons: design_services -->
         <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
           <path d="M16.24 11.51l1.57-1.57-3.75-3.75-1.57 1.57-4.14-4.13c-.78-.78-2.05-.78-2.83 0l-1.9 1.9c-.78.78-.78 2.05 0 2.83l4.13 4.13L3 17.25V21h3.75l4.76-4.76 4.13 4.13c.95.95 2.23.6 2.83 0l1.9-1.9c.78-.78.78-2.05 0-2.83l-4.13-4.13zm-7.06-2.44L5.04 4.94l1.9-1.9 4.13 4.13-1.89 1.9zm10.8 9.91l-1.9 1.9-4.13-4.13 1.9-1.9 4.13 4.13z" />
         </svg>
         <span class="gem-nav-label">Schematic</span>
-        <span class="gem-tip">Schematic</span>
+        <span class="gem-tip" id="gem-view-sch-tip" role="tooltip">Schematic</span>
       </button>
-      <button type="button" class="gem-nav-row" id="gem-view-pcb" data-view-mode="pcb" aria-label="PCB layout" aria-pressed="false">
+      <button type="button" class="gem-nav-row" id="gem-view-pcb" data-view-mode="pcb" aria-label="PCB layout" aria-pressed="false" aria-describedby="gem-view-pcb-tip">
         <!-- Material Icons: memory -->
         <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
           <path d="M15 9H9v6h6V9zm-2 4h-2v-2h2v2zm8-2V9h-2V7c0-1.1-.9-2-2-2h-2V3h-2v2h-2V3H9v2H7c-1.1 0-2 .9-2 2v2H3v2h2v2H3v2h2v2c0 1.1.9 2 2 2h2v2h2v-2h2v2h2v-2h2c1.1 0 2-.9 2-2v-2h2v-2h-2v-2h2zm-4 6H7V7h10v10z" />
         </svg>
         <span class="gem-nav-label">PCB layout</span>
-        <span class="gem-tip">PCB layout</span>
+        <span class="gem-tip" id="gem-view-pcb-tip" role="tooltip">PCB layout</span>
       </button>
-      <button type="button" class="gem-nav-row" id="gem-view-3d" data-view-mode="3d" aria-label="3D model" aria-pressed="false">
+      <button type="button" class="gem-nav-row" id="gem-view-3d" data-view-mode="3d" aria-label="3D model" aria-pressed="false" aria-describedby="gem-view-3d-tip">
         <!-- Google Material Symbols: 3d -->
         <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
           <path d="M5 20c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2h14c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H5zm0-2h14V6H5v12zm1.75-2.5H10c.69 0 1.25-.56 1.25-1.25v-1c0-.55-.35-1.02-.85-1.25.5-.23.85-.7.85-1.25v-1c0-.69-.56-1.25-1.25-1.25H6.75V10h3v1.25h-2v1.5h2V14h-3v1.5zm6 0h3c.83 0 1.5-.67 1.5-1.5v-4c0-.83-.67-1.5-1.5-1.5h-3v7zm1.5-1.5v-4h1.5v4h-1.5z" />
         </svg>
         <span class="gem-nav-label">3D model</span>
-        <span class="gem-tip">3D model</span>
+        <span class="gem-tip" id="gem-view-3d-tip" role="tooltip">3D model</span>
       </button>
-      <button type="button" class="gem-nav-row" id="gem-view-ar" data-view-mode="ar" aria-label="Live AR view" aria-pressed="false">
+      <button type="button" class="gem-nav-row" id="gem-view-ar" data-view-mode="ar" aria-label="Live AR view" aria-pressed="false" aria-describedby="gem-view-ar-tip">
         <!-- Google Material Icons: view_in_ar -->
         <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
           <path d="M18.25 7.6l-5.5-3.18c-.46-.27-1.04-.27-1.5 0L5.75 7.6c-.46.27-.75.76-.75 1.3v6.35c0 .54.29 1.03.75 1.3l5.5 3.18c.46.27 1.04.27 1.5 0l5.5-3.18c.46-.27.75-.76.75-1.3V8.9c0-.54-.29-1.03-.75-1.3zM7 14.96v-4.62l4 2.32v4.61l-4-2.31zm5-4.03L8 8.61l4-2.31 4 2.31-4 2.32zm1 6.34v-4.61l4-2.32v4.62l-4 2.31zM3 4c0-.55.45-1 1-1h2V1H4C2.35 1 1 2.35 1 4v2h2V4zm1 17c-.55 0-1-.45-1-1v-2H1v2c0 1.65 1.35 3 3 3h2v-2H4zm16-20h-2v2h2c.55 0 1 .45 1 1v2h2V4c0-1.65-1.35-3-3-3zm1 19c0 .55-.45 1-1 1h-2v2h2c1.65 0 3-1.35 3-3v-2h-2v2z" />
         </svg>
         <span class="gem-nav-label">Live AR view</span>
-        <span class="gem-tip">Live AR view</span>
+        <span class="gem-tip" id="gem-view-ar-tip" role="tooltip">Live AR view</span>
       </button>
       <!-- Collapsed Search Icon (below Live AR view; moves to top row when expanded) -->
-      <button type="button" class="gem-search-collapsed-btn" id="gem-search-btn" aria-label="Search items">
+      <button type="button" class="gem-search-collapsed-btn" id="gem-search-btn" aria-label="Search items" aria-describedby="gem-search-tip-collapsed">
         <!-- Google Material Icons: search -->
         <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
           <path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z" />
         </svg>
-        <span class="gem-tip" id="gem-search-tip-collapsed">Search items</span>
+        <span class="gem-tip" id="gem-search-tip-collapsed" role="tooltip">Search items</span>
       </button>
     </div>
 
@@ -23039,7 +23335,7 @@ __PWA_HEAD_TAGS__
 
     <!-- Bottom Install & Settings -->
     <div class="gem-bottom">
-      <button type="button" class="gem-nav-row gem-install-btn" id="gem-install-btn" aria-label="Install app">
+      <button type="button" class="gem-nav-row gem-install-btn" id="gem-install-btn" aria-label="Install app" aria-describedby="gem-install-tip">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <rect x="2" y="3" width="20" height="14" rx="2" />
           <line x1="8" y1="21" x2="16" y2="21" />
@@ -23047,16 +23343,16 @@ __PWA_HEAD_TAGS__
           <path d="M12 6v6m0 0-2.5-2.5M12 12l2.5-2.5" />
         </svg>
         <span class="gem-nav-label">Install app</span>
-        <span class="gem-tip">Install app</span>
+        <span class="gem-tip" id="gem-install-tip" role="tooltip">Install app</span>
       </button>
-      <button type="button" class="gem-nav-row" id="gem-settings-btn" aria-label="Settings">
+      <button type="button" class="gem-nav-row" id="gem-settings-btn" aria-label="Settings" aria-describedby="gem-settings-tip">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <circle cx="12" cy="12" r="3" />
           <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.4 1.13.11.02.22.03.33.03H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
         </svg>
         <span class="gem-settings-dot" aria-hidden="true"></span>
         <span class="gem-nav-label">Settings</span>
-        <span class="gem-tip">Settings</span>
+        <span class="gem-tip" id="gem-settings-tip" role="tooltip">Settings</span>
       </button>
     </div>
   </aside>
@@ -24254,6 +24550,7 @@ GEMINI_SHELL_JS = r"""
   function setExpanded(expand) {
     const isExp = !!expand;
     const compact = isCompactViewport();
+    if (window.__XPROBE_TOOLTIP_MANAGER__) window.__XPROBE_TOOLTIP_MANAGER__.hide();
     if (isExp) closeTopbarPopups();
     sidebar.classList.toggle('expanded', isExp);
     if (sidebarBackdrop) {
@@ -24284,6 +24581,7 @@ GEMINI_SHELL_JS = r"""
 
   if (compactMql) {
     const onCompactChange = () => {
+      if (window.__XPROBE_TOOLTIP_MANAGER__) window.__XPROBE_TOOLTIP_MANAGER__.hide();
       closeTopbarPopups();
       if (isCompactViewport() && sidebar.classList.contains('expanded')) {
         setExpanded(false);
@@ -24295,6 +24593,26 @@ GEMINI_SHELL_JS = r"""
     if (typeof compactMql.addEventListener === 'function') compactMql.addEventListener('change', onCompactChange);
     else if (typeof compactMql.addListener === 'function') compactMql.addListener(onCompactChange);
   }
+
+  // Register all 13 sidebar tooltips with the shared WCAG 2.2 SC 1.4.13 tooltip manager
+  (function registerSidebarTooltips() {
+    const tm = window.__XPROBE_TOOLTIP_MANAGER__;
+    if (!tm || !sidebar) return;
+    const canShowCollapsed = () => !isCompactViewport() && !sidebar.classList.contains('expanded');
+    const canShowExpanded = () => !isCompactViewport() && sidebar.classList.contains('expanded');
+    sidebar.querySelectorAll('.gem-logo-tooltip, .gem-tip').forEach((tooltipEl) => {
+      const triggerEl = tooltipEl.closest('button, a');
+      if (!triggerEl) return;
+      const isExpandedOnly = triggerEl.classList.contains('gem-collapse-btn') || triggerEl.classList.contains('gem-search-top-btn');
+      tm.register({
+        trigger: triggerEl,
+        tooltip: tooltipEl,
+        mode: 'class',
+        dynamicDescribedBy: false,
+        canShow: isExpandedOnly ? canShowExpanded : canShowCollapsed,
+      });
+    });
+  })();
 
   // ── VIEW MODE (SPLIT / SCH / PCB / 3D / AR) & FLEXIBLE SPLIT PANES ──
   const SHORT_MODE = { sch: 'SCH', pcb: 'PCB', '3d': '3D', ar: 'AR' };
