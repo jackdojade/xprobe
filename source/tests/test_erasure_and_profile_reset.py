@@ -137,6 +137,10 @@ class ErasureAndDesktopProfileResetTests(unittest.TestCase):
                 self.assertIn(expected, terms_block, f"Missing {expected} in Terms of Use Section 2")
             self.assertIn("run.sh", terms_block)
             self.assertIn("--reset-profile", terms_block)
+            self.assertIn("suppression flags", terms_block)
+            self.assertIn("limited residual background requests", terms_block)
+            self.assertIn("OS default browser", terms_block)
+            self.assertIn("xdg-open", terms_block)
 
         # Post-clear status message in inline JS must also include macOS paths and reset script
         cleared_idx = html_inline.index("const clearedSummaryHtml =")
@@ -183,6 +187,15 @@ class ErasureAndDesktopProfileResetTests(unittest.TestCase):
 
             self.assertTrue(launch_sh.is_file())
             self.assertTrue(profile_dir.is_dir())
+            launch_sh_text = launch_sh.read_text(encoding="utf-8")
+            expected_flags_str = " ".join(viewer_builder.CHROMIUM_SUPPRESSION_FLAGS)
+            self.assertEqual(len(viewer_builder.CHROMIUM_SUPPRESSION_FLAGS), 8)
+            self.assertIn(
+                f'--no-first-run --no-default-browser-check {expected_flags_str}',
+                launch_sh_text,
+            )
+            for flag in viewer_builder.CHROMIUM_SUPPRESSION_FLAGS:
+                self.assertIn(flag, launch_sh_text)
             desktop_text = desktop_file.read_text(encoding="utf-8")
             self.assertIn(f'Exec="{launch_sh}"', desktop_text)
             self.assertIn("[Desktop Action reset-profile]", desktop_text)
@@ -246,6 +259,25 @@ class ErasureAndDesktopProfileResetTests(unittest.TestCase):
             # Strict VBScript string-literal validation on outer installer
             _assert_vbs_strings_well_formed(self, vbs_text, "Install_xprobe.vbs")
 
+            expected_flags = (
+                "--disable-background-networking",
+                "--disable-sync",
+                "--disable-component-update",
+                "--disable-domain-reliability",
+                "--disable-client-side-phishing-detection",
+                "--no-pings",
+                "--disable-default-apps",
+                "--metrics-recording-only",
+            )
+            self.assertEqual(viewer_builder.CHROMIUM_SUPPRESSION_FLAGS, expected_flags)
+            expected_flags_str = " ".join(expected_flags)
+            expected_launch_args_line = (
+                'launchArgs = "--app=" & Chr(34) & indexUrl & Chr(34) '
+                '& " --user-data-dir=" & Chr(34) & profileDir & Chr(34) '
+                f'& " --no-first-run --no-default-browser-check {expected_flags_str}"'
+            )
+            self.assertIn(expected_launch_args_line, vbs_text)
+
             # Extract and validate every line emitted into reset_profile.vbs
             helper_lines: list[str] = []
             in_helper = False
@@ -269,10 +301,9 @@ class ErasureAndDesktopProfileResetTests(unittest.TestCase):
                 helper_text,
             )
             self.assertIn('browserExe = ""', helper_text)
-            self.assertIn(
-                'launchArgs = "--app=" & Chr(34) & indexUrl & Chr(34) & " --user-data-dir=" & Chr(34) & profileDir & Chr(34) & " --no-first-run --no-default-browser-check"',
-                helper_text,
-            )
+            self.assertIn(expected_launch_args_line, helper_text)
+            for flag in expected_flags:
+                self.assertIn(flag, helper_text)
             self.assertIn("MsgBox \"Cannot reset the xprobe profile folder", helper_text)
             self.assertIn("WScript.Quit 1", helper_text)
 
