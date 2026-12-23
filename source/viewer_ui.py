@@ -738,6 +738,7 @@ body.cp-fullwidth #panel-cross-probe {
 .cp-kc-sidebar {
   width: 256px;
   min-width: 0;
+  max-width: 100%;
   flex: 0 0 256px;
   display: flex;
   flex-direction: column;
@@ -1665,9 +1666,20 @@ body.cp-fullwidth #panel-cross-probe {
     min-width: 0;
   }
   .cp-kc-sidebar {
-    width: 210px;
+    width: min(210px, 100%);
     min-width: 0;
-    flex: 0 0 210px;
+    max-width: 100%;
+    flex: 0 1 min(210px, 100%);
+  }
+  .cp-kc-tabs {
+    margin: 6px 4px;
+    max-width: calc(100% - 8px);
+    padding: 2px;
+    gap: 2px;
+  }
+  .cp-kc-tab {
+    padding: 0 2px;
+    font-size: 10.5px;
   }
   .cp-3d-viewcube-wrap {
     width: 96px;
@@ -11363,7 +11375,15 @@ window.initAccessibleTablist = initAccessibleTablist;
   function wireSidebarResizer(handle, sidebarEl, panelName) {
     if (!handle || !sidebarEl) return null;
     const labelName = panelName || 'sidebar panel';
-    return initAccessibleSplitter({
+    const getBounds = () => {
+      const bodyRect = sidebarEl.parentElement ? sidebarEl.parentElement.getBoundingClientRect() : { width: 0 };
+      const paneW = bodyRect.width > 0 ? Math.round(bodyRect.width) : 0;
+      const baseMinW = window.innerWidth <= 760 ? 210 : 256;
+      const minW = paneW > 0 ? Math.min(baseMinW, paneW) : baseMinW;
+      const maxW = paneW > 0 ? Math.min(paneW, Math.max(minW, Math.round(paneW - 140))) : Math.max(minW, 600);
+      return { min: minW, max: maxW, defaultValue: minW };
+    };
+    const ctrl = initAccessibleSplitter({
       handle,
       ariaLabel: `Resize ${labelName}`,
       ariaControls: sidebarEl.id,
@@ -11372,12 +11392,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       step: 24,
       largeStep: 64,
       presetTolerance: 2,
-      getBounds: () => {
-        const bodyRect = sidebarEl.parentElement ? sidebarEl.parentElement.getBoundingClientRect() : { width: 0 };
-        const minW = window.innerWidth <= 760 ? 210 : 256;
-        const maxW = bodyRect.width > 0 ? Math.max(minW, Math.round(bodyRect.width - 140)) : Math.max(minW, 600);
-        return { min: minW, max: maxW, defaultValue: minW };
-      },
+      getBounds,
       getValue: (bounds) => {
         const inlineW = parseFloat(sidebarEl.style.width);
         if (Number.isFinite(inlineW) && inlineW > 0) return inlineW;
@@ -11388,7 +11403,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       setValue: (nextW) => {
         const rounded = Math.round(nextW);
         sidebarEl.style.width = `${rounded}px`;
-        sidebarEl.style.flex = `0 0 ${rounded}px`;
+        sidebarEl.style.flex = `0 1 ${rounded}px`;
         return rounded;
       },
       valueFromPointer: (e) => {
@@ -11411,6 +11426,36 @@ window.initAccessibleTablist = initAccessibleTablist;
         sidebarEl.classList.remove('resizing');
       },
     });
+    const clampSidebarWidth = () => {
+      const inlineW = parseFloat(sidebarEl.style.width);
+      const bounds = getBounds();
+      if (Number.isFinite(inlineW) && inlineW > 0) {
+        const bodyRect = sidebarEl.parentElement ? sidebarEl.parentElement.getBoundingClientRect() : { width: 0 };
+        if (bodyRect.width > 0) {
+          if (inlineW > bounds.max || inlineW < bounds.min) {
+            const clamped = Math.max(bounds.min, Math.min(bounds.max, Math.round(inlineW)));
+            if (window.innerWidth <= 760 && clamped <= bounds.min) {
+              sidebarEl.style.removeProperty('width');
+              sidebarEl.style.removeProperty('flex');
+            } else {
+              sidebarEl.style.width = `${clamped}px`;
+              sidebarEl.style.flex = `0 1 ${clamped}px`;
+            }
+          }
+        } else if (window.innerWidth <= 760 && inlineW > bounds.min) {
+          sidebarEl.style.removeProperty('width');
+          sidebarEl.style.removeProperty('flex');
+        }
+      }
+      ctrl?.syncAria();
+    };
+    const scheduleClampSidebarWidth = () => {
+      clampSidebarWidth();
+      requestAnimationFrame(clampSidebarWidth);
+    };
+    window.addEventListener('resize', scheduleClampSidebarWidth);
+    window.addEventListener('orientationchange', () => setTimeout(scheduleClampSidebarWidth, 120));
+    return ctrl;
   }
   const view3dSbResizer = document.getElementById('cp-3d-sb-resizer');
   const arSbResizer = document.getElementById('cp-ar-sb-resizer');
@@ -20552,12 +20597,19 @@ __PWA_HEAD_TAGS__
       display: flex;
       flex-direction: column;
       gap: 10px;
+      min-width: 0;
       font-size: 12.5px;
       line-height: 1.5;
       color: var(--gem-muted);
       max-height: min(76vh, 600px);
       max-height: min(76dvh, 600px);
       overflow-y: auto;
+      overflow-x: hidden;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+    .gem-terms-body > * {
+      min-width: 0;
     }
     .gem-terms-body h3 {
       margin: 4px 0 0;
@@ -21682,6 +21734,7 @@ __PWA_HEAD_TAGS__
     }
     .gem-modal {
       width: 100%;
+      min-width: 0;
       max-width: 496px;
       margin: auto;
       display: flex;
@@ -21693,6 +21746,10 @@ __PWA_HEAD_TAGS__
       box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
       overflow: hidden;
       font-family: var(--font-sans);
+    }
+    .gem-modal code {
+      overflow-wrap: anywhere;
+      word-break: break-word;
     }
     .gem-modal-head {
       display: flex;
@@ -21730,6 +21787,7 @@ __PWA_HEAD_TAGS__
       display: flex;
       flex-direction: column;
       gap: 11px;
+      min-width: 0;
       min-height: 0;
     }
     .gem-add-files-section {
@@ -21753,9 +21811,12 @@ __PWA_HEAD_TAGS__
     }
     .gem-clear-status {
       margin-top: 10px;
+      min-width: 0;
       font-size: 11.5px;
       line-height: 1.45;
       color: var(--gem-muted);
+      overflow-wrap: anywhere;
+      word-break: break-word;
     }
     .gem-clear-status code {
       font-family: 'Roboto Mono', monospace;
@@ -21763,6 +21824,8 @@ __PWA_HEAD_TAGS__
       padding: 1px 4px;
       border-radius: 4px;
       background: var(--gem-surface-2, rgba(127, 127, 127, 0.12));
+      overflow-wrap: anywhere;
+      word-break: break-word;
     }
     .gem-field-lbl {
       display: block;
@@ -24430,6 +24493,11 @@ GEMINI_SHELL_JS = r"""
   function computeSplitDirection() {
     const w = window.innerWidth;
     const h = window.innerHeight;
+    if (w < 640) {
+      // Narrow viewports (including 400% desktop zoom at 320x256 and narrow phones):
+      // stack split panes vertically so each pane spans the full viewport width.
+      return 'horizontal';
+    }
     const isMobileOrTablet =
       (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) ||
       Math.min(w, h) <= 900;
