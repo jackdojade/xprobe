@@ -1167,10 +1167,21 @@ body.cp-fullwidth #panel-cross-probe {
 .cp-kc-sec.open > .cp-kc-sec-summary::before {
   content: "▾";
 }
+.cp-kc-fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-inline-size: 0;
+}
 .cp-kc-opt-lbl {
   font-size: 11px;
   color: #B6BCC6;
   margin: 5px 0 3px;
+}
+legend.cp-kc-opt-lbl {
+  display: block;
+  width: 100%;
+  padding: 0;
 }
 .cp-kc-radios {
   display: flex;
@@ -2467,12 +2478,14 @@ CROSSPROBE_PANEL_HTML = r"""
 
                   <details class="cp-kc-sec" open>
                     <summary>Layer Display Options</summary>
-                    <div class="cp-kc-opt-lbl" id="cp-dim-lbl" data-hk-text="Not-active layers{hk:H}:">Not-active layers (H):</div>
-                    <div class="cp-kc-radios" id="cp-dim-radios">
-                      <label><input type="radio" name="cp-dim" value="normal" checked /> Normal</label>
-                      <label><input type="radio" name="cp-dim" value="dim" /> Dim</label>
-                      <label><input type="radio" name="cp-dim" value="hide" /> Hide</label>
-                    </div>
+                    <fieldset class="cp-kc-fieldset">
+                      <legend class="cp-kc-opt-lbl" id="cp-dim-lbl" data-hk-text="Not-active layers{hk:H}:">Not-active layers (H):</legend>
+                      <div class="cp-kc-radios" id="cp-dim-radios">
+                        <label><input type="radio" name="cp-dim" value="normal" checked /> Normal</label>
+                        <label><input type="radio" name="cp-dim" value="dim" /> Dim</label>
+                        <label><input type="radio" name="cp-dim" value="hide" /> Hide</label>
+                      </div>
+                    </fieldset>
                     <label class="cp-kc-chk" style="margin-bottom:6px;">
                       <input type="checkbox" id="cp-flip-board" /> <span id="cp-flip-board-lbl" data-hk-text="Flip board view{hk:V}">Flip board view (V)</span>
                     </label>
@@ -2540,18 +2553,22 @@ CROSSPROBE_PANEL_HTML = r"""
                   </details>
                   <details class="cp-kc-sec" open>
                     <summary>Net Display Options</summary>
-                    <div class="cp-kc-opt-lbl">Net colors:</div>
-                    <div class="cp-kc-radios" id="cp-netcolor-radios">
-                      <label><input type="radio" name="cp-netcol" value="all" checked /> All</label>
-                      <label><input type="radio" name="cp-netcol" value="highlighted" /> Highlighted</label>
-                      <label><input type="radio" name="cp-netcol" value="none" /> None</label>
-                    </div>
-                    <div class="cp-kc-opt-lbl">Net labels:</div>
-                    <div class="cp-kc-radios" id="cp-netlbl-radios">
-                      <label><input type="radio" name="cp-netlbl" value="all" checked /> All</label>
-                      <label><input type="radio" name="cp-netlbl" value="selected" /> Selected</label>
-                      <label><input type="radio" name="cp-netlbl" value="none" /> None</label>
-                    </div>
+                    <fieldset class="cp-kc-fieldset">
+                      <legend class="cp-kc-opt-lbl">Net colors:</legend>
+                      <div class="cp-kc-radios" id="cp-netcolor-radios">
+                        <label><input type="radio" name="cp-netcol" value="all" checked /> All</label>
+                        <label><input type="radio" name="cp-netcol" value="highlighted" /> Highlighted</label>
+                        <label><input type="radio" name="cp-netcol" value="none" /> None</label>
+                      </div>
+                    </fieldset>
+                    <fieldset class="cp-kc-fieldset">
+                      <legend class="cp-kc-opt-lbl">Net labels:</legend>
+                      <div class="cp-kc-radios" id="cp-netlbl-radios">
+                        <label><input type="radio" name="cp-netlbl" value="all" checked /> All</label>
+                        <label><input type="radio" name="cp-netlbl" value="selected" /> Selected</label>
+                        <label><input type="radio" name="cp-netlbl" value="none" /> None</label>
+                      </div>
+                    </fieldset>
                   </details>
                 </div>
 
@@ -2896,9 +2913,9 @@ CROSSPROBE_PANEL_HTML = r"""
                       <div class="ar-sb-row">
                         <span>Board Side</span>
                         <div class="gem-seg ar-seg-compact" id="ar-side-seg" role="group" aria-label="Board side">
-                          <button type="button" class="gem-seg-btn active" data-ar-side="auto">Auto</button>
-                          <button type="button" class="gem-seg-btn" data-ar-side="top">Top</button>
-                          <button type="button" class="gem-seg-btn" data-ar-side="bottom">Bot</button>
+                          <button type="button" class="gem-seg-btn active" data-ar-side="auto" aria-pressed="true">Auto</button>
+                          <button type="button" class="gem-seg-btn" data-ar-side="top" aria-pressed="false" tabindex="-1">Top</button>
+                          <button type="button" class="gem-seg-btn" data-ar-side="bottom" aria-pressed="false" tabindex="-1">Bot</button>
                         </div>
                       </div>
                       <div class="ar-sb-row"><span>Detected</span><span id="ar-sb-detected-side" style="font-family:var(--font-mono);">—</span></div>
@@ -3532,6 +3549,84 @@ function initAccessibleTablist(tablistEl, options) {
   return { activate, activateByIndex, getTabs };
 }
 window.initAccessibleTablist = initAccessibleTablist;
+
+(function initXprobeSegGroup() {
+  if (window.__XPROBE_SEG_GROUP__) return;
+
+  function getButtons(groupEl) {
+    if (!groupEl) return [];
+    return Array.from(groupEl.querySelectorAll('.gem-seg-btn'));
+  }
+
+  function getFocusableButtons(groupEl) {
+    return getButtons(groupEl).filter((b) => !b.disabled && !b.hidden);
+  }
+
+  function syncSegGroupRovingTabindex(groupEl) {
+    if (!groupEl) return;
+    const btns = getFocusableButtons(groupEl);
+    if (!btns.length) return;
+    let activeIdx = btns.findIndex((b) => b.classList.contains('active'));
+    if (activeIdx < 0) activeIdx = 0;
+    btns.forEach((b, i) => b.setAttribute('tabindex', i === activeIdx ? '0' : '-1'));
+  }
+
+  function setSegmentedActive(groupEl, activeBtn) {
+    if (!groupEl) return;
+    const btns = getButtons(groupEl);
+    btns.forEach((b) => {
+      const isActive = b === activeBtn;
+      b.classList.toggle('active', isActive);
+      b.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+    });
+    syncSegGroupRovingTabindex(groupEl);
+  }
+
+  function initAccessibleSegGroup(groupEl) {
+    if (!groupEl) return;
+    if (groupEl.dataset && groupEl.dataset.segGroupInit === '1') {
+      syncSegGroupRovingTabindex(groupEl);
+      return;
+    }
+    if (groupEl.dataset) groupEl.dataset.segGroupInit = '1';
+    const btns = getButtons(groupEl);
+    const activeBtn = btns.find((b) => b.classList.contains('active')) || null;
+    if (activeBtn) {
+      setSegmentedActive(groupEl, activeBtn);
+    } else {
+      syncSegGroupRovingTabindex(groupEl);
+    }
+    groupEl.addEventListener('keydown', (e) => {
+      const btn = e.target && e.target.closest ? e.target.closest('.gem-seg-btn') : null;
+      if (!btn || !groupEl.contains(btn)) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      const focusableBtns = getFocusableButtons(groupEl);
+      const curIdx = focusableBtns.indexOf(btn);
+      if (curIdx < 0 || !focusableBtns.length) return;
+      let nextIdx = -1;
+      if (e.key === 'ArrowRight') nextIdx = (curIdx + 1) % focusableBtns.length;
+      else if (e.key === 'ArrowLeft') nextIdx = (curIdx - 1 + focusableBtns.length) % focusableBtns.length;
+      else if (e.key === 'Home') nextIdx = 0;
+      else if (e.key === 'End') nextIdx = focusableBtns.length - 1;
+      else return;
+      e.preventDefault();
+      e.stopPropagation();
+      const target = focusableBtns[nextIdx];
+      target.click();
+      syncSegGroupRovingTabindex(groupEl);
+      target.focus();
+    });
+  }
+
+  window.__XPROBE_SEG_GROUP__ = {
+    syncSegGroupRovingTabindex,
+    setSegmentedActive,
+    initAccessibleSegGroup,
+  };
+  window.syncSegGroupRovingTabindex = syncSegGroupRovingTabindex;
+  window.setSegmentedActive = setSegmentedActive;
+  window.initAccessibleSegGroup = initAccessibleSegGroup;
+})();
 
 (function initXprobeLiveAnnouncer() {
   if (typeof window.announceStatus === 'function') return;
@@ -18673,10 +18768,11 @@ window.initAccessibleTablist = initAccessibleTablist;
   });
 
   if (arSideSeg) {
+    initAccessibleSegGroup(arSideSeg);
     arSideSeg.querySelectorAll('button[data-ar-side]').forEach((btn) => {
       btn.addEventListener('click', () => {
         arState.sideMode = btn.dataset.arSide;
-        arSideSeg.querySelectorAll('button').forEach(b => b.classList.toggle('active', b === btn));
+        setSegmentedActive(arSideSeg, btn);
         arResetTracker();
         arUpdateToolbarVisuals();
       });
@@ -19103,11 +19199,8 @@ window.initAccessibleTablist = initAccessibleTablist;
     if (!cfg) return;
     const isCharuco = t === 'charuco';
     if (arGenType) {
-      arGenType.querySelectorAll('button[data-board-type]').forEach((b) => {
-        const active = b.dataset.boardType === t;
-        b.classList.toggle('active', active);
-        b.setAttribute('aria-pressed', active ? 'true' : 'false');
-      });
+      const activeBtn = arGenType.querySelector(`button[data-board-type="${t}"]`);
+      setSegmentedActive(arGenType, activeBtn);
     }
     if (arGenSquareRow) arGenSquareRow.hidden = !isCharuco;
     if (arGenSepRow) arGenSepRow.hidden = isCharuco;
@@ -19303,6 +19396,7 @@ window.initAccessibleTablist = initAccessibleTablist;
   }
 
   if (arGenType) {
+    initAccessibleSegGroup(arGenType);
     arGenType.querySelectorAll('button[data-board-type]').forEach((btn) => {
       btn.addEventListener('click', () => {
         loadGenControlsFromState(btn.dataset.boardType);
@@ -19331,10 +19425,11 @@ window.initAccessibleTablist = initAccessibleTablist;
     el.addEventListener('change', () => renderGeneratorPreview());
   });
   if (arGenPreviewModeSeg) {
+    initAccessibleSegGroup(arGenPreviewModeSeg);
     arGenPreviewModeSeg.querySelectorAll('button[data-preview-mode]').forEach((btn) => {
       btn.addEventListener('click', () => {
         arState.genPreviewMode = btn.dataset.previewMode;
-        arGenPreviewModeSeg.querySelectorAll('button').forEach(b => b.classList.toggle('active', b === btn));
+        setSegmentedActive(arGenPreviewModeSeg, btn);
         renderGeneratorPreview();
       });
     });
@@ -23222,7 +23317,7 @@ __CROSSPROBE_PANEL_HTML__
             <div class="ar-board-type-row">
               <div class="gem-seg ar-gen-type-seg" id="ar-gen-type" role="group" aria-label="Board type">
                 <button type="button" class="gem-seg-btn active" data-board-type="aruco" aria-pressed="true" title="ArUco Grid (Target)">ArUco Grid</button>
-                <button type="button" class="gem-seg-btn" data-board-type="charuco" aria-pressed="false" title="ChArUco Grid (Calibration)">ChArUco Grid</button>
+                <button type="button" class="gem-seg-btn" data-board-type="charuco" aria-pressed="false" tabindex="-1" title="ChArUco Grid (Calibration)">ChArUco Grid</button>
               </div>
               <button type="button" class="ar-sb-btn" id="ar-gen-reset-defaults">Load default values</button>
             </div>
@@ -23296,8 +23391,8 @@ __CROSSPROBE_PANEL_HTML__
         <div class="ar-gen-preview-col">
           <div class="ar-gen-preview-bar">
             <div class="gem-seg ar-gen-fit-seg" id="ar-gen-preview-mode" role="group" aria-label="Preview scale">
-              <button type="button" class="gem-seg-btn active" data-preview-mode="fit">Fit page</button>
-              <button type="button" class="gem-seg-btn" data-preview-mode="actual">Actual dimensions</button>
+              <button type="button" class="gem-seg-btn active" data-preview-mode="fit" aria-pressed="true">Fit page</button>
+              <button type="button" class="gem-seg-btn" data-preview-mode="actual" aria-pressed="false" tabindex="-1">Actual dimensions</button>
             </div>
             <button type="button" class="gem-btn gem-btn-primary" id="ar-gen-save-pdf">Save PDF</button>
           </div>
@@ -23716,14 +23811,7 @@ GEMINI_SHELL_JS = r"""
 
   function syncAutoUpdateUi() {
     if (updatesGroup) updatesGroup.hidden = !isHostedPwa;
-    if (autoUpdateOnBtn) {
-      autoUpdateOnBtn.classList.toggle('active', autoUpdateChecksEnabled);
-      autoUpdateOnBtn.setAttribute('aria-pressed', String(autoUpdateChecksEnabled));
-    }
-    if (autoUpdateOffBtn) {
-      autoUpdateOffBtn.classList.toggle('active', !autoUpdateChecksEnabled);
-      autoUpdateOffBtn.setAttribute('aria-pressed', String(!autoUpdateChecksEnabled));
-    }
+    setSegmentedActive(autoUpdateSegEl, autoUpdateChecksEnabled ? autoUpdateOnBtn : autoUpdateOffBtn);
     syncSegGroupRovingTabindex(autoUpdateSegEl);
   }
 
@@ -24783,6 +24871,8 @@ GEMINI_SHELL_JS = r"""
   }
 
   function syncSegGroupRovingTabindex(groupEl) {
+    const segGroupHelper = window.__XPROBE_SEG_GROUP__;
+    if (segGroupHelper) return segGroupHelper.syncSegGroupRovingTabindex(groupEl);
     if (!groupEl) return;
     const btns = Array.from(groupEl.querySelectorAll('.gem-seg-btn')).filter((b) => !b.disabled && !b.hidden);
     if (!btns.length) return;
@@ -24791,29 +24881,22 @@ GEMINI_SHELL_JS = r"""
     btns.forEach((b, i) => b.setAttribute('tabindex', i === activeIdx ? '0' : '-1'));
   }
 
-  function initAccessibleSegGroup(groupEl) {
+  function setSegmentedActive(groupEl, activeBtn) {
+    const segGroupHelper = window.__XPROBE_SEG_GROUP__;
+    if (segGroupHelper) return segGroupHelper.setSegmentedActive(groupEl, activeBtn);
     if (!groupEl) return;
-    syncSegGroupRovingTabindex(groupEl);
-    groupEl.addEventListener('keydown', (e) => {
-      const btn = e.target && e.target.closest ? e.target.closest('.gem-seg-btn') : null;
-      if (!btn || !groupEl.contains(btn)) return;
-      if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
-      const btns = Array.from(groupEl.querySelectorAll('.gem-seg-btn')).filter((b) => !b.disabled && !b.hidden);
-      const curIdx = btns.indexOf(btn);
-      if (curIdx < 0 || !btns.length) return;
-      let nextIdx = -1;
-      if (e.key === 'ArrowRight') nextIdx = (curIdx + 1) % btns.length;
-      else if (e.key === 'ArrowLeft') nextIdx = (curIdx - 1 + btns.length) % btns.length;
-      else if (e.key === 'Home') nextIdx = 0;
-      else if (e.key === 'End') nextIdx = btns.length - 1;
-      else return;
-      e.preventDefault();
-      e.stopPropagation();
-      const target = btns[nextIdx];
-      target.click();
-      syncSegGroupRovingTabindex(groupEl);
-      target.focus();
+    Array.from(groupEl.querySelectorAll('.gem-seg-btn')).forEach((b) => {
+      const isActive = b === activeBtn;
+      b.classList.toggle('active', isActive);
+      b.setAttribute('aria-pressed', isActive ? 'true' : 'false');
     });
+    syncSegGroupRovingTabindex(groupEl);
+  }
+
+  function initAccessibleSegGroup(groupEl) {
+    const segGroupHelper = window.__XPROBE_SEG_GROUP__;
+    if (segGroupHelper) return segGroupHelper.initAccessibleSegGroup(groupEl);
+    syncSegGroupRovingTabindex(groupEl);
   }
 
   const shortcutsSegEl = document.getElementById('gem-shortcuts-seg');
@@ -24824,13 +24907,8 @@ GEMINI_SHELL_JS = r"""
     currentThemeMode = m;
     const effective = resolveTheme(m);
     document.documentElement.setAttribute('data-theme', effective);
-    themeAutoBtn.classList.toggle('active', m === 'auto');
-    themeLightBtn.classList.toggle('active', m === 'light');
-    themeDarkBtn.classList.toggle('active', m === 'dark');
-    themeAutoBtn.setAttribute('aria-pressed', String(m === 'auto'));
-    themeLightBtn.setAttribute('aria-pressed', String(m === 'light'));
-    themeDarkBtn.setAttribute('aria-pressed', String(m === 'dark'));
-    syncSegGroupRovingTabindex(themeSegEl);
+    const activeThemeBtn = m === 'light' ? themeLightBtn : (m === 'dark' ? themeDarkBtn : themeAutoBtn);
+    setSegmentedActive(themeSegEl, activeThemeBtn);
     if (!opts.skipPersist) {
       try { localStorage.setItem(THEME_KEY, m); } catch (_) {}
     }
@@ -24977,22 +25055,15 @@ GEMINI_SHELL_JS = r"""
 
   function syncShortcutUi(mode) {
     const m = (mode === 'alt-shift' || mode === 'off' || mode === 'standard') ? mode : 'standard';
-    if (shortcutsStandardBtn) {
-      shortcutsStandardBtn.classList.toggle('active', m === 'standard');
-      shortcutsStandardBtn.setAttribute('aria-pressed', String(m === 'standard'));
-    }
     if (shortcutsAltShiftBtn) {
       shortcutsAltShiftBtn.textContent = altShiftLabel;
       shortcutsAltShiftBtn.setAttribute('title', altShiftName);
       shortcutsAltShiftBtn.setAttribute('aria-label', altShiftName);
-      shortcutsAltShiftBtn.classList.toggle('active', m === 'alt-shift');
-      shortcutsAltShiftBtn.setAttribute('aria-pressed', String(m === 'alt-shift'));
     }
-    if (shortcutsOffBtn) {
-      shortcutsOffBtn.classList.toggle('active', m === 'off');
-      shortcutsOffBtn.setAttribute('aria-pressed', String(m === 'off'));
-    }
-    syncSegGroupRovingTabindex(shortcutsSegEl);
+    const activeShortcutBtn = m === 'alt-shift'
+      ? shortcutsAltShiftBtn
+      : (m === 'off' ? shortcutsOffBtn : shortcutsStandardBtn);
+    setSegmentedActive(shortcutsSegEl, activeShortcutBtn);
     if (window.__XPROBE_SHORTCUTS__?.syncHints) {
       window.__XPROBE_SHORTCUTS__.syncHints(m);
     }
