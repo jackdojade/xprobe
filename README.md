@@ -20,7 +20,7 @@ xprobe/
     ├── launch_viewer.py            # Optional local HTTP server for developer tests
     ├── viewer_builder.py           # PWA and single-file installer generator
     ├── viewer_ui.py                # Viewer HTML, CSS, 3D WebGL2 renderer, Live AR UI, and shell JS
-    ├── macos_template/             # Native universal WKWebView macOS app template
+    ├── macos_template/             # Native universal WKWebView macOS app template & Objective-C source (src/)
     └── vendor/                     # Vendored offline libraries, parsers, fonts, and icons
 ```
 
@@ -59,19 +59,20 @@ The Service Worker caches all runtime files (`pdf.js`, `opencv.js`, `ar_engine.j
 ## Security and Privacy Architecture
 
 - **Local memory processing:** xprobe parses all selected design files (schematics, PCB outputs, BOM spreadsheets, netlists, and 3D models) in local device memory (RAM). xprobe does not upload files to a remote server. Live AR camera frames stay in local memory. xprobe does not record or transmit camera frames. Use **Settings → Clear Local Data** to erase session data and browser cache.
-- **Strict CSP and HTTP headers:** The `viewer/_headers` file sets these security headers:
+- **Strict CSP and HTTP headers:** The `viewer/_headers` file sets these security headers (and `viewer/index.html` embeds a matching `<meta http-equiv="Content-Security-Policy">` tag for offline `file://` and desktop shells, omitting directives ignored in `<meta>`):
   - `script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval'`
   - `connect-src 'self' data: blob:`
   - `frame-ancestors 'none'` and `form-action 'none'`
   - `Permissions-Policy: camera=(self)`
   - HSTS, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, and `Referrer-Policy: no-referrer`
+- **Hardened macOS `WKWebView` shell:** `Install_xprobe.dmg` builds its universal (`arm64` + `x86_64`) `SCH-PCB Viewer` binary from auditable Objective-C source in `source/macos_template/src/main.m`. It loads bundled viewer assets with directory-scoped `file://` access (without `allowFileAccessFromFileURLs`), installs a compiled `WKContentRuleList` blocking outbound `http`/`https`/`ws`/`wss`/`ftp` requests, restricts in-app navigation to the bundled `viewer/` directory via `WKNavigationDelegate`, and routes external `http`/`https`/`mailto` links (including `target="_blank"`) to the default system browser or mail client via `NSWorkspace`. Use `reset-profile.sh` (`top.jackdojade.xprobe`) to clear local WebKit storage.
 - **Parser and PDF.js safeguards:** Embedded PDF.js operates with `isEvalSupported: false` and `enableScripting: false`. The TAR, ZIP, GZIP, EDIF, and BOM parsers apply decompression limits, recursion-depth limits, and range limits.
 
 ---
 
 ## Rebuild from Source
 
-Python 3.9 or newer (standard library only) is necessary to rebuild xprobe. macOS `.dmg` packaging uses `hdiutil` on macOS. Optional Android APK generation uses a local Android SDK (`aapt2`, `d8`, `zipalign`, `apksigner`) and JDK (`javac`, `keytool`).
+Python 3.9 or newer (standard library only) is necessary to rebuild xprobe. macOS `.dmg` packaging compiles `source/macos_template/src/main.m` into a universal (`arm64` + `x86_64`, macOS 11.0+) binary using `clang` and `lipo`, then packs the disk image with `hdiutil` on macOS (skipped cleanly on Linux and Windows). Optional Android APK generation uses a local Android SDK (`aapt2`, `d8`, `zipalign`, `apksigner`) and JDK (`javac`, `keytool`).
 
 ```bash
 # Rebuild viewer/ PWA and all installers into local release/1.16.0/
