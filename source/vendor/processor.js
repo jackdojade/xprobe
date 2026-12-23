@@ -8599,19 +8599,23 @@ async function parseFabricationFile(file, options = {}) {
   throw new Error(`Unsupported or unrecognized PCB fabrication format for "${file?.name || 'unknown file'}".`);
 }
 
-async function parseFabricationStepWithWorker(file, stepName) {
+async function parseFabricationStepWithWorker(file, stepName, opts = {}) {
+  const signal = opts?.signal || null;
+  throwIfAborted(signal);
   const options = stepName ? { stepName } : {};
-  const worker = createProcessorWorkerClient();
+  const worker = createProcessorWorkerClient(signal);
   if (worker) {
     try {
       const buf = await file.arrayBuffer();
+      throwIfAborted(signal);
       return await worker.call('parseFab', { buffer: buf, name: file.name, options }, [buf]);
     } catch (err) {
-      if (isUnsupportedBinaryCadError(err) || isResourceLimitError(err)) throw err;
+      if (isAbortError(err) || isUnsupportedBinaryCadError(err) || isResourceLimitError(err)) throw err;
     } finally {
       worker.terminate();
     }
   }
+  throwIfAborted(signal);
   return await parseFabricationFile(file, options);
 }
 
@@ -12319,6 +12323,47 @@ function analyzeSchematicPage(opList, OPS, textContent, pw, ph, compPins, compUp
   return { wires: wiresOut, pins: pinsOut, ignoredCompBoxes };
 }
 
+const activeProcessorWorkers = new Set();
+let activeProcessingEpoch = 0;
+
+function createAbortError(message = 'Processing cancelled') {
+  if (typeof DOMException !== 'undefined') {
+    try { return new DOMException(message, 'AbortError'); } catch (_) {}
+  }
+  const err = new Error(message);
+  err.name = 'AbortError';
+  return err;
+}
+
+function isAbortError(err) {
+  return Boolean(err && (err.name === 'AbortError' || err.code === 'ABORT_ERR'));
+}
+
+function throwIfAborted(signal) {
+  if (signal && signal.aborted) {
+    throw createAbortError();
+  }
+}
+
+function terminateActiveWorkers(reason = 'Processing cancelled') {
+  const workers = Array.from(activeProcessorWorkers);
+  activeProcessorWorkers.clear();
+  let count = 0;
+  for (const client of workers) {
+    try {
+      client.terminate(createAbortError(reason));
+      count++;
+    } catch (_) {}
+  }
+  return count;
+}
+
+function cancelActiveProcessing() {
+  activeProcessingEpoch += 1;
+  const terminatedWorkers = terminateActiveWorkers('Processing cancelled');
+  return { cancelled: true, terminatedWorkers, epoch: activeProcessingEpoch };
+}
+
 function canUseProcessorWorker() {
   return (
     typeof Worker !== 'undefined' &&
@@ -12327,7 +12372,8 @@ function canUseProcessorWorker() {
   );
 }
 
-function createProcessorWorkerClient() {
+function createProcessorWorkerClient(signal = null) {
+  throwIfAborted(signal);
   if (!canUseProcessorWorker()) return null;
   let worker = null;
   try {
@@ -12339,6 +12385,42 @@ function createProcessorWorkerClient() {
   let nextId = 1;
   const pending = new Map();
   let dead = false;
+  let cancelled = false;
+  let onAbort = null;
+
+  const detachAbort = () => {
+    if (signal && onAbort && typeof signal.removeEventListener === 'function') {
+      try { signal.removeEventListener('abort', onAbort); } catch (_) {}
+    }
+    onAbort = null;
+  };
+
+  const client = {
+    call(cmd, payload, transfer = []) {
+      if (signal && signal.aborted) return Promise.reject(createAbortError());
+      if (dead) return Promise.reject(cancelled ? createAbortError() : new Error('Worker terminated'));
+      return new Promise((resolve, reject) => {
+        const id = nextId++;
+        pending.set(id, { resolve, reject });
+        try {
+          worker.postMessage({ id, cmd, ...payload }, transfer);
+        } catch (err) {
+          pending.delete(id);
+          reject(err);
+        }
+      });
+    },
+    terminate(reasonErr = null) {
+      if (isAbortError(reasonErr)) cancelled = true;
+      dead = true;
+      activeProcessorWorkers.delete(client);
+      detachAbort();
+      const err = reasonErr || (cancelled ? createAbortError() : new Error('Worker terminated'));
+      for (const entry of pending.values()) entry.reject(err);
+      pending.clear();
+      try { worker.terminate(); } catch (_) {}
+    },
+  };
 
   worker.onmessage = (ev) => {
     const data = ev.data;
@@ -12351,32 +12433,21 @@ function createProcessorWorkerClient() {
   };
   worker.onerror = (err) => {
     dead = true;
+    activeProcessorWorkers.delete(client);
+    detachAbort();
     const e = new Error(err?.message || 'Processor worker error');
     for (const entry of pending.values()) entry.reject(e);
     pending.clear();
   };
 
-  return {
-    call(cmd, payload, transfer = []) {
-      if (dead) return Promise.reject(new Error('Worker terminated'));
-      return new Promise((resolve, reject) => {
-        const id = nextId++;
-        pending.set(id, { resolve, reject });
-        try {
-          worker.postMessage({ id, cmd, ...payload }, transfer);
-        } catch (err) {
-          pending.delete(id);
-          reject(err);
-        }
-      });
-    },
-    terminate() {
-      dead = true;
-      for (const entry of pending.values()) entry.reject(new Error('Worker terminated'));
-      pending.clear();
-      try { worker.terminate(); } catch (_) {}
-    },
-  };
+  activeProcessorWorkers.add(client);
+  if (signal && typeof signal.addEventListener === 'function') {
+    onAbort = () => client.terminate(createAbortError());
+    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) onAbort();
+  }
+
+  return client;
 }
 
 function extractTextHotspots(textContent, pw, ph, compUpper, netExact, netUpper, netNorm, ignoredCompBoxes, singlePinComps = null, vpTransform = null) {
@@ -12449,15 +12520,23 @@ function extractTextHotspots(textContent, pw, ph, compUpper, netExact, netUpper,
   return hotspots;
 }
 
-async function processSchematicPdf(file, validComponents, validNets, compPinsMap, onProgress) {
+async function processSchematicPdf(file, validComponents, validNets, compPinsMap, onProgress, opts = {}) {
+  const signal = opts?.signal || null;
+  throwIfAborted(signal);
   const pdfjs = await loadPdfJs();
+  throwIfAborted(signal);
   const data = new Uint8Array(await file.arrayBuffer());
+  throwIfAborted(signal);
   const doc = await pdfjs.getDocument({
     data,
     useSystemFonts: true,
     isEvalSupported: false,
     enableScripting: false,
   }).promise;
+  if (signal && signal.aborted) {
+    try { await doc.destroy(); } catch (_) {}
+    throw createAbortError();
+  }
   if (doc.numPages > MAX_PDF_PAGES) {
     try { await doc.destroy(); } catch (_) {}
     throw new Error(`Schematic PDF exceeds maximum allowed page count (${MAX_PDF_PAGES}).`);
@@ -12480,6 +12559,10 @@ async function processSchematicPdf(file, validComponents, validNets, compPinsMap
 
   // Phase 1a: Read page dimensions & text content across all pages
   for (let p = 1; p <= numPages; p++) {
+    if (signal && signal.aborted) {
+      try { await doc.destroy(); } catch (_) {}
+      throw createAbortError();
+    }
     if (onProgress && (p === 1 || p === numPages || p % 5 === 0)) {
       onProgress(`Indexing schematic text (${p}/${numPages})...`);
     }
@@ -12778,19 +12861,20 @@ async function processSchematicPdf(file, validComponents, validNets, compPinsMap
   };
 
   const getAnalyzeWorker = () => {
-    if (!canAnalyze || destroyed || !canUseProcessorWorker()) return null;
+    if (!canAnalyze || destroyed || (signal && signal.aborted) || !canUseProcessorWorker()) return null;
     if (!analyzeWorker) {
-      analyzeWorker = createProcessorWorkerClient();
+      analyzeWorker = createProcessorWorkerClient(signal);
       if (analyzeWorker) {
         analyzeWorkerReady = analyzeWorker.call('initSchContext', {
           OPS: pdfjs.OPS,
           compPinsEntries: Array.from(compPinsMap.entries()),
           validComps: Array.from(validComponents || []),
           validNets: Array.from(validNetSet),
-        }).catch(() => {
-          try { analyzeWorker?.terminate(); } catch (_) {}
+        }).catch((err) => {
+          try { analyzeWorker?.terminate(isAbortError(err) ? err : null); } catch (_) {}
           analyzeWorker = null;
           analyzeWorkerReady = null;
+          if (isAbortError(err)) throw err;
         });
       }
     }
@@ -12846,12 +12930,19 @@ async function processSchematicPdf(file, validComponents, validNets, compPinsMap
       try { page.cleanup(); } catch (_) {}
       pendingTexts[pageNum] = null;
 
-      if (destroyed) return;
+      if (destroyed || (signal && signal.aborted)) {
+        if (signal && signal.aborted) throw createAbortError();
+        return;
+      }
       let analyzed = { wires: [], pins: [], ignoredCompBoxes: [] };
       try {
         const wClient = getAnalyzeWorker();
         if (wClient && analyzeWorkerReady) {
           await analyzeWorkerReady;
+          if (destroyed || (signal && signal.aborted)) {
+            if (signal && signal.aborted) throw createAbortError();
+            return;
+          }
           if (analyzeWorker && !destroyed) {
             analyzed = await analyzeWorker.call('analyzePage', { opList, textContent, pw, ph, vpTransform });
           } else {
@@ -12860,11 +12951,18 @@ async function processSchematicPdf(file, validComponents, validNets, compPinsMap
             );
           }
         } else {
+          if (destroyed || (signal && signal.aborted)) {
+            if (signal && signal.aborted) throw createAbortError();
+            return;
+          }
           analyzed = analyzeSchematicPage(
             opList, pdfjs.OPS, textContent, pw, ph, compPinsMap, compUpper, netExact, netUpper, netNorm, validNetSet, singlePinComps, vpTransform
           );
         }
-      } catch (_) {
+      } catch (err) {
+        if (isAbortError(err) || destroyed || (signal && signal.aborted)) {
+          throw isAbortError(err) ? err : createAbortError();
+        }
         try {
           analyzed = analyzeSchematicPage(
             opList, pdfjs.OPS, textContent, pw, ph, compPinsMap, compUpper, netExact, netUpper, netNorm, validNetSet, singlePinComps, vpTransform
@@ -12874,7 +12972,10 @@ async function processSchematicPdf(file, validComponents, validNets, compPinsMap
         }
       }
 
-      if (destroyed) return;
+      if (destroyed || (signal && signal.aborted)) {
+        if (signal && signal.aborted) throw createAbortError();
+        return;
+      }
       applyAnalyzedResult(pageNum, analyzed);
       if (!analyzedFlags[pageNum]) {
         analyzedFlags[pageNum] = 1;
@@ -12901,7 +13002,11 @@ async function processSchematicPdf(file, validComponents, validNets, compPinsMap
       for (let p = 1; p <= numPages; p++) {
         if (destroyed) return;
         if (analyzedFlags[p]) continue;
-        await ensurePageAnalyzed(p);
+        try {
+          await ensurePageAnalyzed(p);
+        } catch (err) {
+          if (isAbortError(err) || destroyed) return;
+        }
         if (destroyed) return;
         if (typeof onPageDone === 'function') {
           try { onPageDone(p, analyzedCount, numPages); } catch (_) {}
@@ -12960,12 +13065,26 @@ async function processSchematicPdf(file, validComponents, validNets, compPinsMap
   };
 
   // Pre-render & analyze ONLY the initial sheet so the viewer opens immediately with full cross-probing on page 1
-  if (onProgress) onProgress(`Preparing initial schematic sheet (${defaultPageNum}/${numPages})...`);
-  if (typeof document !== 'undefined') {
-    await renderPage(defaultPageNum);
+  if (signal && signal.aborted) {
+    destroy();
+    throw createAbortError();
   }
-  if (canAnalyze) {
-    await ensurePageAnalyzed(defaultPageNum);
+  if (onProgress) onProgress(`Preparing initial schematic sheet (${defaultPageNum}/${numPages})...`);
+  try {
+    if (typeof document !== 'undefined') {
+      await renderPage(defaultPageNum);
+    }
+    if (signal && signal.aborted) throw createAbortError();
+    if (canAnalyze) {
+      await ensurePageAnalyzed(defaultPageNum);
+    }
+    if (signal && signal.aborted) throw createAbortError();
+  } catch (err) {
+    if (isAbortError(err) || (signal && signal.aborted)) {
+      destroy();
+      throw isAbortError(err) ? err : createAbortError();
+    }
+    throw err;
   }
 
   return {
@@ -15262,7 +15381,9 @@ async function hydrateVectorSchematicRuntime(schematicRes, report) {
 
 async function parseNativeCadWithWorker(file, expectedRole = null, opts = {}) {
   if (!file) return null;
-  const worker = createProcessorWorkerClient();
+  const signal = opts?.signal || null;
+  throwIfAborted(signal);
+  const worker = createProcessorWorkerClient(signal);
   const parseOpts = { expectedRole };
   if (Array.isArray(opts?.companionLibTexts) && opts.companionLibTexts.length) {
     parseOpts.companionLibTexts = opts.companionLibTexts;
@@ -15274,6 +15395,7 @@ async function parseNativeCadWithWorker(file, expectedRole = null, opts = {}) {
         const transfers = [];
         for (const sf of file.files) {
           const buf = await sf.arrayBuffer();
+          throwIfAborted(signal);
           bundleEntries.push({
             name: sf.name || 'sheet',
             path: sf.webkitRelativePath || sf.name || 'sheet',
@@ -15286,11 +15408,12 @@ async function parseNativeCadWithWorker(file, expectedRole = null, opts = {}) {
         return await worker.call('parseNativeCad', payload, transfers);
       }
       const buf = await file.arrayBuffer();
+      throwIfAborted(signal);
       const payload = { buffer: buf, name: file.name, expectedRole };
       if (parseOpts.companionLibTexts) payload.companionLibTexts = parseOpts.companionLibTexts;
       return await worker.call('parseNativeCad', payload, [buf]);
     } catch (err) {
-      if (isUnsupportedBinaryCadError(err) || isResourceLimitError(err) || /Unsupported proprietary binary CAD/i.test(err?.message || '')) {
+      if (isAbortError(err) || isUnsupportedBinaryCadError(err) || isResourceLimitError(err) || /Unsupported proprietary binary CAD/i.test(err?.message || '')) {
         throw err;
       }
       // Fallback to main thread on worker infrastructure errors
@@ -15298,6 +15421,7 @@ async function parseNativeCadWithWorker(file, expectedRole = null, opts = {}) {
       worker.terminate();
     }
   }
+  throwIfAborted(signal);
   return await parseNativeCadFile(file, parseOpts);
 }
 
@@ -15434,51 +15558,71 @@ function emptySchematicStub() {
   };
 }
 
-async function parseNetlistWithWorker(netlistFile) {
+async function parseNetlistWithWorker(netlistFile, opts = {}) {
   if (!netlistFile) return null;
+  const signal = opts?.signal || null;
+  throwIfAborted(signal);
   if (netlistFile.isNetlistBundle) {
     return await parseNetlistFile(netlistFile);
   }
-  const worker = createProcessorWorkerClient();
+  const worker = createProcessorWorkerClient(signal);
   if (worker) {
     try {
       const buf = await netlistFile.arrayBuffer();
+      throwIfAborted(signal);
       return await worker.call('parseNetlist', { buffer: buf, name: netlistFile.name }, [buf]);
-    } catch (_) {
+    } catch (err) {
+      if (isAbortError(err)) throw err;
       // Fallback to main thread
     } finally {
       worker.terminate();
     }
   }
+  throwIfAborted(signal);
   return await parseNetlistFile(netlistFile);
 }
 
-async function parse3dWithWorker(model3dFile, model3dLibFile) {
+async function parse3dWithWorker(model3dFile, model3dLibFile, opts = {}) {
   if (!model3dFile) return null;
-  const worker = createProcessorWorkerClient();
+  const signal = opts?.signal || null;
+  throwIfAborted(signal);
+  const worker = createProcessorWorkerClient(signal);
   if (worker) {
     try {
       const buf = await model3dFile.arrayBuffer();
+      throwIfAborted(signal);
       const transfer = [buf];
       const payload = { buffer: buf, name: model3dFile.name };
       if (model3dLibFile) {
         const libBuf = await model3dLibFile.arrayBuffer();
+        throwIfAborted(signal);
         payload.libBuffer = libBuf;
         payload.libName = model3dLibFile.name;
         transfer.push(libBuf);
       }
       return await worker.call('parse3d', payload, transfer);
-    } catch (_) {
+    } catch (err) {
+      if (isAbortError(err)) throw err;
       // Fallback to main thread
     } finally {
       worker.terminate();
     }
   }
+  throwIfAborted(signal);
   return await parse3dModelFile(model3dFile, model3dLibFile || null);
 }
 
-async function processDesignFilesOffline(files, onProgress) {
+async function processDesignFilesOffline(files, onProgress, opts = {}) {
+  const signal = opts?.signal || null;
+  const startEpoch = activeProcessingEpoch;
+  const checkCancelled = () => {
+    if ((signal && signal.aborted) || startEpoch !== activeProcessingEpoch) {
+      throw createAbortError();
+    }
+  };
+  checkCancelled();
   const report = (msg) => {
+    if ((signal && signal.aborted) || startEpoch !== activeProcessingEpoch) return;
     if (typeof onProgress === 'function') onProgress(msg);
   };
 
@@ -15508,11 +15652,12 @@ async function processDesignFilesOffline(files, onProgress) {
 
     // Dispatch worker-backed stages first so postMessage starts before main-thread DOMParser work.
     const [parsedEdif, parsedModel3d, parsedPcb, xlsxBom] = await Promise.all([
-      parseNetlistWithWorker(files.netlist),
-      parse3dWithWorker(files.model3d, files.model3dLib || null),
+      parseNetlistWithWorker(files.netlist, { signal }),
+      parse3dWithWorker(files.model3d, files.model3dLib || null, { signal }),
       hasPcbCcz ? parsePcbCczFile(files.pcbCcz, stageLabels.length > 1 ? null : report) : Promise.resolve(null),
       files.bom ? parseBomFile(files.bom) : Promise.resolve(null),
     ]);
+    checkCancelled();
 
     if (parsedPcb) {
       pcb = parsedPcb.pcb;
@@ -15544,6 +15689,10 @@ async function processDesignFilesOffline(files, onProgress) {
         }
       }
       const schematicRes = await processSchematicCcz(files.schCcz, validComps, validNets, compPinsMap, report);
+      if ((signal && signal.aborted) || startEpoch !== activeProcessingEpoch) {
+        try { schematicRes?.pdfRuntime?.destroy?.(); } catch (_) {}
+        throw createAbortError();
+      }
       pageBlobs = schematicRes.pageBlobs || [];
       mergePartMetaIntoBom(bom, { ...(schematicRes.schParts || {}), ...edifParts }, 'in_ccz');
       if (!Object.keys(edifNetPins).length && schematicRes.schNetPins) {
@@ -15601,7 +15750,9 @@ async function processDesignFilesOffline(files, onProgress) {
     };
 
     report(`Finalizing ${dataset.view_scope === 'split' ? 'cross-probe' : dataset.view_scope.toUpperCase() + '-only'} dataset...`);
-    const derivedMeta = await saveProcessedToDerived(dataset, pageBlobs);
+    checkCancelled();
+    const derivedMeta = await saveProcessedToDerived(dataset, pageBlobs, { signal });
+    checkCancelled();
     dataset._derived = derivedMeta;
     return dataset;
   }
@@ -15656,48 +15807,55 @@ async function processDesignFilesOffline(files, onProgress) {
 
   const runOdb = async () => {
     if (!hasOdb) return null;
+    checkCancelled();
     if (isNativePcb) {
-      return await parseNativeCadWithWorker(files.odb, 'pcb');
+      return await parseNativeCadWithWorker(files.odb, 'pcb', { signal });
     }
     if (files.odb.isGerberSet) {
       return await parseGerberFile(files.odb);
     }
-    const worker = createProcessorWorkerClient();
+    const worker = createProcessorWorkerClient(signal);
     if (worker) {
       try {
         const buf = await files.odb.arrayBuffer();
+        checkCancelled();
         const res = await worker.call('parseFab', { buffer: buf, name: files.odb.name }, [buf]);
         return res;
       } catch (err) {
-        if (isUnsupportedBinaryCadError(err) || isResourceLimitError(err)) throw err;
+        if (isAbortError(err) || isUnsupportedBinaryCadError(err) || isResourceLimitError(err)) throw err;
         // Fallback to main thread
       } finally {
         worker.terminate();
       }
     }
+    checkCancelled();
     return await parseFabricationFile(files.odb);
   };
 
   const runNativeSch = async () => {
     if (!isNativeSch) return null;
-    const opts = {};
+    checkCancelled();
+    const nativeOpts = { signal };
     if (schSniff?.format === 'kicad-sch-legacy' && Array.isArray(files.companionLibs) && files.companionLibs.length) {
-      opts.companionLibTexts = await readCompanionLibTexts(schInput, files.companionLibs);
+      nativeOpts.companionLibTexts = await readCompanionLibTexts(schInput, files.companionLibs);
+      checkCancelled();
     }
-    return await parseNativeCadWithWorker(schInput, 'sch', opts);
+    return await parseNativeCadWithWorker(schInput, 'sch', nativeOpts);
   };
 
-  const runEdif = () => parseNetlistWithWorker(files.netlist);
+  const runEdif = () => parseNetlistWithWorker(files.netlist, { signal });
 
   const runBom = async () => {
     if (!files.bom) return null;
+    checkCancelled();
     return await parseBomFile(files.bom);
   };
 
-  const runModel3d = () => parse3dWithWorker(files.model3d, files.model3dLib || null);
+  const runModel3d = () => parse3dWithWorker(files.model3d, files.model3dLib || null, { signal });
 
   parseTasks.push(runOdb(), runEdif(), runBom(), runModel3d(), runNativeSch());
   const [parsedOdb, parsedEdif, xlsxBom, parsedModel3d, parsedNativeSch] = await Promise.all(parseTasks);
+  checkCancelled();
   model3d = parsedModel3d || null;
 
   if (parsedOdb) {
@@ -15787,7 +15945,11 @@ async function processDesignFilesOffline(files, onProgress) {
       );
     }
 
-    const schematicRes = await processSchematicPdf(files.sch, validComps, validNets, compPinsMap, report);
+    const schematicRes = await processSchematicPdf(files.sch, validComps, validNets, compPinsMap, report, { signal });
+    if ((signal && signal.aborted) || startEpoch !== activeProcessingEpoch) {
+      try { schematicRes?.pdfRuntime?.destroy?.(); } catch (_) {}
+      throw createAbortError();
+    }
     pageBlobs = schematicRes.pageBlobs || [];
     schematic = {
       source: schematicRes.source,
@@ -15897,7 +16059,9 @@ async function processDesignFilesOffline(files, onProgress) {
   }
 
   report(`Finalizing ${dataset.view_scope === 'split' ? 'cross-probe' : dataset.view_scope.toUpperCase() + '-only'} dataset...`);
-  const derivedMeta = await saveProcessedToDerived(dataset, pageBlobs);
+  checkCancelled();
+  const derivedMeta = await saveProcessedToDerived(dataset, pageBlobs, { signal });
+  checkCancelled();
   dataset._derived = derivedMeta;
   return dataset;
 }
@@ -18495,6 +18659,8 @@ function sanitizeDirName(name) {
 }
 
 async function saveProcessedToDerived(dataset, pageBlobs = [], opts = {}) {
+  const signal = opts?.signal || null;
+  throwIfAborted(signal);
   if (opts?.persistOpfs !== true) {
     return {
       path: null,
@@ -18526,28 +18692,51 @@ async function saveProcessedToDerived(dataset, pageBlobs = [], opts = {}) {
   // Never transmit processed design data over the network.
   try {
     if (navigator.storage && typeof navigator.storage.getDirectory === 'function') {
+      throwIfAborted(signal);
       const rootDir = await navigator.storage.getDirectory();
+      throwIfAborted(signal);
       const derivedDir = await rootDir.getDirectoryHandle('derived', { create: true });
+      throwIfAborted(signal);
       const designDir = await derivedDir.getDirectoryHandle(safeId, { create: true });
+      throwIfAborted(signal);
 
       const jsonHandle = await designDir.getFileHandle('crossprobe_data.json', { create: true });
+      throwIfAborted(signal);
       const jsonWriter = await jsonHandle.createWritable();
-      await jsonWriter.write(jsonText);
-      await jsonWriter.close();
+      try {
+        throwIfAborted(signal);
+        await jsonWriter.write(jsonText);
+        throwIfAborted(signal);
+        await jsonWriter.close();
+      } catch (wErr) {
+        try { await jsonWriter.abort?.(); } catch (_) {}
+        throw wErr;
+      }
 
       if (pageBlobs.length) {
+        throwIfAborted(signal);
         const pagesDir = await designDir.getDirectoryHandle('schematic_pages', { create: true });
         for (const item of pageBlobs) {
+          throwIfAborted(signal);
           if (!item.blob) continue;
           const fh = await pagesDir.getFileHandle(item.filename, { create: true });
+          throwIfAborted(signal);
           const w = await fh.createWritable();
-          await w.write(item.blob);
-          await w.close();
+          try {
+            throwIfAborted(signal);
+            await w.write(item.blob);
+            throwIfAborted(signal);
+            await w.close();
+          } catch (wErr) {
+            try { await w.abort?.(); } catch (_) {}
+            throw wErr;
+          }
         }
       }
       opfsSaved = true;
     }
-  } catch (_) {
+  } catch (err) {
+    if (isAbortError(err)) throw err;
     opfsSaved = false;
   }
 
@@ -18623,6 +18812,8 @@ global.__XPROBE_PROCESSOR__ = {
   processDesignFilesOffline,
   saveProcessedToDerived,
   clearLocalOpfsData,
+  cancelActiveProcessing,
+  terminateActiveWorkers,
 };
 
 // Dedicated Web Worker entry point (reuses this same self-contained processor.js)

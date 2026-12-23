@@ -293,7 +293,7 @@ class VisecadParallelImportStaticTests(unittest.TestCase):
         ):
             pattern = re.compile(
                 rf"async function {fn_name}\([^)]*\)\s*\{{.*?"
-                rf"createProcessorWorkerClient\(\).*?"
+                rf"createProcessorWorkerClient\([^)]*\).*?"
                 rf"worker\.call\('{cmd}'.*?"
                 rf"finally\s*\{{\s*worker\.terminate\(\);\s*\}}",
                 re.DOTALL,
@@ -310,8 +310,8 @@ class VisecadParallelImportStaticTests(unittest.TestCase):
         visecad_body = self.src[start:end]
 
         self.assertIn("await Promise.all([", visecad_body)
-        self.assertIn("parseNetlistWithWorker(files.netlist)", visecad_body)
-        self.assertIn("parse3dWithWorker(files.model3d, files.model3dLib || null)", visecad_body)
+        self.assertRegex(visecad_body, r"parseNetlistWithWorker\(files\.netlist(?:,\s*\{[^}]*\})?\)")
+        self.assertRegex(visecad_body, r"parse3dWithWorker\(files\.model3d,\s*files\.model3dLib \|\| null(?:,\s*\{[^}]*\})?\)")
         self.assertNotIn("await parseNetlistFile(", visecad_body)
         self.assertNotIn("await parse3dModelFile(", visecad_body)
 
@@ -327,8 +327,8 @@ class VisecadParallelImportStaticTests(unittest.TestCase):
         end = self.src.index("return dataset;\n}", start)
         generic_body = self.src[start:end]
 
-        self.assertIn("parseNetlistWithWorker(files.netlist)", generic_body)
-        self.assertIn("parse3dWithWorker(files.model3d, files.model3dLib || null)", generic_body)
+        self.assertRegex(generic_body, r"parseNetlistWithWorker\(files\.netlist(?:,\s*\{[^}]*\})?\)")
+        self.assertRegex(generic_body, r"parse3dWithWorker\(files\.model3d,\s*files\.model3dLib \|\| null(?:,\s*\{[^}]*\})?\)")
 
 
 class VisecadParallelImportBrowserTests(unittest.TestCase):

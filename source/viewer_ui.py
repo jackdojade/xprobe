@@ -25305,6 +25305,31 @@ GEMINI_SHELL_JS = r"""
   let stagedFiles = { sch: null, odb: null, bom: null, netlist: null, schCcz: null, pcbCcz: null, model3d: null, model3dLib: null };
   let stagedCompanionLibs = [];
   let isProcessingFolder = false;
+  let parseSessionToken = 0;
+  let activeParseAbortController = null;
+  let activeStepAbortController = null;
+
+  function isParseAbortError(err) {
+    return Boolean(err && (err.name === 'AbortError' || err.code === 'ABORT_ERR'));
+  }
+
+  function cancelActiveDesignParse() {
+    parseSessionToken += 1;
+    if (activeParseAbortController) {
+      try { activeParseAbortController.abort(); } catch (_) {}
+      activeParseAbortController = null;
+    }
+    if (activeStepAbortController) {
+      try { activeStepAbortController.abort(); } catch (_) {}
+      activeStepAbortController = null;
+    }
+    try { window.__XPROBE_PROCESSOR__?.cancelActiveProcessing?.(); } catch (_) {}
+    isProcessingFolder = false;
+    if (dropzone) {
+      dropzone.classList.remove('is-disabled');
+      dropzone.removeAttribute('aria-disabled');
+    }
+  }
 
   const schNoticeEl = document.getElementById('cp-sch-notice');
   const schNoticeTextEl = document.getElementById('cp-sch-notice-text');
@@ -25717,42 +25742,66 @@ GEMINI_SHELL_JS = r"""
 
   window.__CP_API__?.setBoardStepSwitcher?.(async (targetStep, odbFile) => {
     if (!targetStep || !odbFile) return;
+    const stepToken = parseSessionToken;
+    if (activeStepAbortController) {
+      try { activeStepAbortController.abort(); } catch (_) {}
+    }
+    const stepController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    activeStepAbortController = stepController;
+    const isStepStale = () => stepToken !== parseSessionToken || Boolean(stepController?.signal?.aborted);
     window.__CP_API__?.setBoardStepBusy?.(true, targetStep);
     window.announceStatus?.(`Opening board step ${targetStep}...`, { politeness: 'polite', dedupeKey: 'board-step-progress' });
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
     try {
+      if (isStepStale()) return;
       const proc = await loadOfflineProcessor();
+      if (isStepStale()) return;
       const runner = typeof proc.parseFabricationStepWithWorker === 'function'
-        ? proc.parseFabricationStepWithWorker(odbFile, targetStep)
+        ? proc.parseFabricationStepWithWorker(odbFile, targetStep, { signal: stepController?.signal })
         : proc.parseFabricationFile(odbFile, { stepName: targetStep });
       const parsed = await runner;
+      if (isStepStale()) return;
       if (!parsed || !parsed.pcb) {
         throw new Error(`No PCB data found for step "${targetStep}".`);
       }
       await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      if (isStepStale()) return;
       window.__CP_API__?.replacePcbData?.(parsed.pcb);
       renderSearchResults();
       window.announceStatus?.(`Board step ${parsed.pcb.step || targetStep} is open.`, { politeness: 'polite', dedupeKey: 'board-step-done' });
     } catch (err) {
+      if (isStepStale() || isParseAbortError(err)) return;
       window.announceStatus?.(
         `Could not open board step ${targetStep}: ${err?.message || err}`,
         { politeness: 'assertive', dedupeKey: 'board-step-error' }
       );
       throw err;
     } finally {
-      window.__CP_API__?.setBoardStepBusy?.(false);
+      if (activeStepAbortController === stepController) {
+        activeStepAbortController = null;
+      }
+      if (!isStepStale()) {
+        window.__CP_API__?.setBoardStepBusy?.(false);
+      }
     }
   });
 
   async function processStagedFiles(summary) {
     if (isProcessingFolder) return;
+    const sessionToken = ++parseSessionToken;
+    const isStale = () => sessionToken !== parseSessionToken;
     const proc = await loadOfflineProcessor().catch((err) => {
+      if (isStale()) return null;
       const errMsg = `Offline processor module could not be loaded: ${err?.message || err}`;
       folderStatus.innerHTML = `<div class="gem-alert-err">${esc(errMsg)}</div>`;
       window.announceStatus?.(errMsg, { politeness: 'assertive', dedupeKey: 'add-files-error' });
       return null;
     });
-    if (!proc) return;
+    if (!proc || isStale()) return;
+
+    const abortController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    activeParseAbortController = abortController;
+    const isCancelled = () => isStale() || Boolean(abortController?.signal?.aborted);
 
     const modeTitle = summary.singleReady
       ? (summary.singleReady === 'model-3d' ? '3D Model file' : summary.singleReady.includes('sch') ? 'Schematic-only files' : summary.singleReady.includes('pcb') ? 'PCB-only files' : 'Cross-Probe files')
@@ -25768,6 +25817,7 @@ GEMINI_SHELL_JS = r"""
     }
     const checklistHtml = renderChecklistHtml(stagedFiles, false);
     const setProgress = (msg) => {
+      if (isCancelled()) return;
       folderStatus.innerHTML =
         `Processing ${modeTitle}:` +
         checklistHtml +
@@ -25778,11 +25828,16 @@ GEMINI_SHELL_JS = r"""
 
     try {
       await clearEngineeringFilesLocalData();
+      if (isCancelled()) return;
       const filesToProcess = { ...stagedFiles };
       if (stagedCompanionLibs.length) {
         filesToProcess.companionLibs = stagedCompanionLibs.slice();
       }
-      const dataset = await proc.processDesignFilesOffline(filesToProcess, setProgress);
+      const dataset = await proc.processDesignFilesOffline(filesToProcess, setProgress, { signal: abortController?.signal });
+      if (isCancelled()) {
+        try { dataset?.schematic?._pdfRuntime?.destroy?.(); } catch (_) {}
+        return;
+      }
       window.__CP_API__?.loadDataset(dataset, { odbFile: filesToProcess.odb || null });
       updateSchDatasetNotice(dataset.warnings);
       syncViewModeAvailability(dataset);
@@ -25819,8 +25874,9 @@ GEMINI_SHELL_JS = r"""
         `Processed and loaded ${dataset.design_id} (${scopeLbl}): ${compCnt} components, ${netCnt} nets, ${pgCnt} schematic sheets.`,
         { politeness: 'polite', dedupeKey: 'add-files-success' }
       );
-      setTimeout(() => closeAddFiles(), 350);
+      setTimeout(() => { if (!isCancelled()) closeAddFiles(); }, 350);
     } catch (err) {
+      if (isCancelled() || isParseAbortError(err)) return;
       const errMsg = `Processing error: ${err?.message || err}`;
       folderStatus.innerHTML =
         `Failed while processing files:` +
@@ -25828,10 +25884,15 @@ GEMINI_SHELL_JS = r"""
         `<div class="gem-alert-err"><strong>Processing error:</strong> ${esc(err?.message || err)}</div>`;
       window.announceStatus?.(errMsg, { politeness: 'assertive', dedupeKey: 'add-files-error' });
     } finally {
-      isProcessingFolder = false;
-      if (dropzone) {
-        dropzone.classList.remove('is-disabled');
-        dropzone.removeAttribute('aria-disabled');
+      if (activeParseAbortController === abortController) {
+        activeParseAbortController = null;
+      }
+      if (!isStale()) {
+        isProcessingFolder = false;
+        if (dropzone) {
+          dropzone.classList.remove('is-disabled');
+          dropzone.removeAttribute('aria-disabled');
+        }
       }
     }
   }
@@ -25840,14 +25901,17 @@ GEMINI_SHELL_JS = r"""
     if (isProcessingFolder) return;
     const allFiles = Array.from(rawFiles || []);
     if (!allFiles.length) return;
+    const sessionToken = typeof parseSessionToken === 'number' ? parseSessionToken : 0;
+    const isStale = () => typeof parseSessionToken === 'number' && sessionToken !== parseSessionToken;
 
     const proc = await loadOfflineProcessor().catch((err) => {
+      if (isStale()) return null;
       const errMsg = `Offline processor module could not be loaded: ${err?.message || err}`;
       folderStatus.innerHTML = `<div class="gem-alert-err">${esc(errMsg)}</div>`;
       window.announceStatus?.(errMsg, { politeness: 'assertive', dedupeKey: 'add-files-error' });
       return null;
     });
-    if (!proc) return;
+    if (!proc || isStale()) return;
 
     const found = proc.discoverDesignFiles(allFiles);
     const candidateFiles = typeof proc.isIgnoredDesignFile === 'function'
@@ -25868,6 +25932,7 @@ GEMINI_SHELL_JS = r"""
         if (!cf || !/\.(kicad_sch|kicad_pcb|sch|brd|mcm|dra|esch|epcb|dsn|xml)$/i.test(cf.name || '')) continue;
         try {
           const sniff = await proc.sniffNativeCadFormat(cf);
+          if (isStale()) return;
           if (sniff && sniff.kind === 'unsupported-binary') {
             rejectedBinarySet.add(cf);
             rejectedBinaryMsgs.push(sniff.message);
@@ -25883,6 +25948,7 @@ GEMINI_SHELL_JS = r"""
             }
           }
         } catch (err) {
+          if (isStale()) return;
           if (proc.isUnsupportedBinaryCadError?.(err)) {
             rejectedBinarySet.add(cf);
             rejectedBinaryMsgs.push(err.message);
@@ -25940,14 +26006,18 @@ GEMINI_SHELL_JS = r"""
       for (const pf of candidateFiles) {
         if (pf && /\.pdf$/i.test(pf.name)) {
           try {
-            if (await proc.is3dPdfFile(pf)) {
+            const is3d = await proc.is3dPdfFile(pf);
+            if (isStale()) return;
+            if (is3d) {
               if (stagedFiles.sch === pf) stagedFiles.sch = null;
               if (stagedFiles.model3d !== pf) {
                 stagedFiles.model3d = pf;
                 addedCount++;
               }
             }
-          } catch (_) {}
+          } catch (_) {
+            if (isStale()) return;
+          }
         }
       }
     }
@@ -25957,11 +26027,14 @@ GEMINI_SHELL_JS = r"""
       for (const cczFile of found.cczUnknown) {
         try {
           const role = await proc.classifyCczFile(cczFile);
+          if (isStale()) return;
           if (role === 'schCcz' || role === 'pcbCcz') {
             stagedFiles[role] = cczFile;
             addedCount++;
           }
-        } catch (_) {}
+        } catch (_) {
+          if (isStale()) return;
+        }
       }
     }
 
@@ -25970,6 +26043,7 @@ GEMINI_SHELL_JS = r"""
       if (stagedFiles.odb && !stagedFiles.odb.isGerberSet && /\.(zip|xml|cvg|cad|gcd)$/i.test(stagedFiles.odb.name)) {
         try {
           const verifiedFmt = await proc.detectFabricationFormat(stagedFiles.odb);
+          if (isStale()) return;
           if (!verifiedFmt) {
             stagedFiles.odb = null;
             if (odbAddedFromFound) {
@@ -25978,6 +26052,7 @@ GEMINI_SHELL_JS = r"""
             }
           }
         } catch (_) {
+          if (isStale()) return;
           stagedFiles.odb = null;
           if (odbAddedFromFound) {
             addedCount = Math.max(0, addedCount - 1);
@@ -25989,12 +26064,16 @@ GEMINI_SHELL_JS = r"""
         for (const zf of candidateFiles) {
           if (zf && /\.(zip|xml|cvg|cad|gcd)$/i.test(zf.name)) {
             try {
-              if (await proc.detectFabricationFormat(zf)) {
+              const detectedFmt = await proc.detectFabricationFormat(zf);
+              if (isStale()) return;
+              if (detectedFmt) {
                 stagedFiles.odb = zf;
                 addedCount++;
                 break;
               }
-            } catch (_) {}
+            } catch (_) {
+              if (isStale()) return;
+            }
           }
         }
       }
@@ -26013,6 +26092,7 @@ GEMINI_SHELL_JS = r"""
       let matchedPnp = isPnpExt;
       if (!matchedPnp && isCsv && typeof proc.isPnpFile === 'function') {
         try { matchedPnp = await proc.isPnpFile(cf); } catch (_) { matchedPnp = false; }
+        if (isStale()) return;
       }
       if (matchedPnp) {
         loosePnpFiles.push(cf);
@@ -26062,6 +26142,7 @@ GEMINI_SHELL_JS = r"""
       if (stagedFiles.bom && /\.csv$/i.test(stagedFiles.bom.name)) {
         let validCsvBom = false;
         try { validCsvBom = await proc.isBomCsvFile(stagedFiles.bom); } catch (_) { validCsvBom = false; }
+        if (isStale()) return;
         if (!validCsvBom) {
           stagedFiles.bom = null;
           if (bomAddedFromFound) {
@@ -26078,12 +26159,16 @@ GEMINI_SHELL_JS = r"""
         });
         for (const cf of orderedCsv) {
           try {
-            if (await proc.isBomCsvFile(cf)) {
+            const isBom = await proc.isBomCsvFile(cf);
+            if (isStale()) return;
+            if (isBom) {
               stagedFiles.bom = cf;
               addedCount++;
               break;
             }
-          } catch (_) {}
+          } catch (_) {
+            if (isStale()) return;
+          }
         }
       }
     }
@@ -26094,7 +26179,9 @@ GEMINI_SHELL_JS = r"""
       for (const nf of candidateFiles) {
         if (nf && /\.(zip|txt|xml|cir|sp|spi|dat)$/i.test(nf.name) && nf !== stagedFiles.odb) {
           try {
-            if (await proc.isNetlistFile(nf)) {
+            const isNl = await proc.isNetlistFile(nf);
+            if (isStale()) return;
+            if (isNl) {
               if (/\.dat$/i.test(nf.name)) {
                 datNetlistFiles.push(nf);
               } else {
@@ -26103,9 +26190,12 @@ GEMINI_SHELL_JS = r"""
                 break;
               }
             }
-          } catch (_) {}
+          } catch (_) {
+            if (isStale()) return;
+          }
         }
       }
+      if (isStale()) return;
       if (!stagedFiles.netlist && datNetlistFiles.length) {
         stagedFiles.netlist =
           datNetlistFiles.length > 1
@@ -26161,6 +26251,7 @@ GEMINI_SHELL_JS = r"""
     if (binaryErrText || cceWarnText) {
       window.announceStatus?.(binaryErrText || cceWarnText, { politeness: 'assertive', dedupeKey: 'add-files-cce-warn' });
     }
+    if (isStale()) return;
     await processStagedFiles(summary);
   }
 
@@ -26217,6 +26308,7 @@ GEMINI_SHELL_JS = r"""
   }
 
   async function clearAllAppLocalData() {
+    cancelActiveDesignParse();
     try { await clearOpfsDerivedData(); } catch (_) {}
     try {
       localStorage.removeItem(LEGACY_FOLDER_KEY);
@@ -26242,6 +26334,7 @@ GEMINI_SHELL_JS = r"""
 
   if (clearDataBtn) {
     clearDataBtn.addEventListener('click', async () => {
+      cancelActiveDesignParse();
       try { window.__CP_API__?.stopLiveAr?.(); } catch (_) {}
       await clearAllAppLocalData();
       try {
