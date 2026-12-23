@@ -1083,8 +1083,8 @@ def render_standalone_viewer_html(
     """Render a standalone full-screen SCH <-> PCB viewer HTML page."""
     doc_title = title or STANDALONE_VIEWER_TITLE
     active_panel = CROSSPROBE_PANEL_HTML.replace(
-        '<section id="panel-cross-probe" class="panel" role="tabpanel">',
-        '<section id="panel-cross-probe" class="panel active" role="tabpanel">',
+        '<section id="panel-cross-probe" class="panel" role="tabpanel" tabindex="-1">',
+        '<section id="panel-cross-probe" class="panel active" role="tabpanel" tabindex="-1">',
         1,
     )
     json_str = (

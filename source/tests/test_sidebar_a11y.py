@@ -128,6 +128,33 @@ class SidebarAccessibilityTests(unittest.TestCase):
         self.assertNotIn("cp-app-objects", layer_body)
         self.assertIn("stepSidebarSelection(targetPane, delta)", self.html)
 
+    def test_viewer_shell_skip_target_nav_landmark_and_main_heading(self) -> None:
+        self.assertIn(
+            '<a href="#panel-cross-probe" class="sr-only sr-only-focusable">Skip to main content</a>',
+            self.html,
+        )
+        self.assertIn(
+            '<section id="panel-cross-probe" class="panel active" role="tabpanel" tabindex="-1">',
+            self.html,
+        )
+        self.assertIn(
+            "#panel-cross-probe:focus:not(:focus-visible) {\n  outline: none;\n}",
+            self.html,
+        )
+        self.assertIn('<nav class="gem-view-nav" aria-label="View modes">', self.html)
+        self.assertNotIn('<div class="gem-view-nav"', self.html)
+        self.assertRegex(
+            self.html,
+            re.compile(
+                r'<nav class="gem-view-nav" aria-label="View modes">[\s\S]*?</nav>\s*<div class="gem-spacer"></div>'
+            ),
+        )
+        main_match = re.search(r'<main class="wrap gem-main">([\s\S]*?)</main>', self.html)
+        self.assertIsNotNone(main_match, "Expected <main class=\"wrap gem-main\"> landmark")
+        h1_in_main = re.findall(r'<h1\b[^>]*>[\s\S]*?</h1>', main_match.group(1), flags=re.IGNORECASE)
+        self.assertEqual(len(h1_in_main), 1, f"Expected single <h1> inside <main>, found {len(h1_in_main)}")
+        self.assertIn('class="sr-only"', h1_in_main[0])
+
 
 if __name__ == "__main__":
     unittest.main()
