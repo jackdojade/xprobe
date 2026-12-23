@@ -20779,6 +20779,9 @@ __PWA_HEAD_TAGS__
     .howto-panel.active {
       display: flex;
     }
+    .howto-panel:focus-visible {
+      outline-offset: -2px;
+    }
     .howto-intro {
       margin: 0;
       font-size: 12.5px;
@@ -23417,7 +23420,7 @@ __HOWTO_TABS_AFTER_HOTKEYS__
 __HOWTO_PANEL_FAQ__
 
         <!-- Tab 1: Hotkeys -->
-        <div class="howto-panel" id="howto-panel-1" data-howto-panel="1" data-howto-slug="hotkeys" role="tabpanel" aria-labelledby="howto-tab-1">
+        <div class="howto-panel" id="howto-panel-1" data-howto-panel="1" data-howto-slug="hotkeys" role="tabpanel" aria-labelledby="howto-tab-1" tabindex="0">
           <p class="howto-intro" id="howto-hotkeys-intro">Pane-local single-key shortcuts operate on the focused pane. Change shortcut mode in Settings.</p>
           <table class="howto-table">
             <colgroup>
@@ -25118,6 +25121,8 @@ GEMINI_SHELL_JS = r"""
           }
           const body = howtoModal?.querySelector('.howto-body');
           if (body) body.scrollTop = 0;
+          const panels = howtoModal?.querySelector('.howto-panels');
+          if (panels) panels.scrollTop = 0;
           if (howtoStep === 0 && howtoModeTrack) {
             howtoModeTrack.scrollLeft = 0;
           }
@@ -25141,6 +25146,8 @@ GEMINI_SHELL_JS = r"""
     howtoPanels.forEach((p, i) => p.classList.toggle('active', i === howtoStep));
     const body = howtoModal?.querySelector('.howto-body');
     if (body) body.scrollTop = 0;
+    const panels = howtoModal?.querySelector('.howto-panels');
+    if (panels) panels.scrollTop = 0;
     if (howtoStep === 0 && howtoModeTrack) {
       howtoModeTrack.scrollLeft = 0;
     }

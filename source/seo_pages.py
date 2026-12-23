@@ -726,10 +726,11 @@ def _render_howto_single_panel_html(page: SeoPageSpec, idx: int, *, active: bool
         faq_lines.append("          </div>")
         body_blocks.append("\n".join(faq_lines))
 
+    tabindex_attr = ' tabindex="0"' if page.slug != "faq" else ""
     return (
         f'        <div class="{panel_cls}" id="howto-panel-{idx}" '
         f'data-howto-panel="{idx}" data-howto-slug="{html_escape(page.slug, quote=True)}" '
-        f'role="tabpanel" aria-labelledby="howto-tab-{idx}">\n'
+        f'role="tabpanel" aria-labelledby="howto-tab-{idx}"{tabindex_attr}>\n'
         + "\n".join(body_blocks)
         + "\n        </div>"
     )

@@ -67,6 +67,23 @@ class KeyboardShortcutsModeTests(unittest.TestCase):
         self.assertIn('id="gem-theme-seg"', html_inline)
         self.assertIn('id="gem-theme-auto" data-gem-theme="auto" aria-pressed="true"', html_inline)
 
+    def test_howto_modal_tab_panels_are_keyboard_focusable(self) -> None:
+        html_inline = viewer_builder.render_standalone_viewer_html(None, pwa=False)
+        html_pwa = viewer_builder.render_standalone_viewer_html(None, pwa=True)
+
+        for html in (html_inline, html_pwa):
+            for idx in range(1, 7):
+                self.assertRegex(
+                    html,
+                    rf'<div[^>]*id="howto-panel-{idx}"[^>]*role="tabpanel"[^>]*aria-labelledby="howto-tab-{idx}"[^>]*tabindex="0"',
+                    f"#howto-panel-{idx} must include role='tabpanel', aria-labelledby='howto-tab-{idx}', and tabindex='0'",
+                )
+            self.assertRegex(
+                html,
+                r"\.howto-panel:focus-visible\s*\{[^}]*outline-offset:\s*-2px;",
+                ".howto-panel:focus-visible must inset the focus outline with outline-offset: -2px",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
