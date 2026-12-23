@@ -453,25 +453,76 @@ def _pwa_llms_txt(version: str = APP_VERSION, site_url: str = PUBLIC_SITE_URL) -
 - [Contact](mailto:contact@jackdojade.top): Viktar Hryhoryeu
 """
 
-_PWA_HEADERS_FILE = """/*
-  Strict-Transport-Security: max-age=31536000; includeSubDomains
-  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; worker-src 'self' blob:; connect-src 'self' data: blob:; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; upgrade-insecure-requests
-  X-Frame-Options: DENY
-  X-Content-Type-Options: nosniff
-  Referrer-Policy: no-referrer
-  Permissions-Policy: camera=(self), microphone=(), geolocation=(), payment=(), usb=(), bluetooth=()
-  Cross-Origin-Opener-Policy: same-origin
-  Cross-Origin-Resource-Policy: same-origin
+_PWA_SECURITY_HEADERS: tuple[tuple[str, str], ...] = (
+    ("Strict-Transport-Security", "max-age=31536000; includeSubDomains"),
+    (
+        "Content-Security-Policy",
+        "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval'; "
+        "style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; "
+        "media-src 'self' blob:; worker-src 'self' blob:; "
+        "connect-src 'self' data: blob:; font-src 'self'; object-src 'none'; "
+        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'; "
+        "upgrade-insecure-requests",
+    ),
+    ("X-Frame-Options", "DENY"),
+    ("X-Content-Type-Options", "nosniff"),
+    ("Referrer-Policy", "no-referrer"),
+    (
+        "Permissions-Policy",
+        "camera=(self), microphone=(), geolocation=(), payment=(), usb=(), bluetooth=()",
+    ),
+    ("Cross-Origin-Opener-Policy", "same-origin"),
+    ("Cross-Origin-Resource-Policy", "same-origin"),
+)
 
-/sw.js
-  Cache-Control: no-cache, no-store, must-revalidate
+_PWA_NO_CACHE_HEADERS: tuple[tuple[str, str], ...] = (
+    ("Cache-Control", "no-cache, no-store, must-revalidate"),
+)
 
-/version.json
-  Cache-Control: no-cache, no-store, must-revalidate
+_PWA_NO_CACHE_PATHS: tuple[str, ...] = ("sw.js", "version.json")
 
-/404.html
-  X-Robots-Tag: noindex
-"""
+_PWA_404_HEADERS: tuple[tuple[str, str], ...] = (
+    ("X-Robots-Tag", "noindex"),
+)
+
+
+def _render_pwa_headers_file() -> str:
+    """Render Netlify / Cloudflare Pages _headers from the shared security header constants."""
+    rules: list[tuple[str, tuple[tuple[str, str], ...]]] = [
+        ("/*", _PWA_SECURITY_HEADERS),
+        *((f"/{path}", _PWA_NO_CACHE_HEADERS) for path in _PWA_NO_CACHE_PATHS),
+        *((f"/*/{path}", _PWA_NO_CACHE_HEADERS) for path in _PWA_NO_CACHE_PATHS),
+        ("/404.html", _PWA_404_HEADERS),
+    ]
+    blocks = [
+        "\n".join([pattern, *(f"  {key}: {value}" for key, value in headers)])
+        for pattern, headers in rules
+    ]
+    return "\n\n".join(blocks) + "\n"
+
+
+def _render_pwa_vercel_json() -> str:
+    """Render Vercel vercel.json headers config from the shared security header constants."""
+    rules: list[tuple[str, tuple[tuple[str, str], ...]]] = [
+        ("/(.*)", _PWA_SECURITY_HEADERS),
+        *((f"/{path}", _PWA_NO_CACHE_HEADERS) for path in _PWA_NO_CACHE_PATHS),
+        *((f"/(.*)/{path}", _PWA_NO_CACHE_HEADERS) for path in _PWA_NO_CACHE_PATHS),
+        ("/404.html", _PWA_404_HEADERS),
+    ]
+    payload = {
+        "headers": [
+            {
+                "source": source,
+                "headers": [{"key": key, "value": value} for key, value in headers],
+            }
+            for source, headers in rules
+        ]
+    }
+    return json.dumps(payload, indent=2) + "\n"
+
+
+_PWA_HEADERS_FILE = _render_pwa_headers_file()
+_PWA_VERCEL_JSON = _render_pwa_vercel_json()
 
 _PWA_MANIFEST_JSON = """{
   "id": "./",
@@ -1034,7 +1085,7 @@ All runtime files (`pdf.js`, `opencv.js`, `ar_engine.js`, `processor.js`, fonts,
 
 ## 1. Web Install (HTTPS)
 
-Host the static `viewer/` folder on an HTTPS static host (Cloudflare Pages, Netlify, Vercel, or an internal HTTPS server):
+Host the static `viewer/` folder on an HTTPS static host (Cloudflare Pages, Netlify, Vercel, or an internal HTTPS server). Security and Service Worker cache headers are bundled in `_headers` (Netlify and Cloudflare Pages) and `vercel.json` (Vercel):
 
 - **Desktop (Chrome or Edge):** Open the URL and click **Install app**.
 - **Desktop (Safari on macOS):** Open the URL and click **File → Add to Dock**.
@@ -2277,7 +2328,7 @@ public class MainActivity extends Activity {{
 
         assets_viewer = tmp / "assets" / "viewer"
         assets_viewer.mkdir(parents=True)
-        skip_rels = {"_headers", "version.json", "vendor/pdf.filemode.js", "icons/app.icns", "icons/app.ico", "README.md"}
+        skip_rels = {"_headers", "vercel.json", "version.json", "vendor/pdf.filemode.js", "icons/app.icns", "icons/app.ico", "README.md"}
         for fp, rel in _iter_viewer_files(viewer_dir):
             if rel in skip_rels or _is_site_verification_file(rel):
                 continue
@@ -2443,7 +2494,7 @@ def write_standalone_pwa(
         shutil.rmtree(howto_out)
     howto_out.mkdir(parents=True, exist_ok=True)
 
-    # 1. Empty-start PWA index.html + externalized app.js + security _headers
+    # 1. Empty-start PWA index.html + externalized app.js + security headers (_headers, vercel.json)
     index_html = render_standalone_viewer_html(
         None,
         title=title or STANDALONE_VIEWER_TITLE,
@@ -2453,6 +2504,7 @@ def write_standalone_pwa(
     (pwa_dir / "index.html").write_text(index_html, encoding="utf-8")
     app_js_template = render_standalone_pwa_js(version=version, build="__APP_BUILD__")
     (pwa_dir / "_headers").write_text(_PWA_HEADERS_FILE, encoding="utf-8")
+    (pwa_dir / "vercel.json").write_text(_PWA_VERCEL_JSON, encoding="utf-8")
     (pwa_dir / "404.html").write_text(
         render_404_page_html(
             version=version,
