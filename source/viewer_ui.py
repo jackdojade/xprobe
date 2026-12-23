@@ -23175,7 +23175,7 @@ __CROSSPROBE_PANEL_HTML__
             <button type="button" class="gem-seg-btn active" id="gem-auto-update-on" data-gem-auto-update="on" aria-pressed="true">On</button>
             <button type="button" class="gem-seg-btn" id="gem-auto-update-off" data-gem-auto-update="off" aria-pressed="false" tabindex="-1">Off</button>
           </div>
-          <button type="button" class="gem-btn gem-update-check-btn" id="gem-check-update-btn" aria-label="Check for app updates now">Check now</button>
+          <button type="button" class="gem-btn gem-update-check-btn" id="gem-check-update-btn" aria-label="Check now for app updates">Check now</button>
         </div>
         <div class="gem-update-check-status" id="gem-update-check-status" role="status" aria-live="polite"></div>
       </div>
@@ -23897,6 +23897,7 @@ GEMINI_SHELL_JS = r"""
       if (checkUpdateBtn) {
         checkUpdateBtn.disabled = true;
         checkUpdateBtn.textContent = 'Update check…';
+        checkUpdateBtn.setAttribute('aria-label', 'Update check…');
       }
       if (updateCheckStatus) updateCheckStatus.textContent = 'Update check in progress…';
     }
@@ -23936,6 +23937,7 @@ GEMINI_SHELL_JS = r"""
         if (manual && checkUpdateBtn) {
           checkUpdateBtn.disabled = false;
           checkUpdateBtn.textContent = 'Check now';
+          checkUpdateBtn.setAttribute('aria-label', 'Check now for app updates');
         }
         checkInFlight = null;
       }

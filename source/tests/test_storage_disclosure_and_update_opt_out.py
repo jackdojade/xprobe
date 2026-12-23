@@ -181,7 +181,7 @@ class StorageDisclosureAndUpdateOptOutTests(unittest.TestCase):
             self.assertIn('<div class="gem-seg" id="gem-auto-update-seg" role="group" aria-labelledby="gem-auto-update-lbl">', html)
             self.assertIn('id="gem-auto-update-on" data-gem-auto-update="on" aria-pressed="true"', html)
             self.assertIn('id="gem-auto-update-off" data-gem-auto-update="off" aria-pressed="false" tabindex="-1"', html)
-            self.assertIn('id="gem-check-update-btn" aria-label="Check for app updates now"', html)
+            self.assertIn('id="gem-check-update-btn" aria-label="Check now for app updates"', html)
             self.assertIn('id="gem-update-check-status" role="status" aria-live="polite"', html)
             self.assertIn(".gem-btn:focus-visible", html)
 
@@ -197,7 +197,9 @@ class StorageDisclosureAndUpdateOptOutTests(unittest.TestCase):
         """Execute GEMINI_SHELL_JS in Node.js with a minimal browser mock to verify runtime behavior."""
         shell_js = viewer_ui.GEMINI_SHELL_JS
         harness = r"""
+const fs = require('fs');
 const vm = require('vm');
+const SHELL_JS = fs.readFileSync(0, 'utf8');
 
 function makeElement(id, opts = {}) {
   const attrs = Object.assign({}, opts.attrs || {});
@@ -378,6 +380,9 @@ async function runScenario(cfg) {
 
   const fetchMock = async (url, opts) => {
     fetchCalls.push({ url: String(url), opts });
+    if (cfg.failFetch) {
+      throw new Error('network error');
+    }
     return {
       ok: true,
       json: async () => ({
@@ -423,7 +428,7 @@ async function runScenario(cfg) {
   windowMock.localStorage = localStorageMock;
   windowMock.sessionStorage = sessionStorageMock;
 
-  const code = process.env.SHELL_JS;
+  const code = SHELL_JS;
   vm.runInNewContext(code, sandbox, { filename: 'gemini_shell.js' });
 
   // Flush microtasks from startup promises
@@ -481,7 +486,15 @@ async function runScenario(cfg) {
   };
 
   // Now click manual Check now button while automatic checks remain disabled
-  s1.getEl('gem-check-update-btn').dispatch('click');
+  const checkBtn = s1.getEl('gem-check-update-btn');
+  checkBtn.textContent = 'Check now';
+  checkBtn.setAttribute('aria-label', 'Check now for app updates');
+  checkBtn.dispatch('click');
+  const duringManualCheck = {
+    disabled: checkBtn.disabled,
+    textContent: checkBtn.textContent,
+    ariaLabel: checkBtn.getAttribute('aria-label'),
+  };
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
 
@@ -491,6 +504,9 @@ async function runScenario(cfg) {
     swUpdateCount: s1.swUpdateCalls.length,
     updateCardHidden: s1.getEl('gem-update-card').hidden,
     statusText: s1.getEl('gem-update-check-status').textContent,
+    btnDisabled: checkBtn.disabled,
+    btnTextContent: checkBtn.textContent,
+    btnAriaLabel: checkBtn.getAttribute('aria-label'),
   };
 
   // Click Install update to confirm manual install still works
@@ -544,13 +560,43 @@ async function runScenario(cfg) {
     swRegisterCount: s3.swRegisterCalls.length,
   };
 
+  // Scenario 4: Failed manual check still restores button label and aria-label in finally
+  const s4 = await runScenario({
+    standalonePwa: true,
+    protocol: 'https:',
+    hostname: 'xprobe.example.org',
+    failFetch: true,
+    initialLocalStorage: {
+      sch_odb_viewer_auto_update_v1: 'off',
+    },
+  });
+  const failBtn = s4.getEl('gem-check-update-btn');
+  failBtn.textContent = 'Check now';
+  failBtn.setAttribute('aria-label', 'Check now for app updates');
+  failBtn.dispatch('click');
+  const duringFailedManualCheck = {
+    disabled: failBtn.disabled,
+    textContent: failBtn.textContent,
+    ariaLabel: failBtn.getAttribute('aria-label'),
+  };
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  const afterFailedManualCheck = {
+    disabled: failBtn.disabled,
+    textContent: failBtn.textContent,
+    ariaLabel: failBtn.getAttribute('aria-label'),
+  };
+
   console.log(JSON.stringify({
     suppressedSnapshot,
+    duringManualCheck,
     afterManualCheck,
     afterManualInstall,
     afterClear,
     defaultSnapshot,
     fileModeSnapshot,
+    duringFailedManualCheck,
+    afterFailedManualCheck,
   }));
 })().catch((err) => {
   console.error(err);
@@ -559,7 +605,7 @@ async function runScenario(cfg) {
 """
         proc = subprocess.run(
             ["node", "-e", harness],
-            env={**dict(subprocess.os.environ), "SHELL_JS": shell_js},
+            input=shell_js,
             capture_output=True,
             text=True,
             check=True,
@@ -575,13 +621,33 @@ async function runScenario(cfg) {
         self.assertEqual(sup["swRegisterCount"], 0)
         self.assertEqual(sup["swUpdateCount"], 0)
 
-        # Manual check works even when automatic checks are disabled
+        # Manual check works even when automatic checks are disabled and keeps aria-label aligned
+        during_man = result["duringManualCheck"]
+        self.assertTrue(during_man["disabled"])
+        self.assertEqual(during_man["textContent"], "Update check…")
+        self.assertEqual(during_man["ariaLabel"], "Update check…")
+        self.assertTrue(during_man["ariaLabel"].startswith(during_man["textContent"]))
+
         man = result["afterManualCheck"]
         self.assertEqual(man["fetchCount"], 1)
         self.assertTrue(man["fetchUrl"].startswith("./version.json?ts="))
         self.assertEqual(man["swUpdateCount"], 1)
         self.assertFalse(man["updateCardHidden"])
         self.assertIn("Update available", man["statusText"])
+        self.assertFalse(man["btnDisabled"])
+        self.assertEqual(man["btnTextContent"], "Check now")
+        self.assertEqual(man["btnAriaLabel"], "Check now for app updates")
+        self.assertTrue(man["btnAriaLabel"].startswith(man["btnTextContent"]))
+
+        # Failed manual check restores textContent and aria-label via finally
+        during_fail = result["duringFailedManualCheck"]
+        self.assertTrue(during_fail["disabled"])
+        self.assertEqual(during_fail["textContent"], "Update check…")
+        self.assertEqual(during_fail["ariaLabel"], "Update check…")
+        after_fail = result["afterFailedManualCheck"]
+        self.assertFalse(after_fail["disabled"])
+        self.assertEqual(after_fail["textContent"], "Check now")
+        self.assertEqual(after_fail["ariaLabel"], "Check now for app updates")
 
         # Manual install posts SKIP_WAITING
         self.assertIn({"type": "SKIP_WAITING"}, result["afterManualInstall"]["postMessages"])
