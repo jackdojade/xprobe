@@ -21838,6 +21838,19 @@ __PWA_HEAD_TAGS__
       font-size: 12.5px;
       white-space: nowrap;
     }
+    .gem-update-check-note {
+      margin-top: 6px;
+      font-size: 11.5px;
+      line-height: 1.45;
+      color: var(--gem-muted);
+    }
+    .gem-update-check-note code {
+      font-family: 'Roboto Mono', monospace;
+      font-size: 11px;
+      padding: 1px 4px;
+      border-radius: 4px;
+      background: var(--gem-surface-2, rgba(127, 127, 127, 0.12));
+    }
     .gem-update-check-status {
       margin-top: 6px;
       font-size: 11.5px;
@@ -23177,6 +23190,7 @@ __CROSSPROBE_PANEL_HTML__
           </div>
           <button type="button" class="gem-btn gem-update-check-btn" id="gem-check-update-btn" aria-label="Check for app updates now">Check now</button>
         </div>
+        <div class="gem-update-check-note" id="gem-auto-update-note">Turning automatic update checks Off unregisters the Service Worker to stop background <code>./sw.js</code> and <code>./version.json</code> requests, which also pauses PWA offline caching until re-enabled.</div>
         <div class="gem-update-check-status" id="gem-update-check-status" role="status" aria-live="polite"></div>
       </div>
 
@@ -23338,7 +23352,7 @@ __CROSSPROBE_PANEL_HTML__
       &bull; Unregisters active Service Workers.</p>
       <p>On Windows and Linux desktop installations, the standalone launcher keeps a local Chromium profile folder (<code>%LOCALAPPDATA%\xprobe\profile</code> on Windows and <code>~/.local/share/xprobe/profile</code> on Linux). Usual reinstalls keep this folder. To remove it, use the Windows <strong>xprobe (Reset Profile)</strong> shortcut or the <code>--reset-profile</code> installer flag. On Linux, run <code>~/.local/share/xprobe/launch.sh --reset-profile</code>.</p>
       <p>On macOS, the standalone <code>WKWebView</code> app keeps data in <code>~/Library/WebKit/top.jackdojade.xprobe</code>, <code>~/Library/Caches/top.jackdojade.xprobe</code>, and <code>~/Library/HTTPStorages/top.jackdojade.xprobe</code>. Usual reinstalls keep these directories. To erase them, run <code>~/Applications/xprobe.app/Contents/Resources/reset-profile.sh</code> or give <code>--reset-profile</code> to the installer <code>run.sh</code>.</p>
-      <p>When you open the web version on HTTPS, the hosting service or CDN can temporarily record standard connection data (for example, IP address and browser type) for safety and delivery. In hosted web and installed PWA sessions, automatic update checks are ON by default. These checks get <code>./version.json</code> and <code>./sw.js</code> on startup, tab focus, network reconnect, and at intervals of 15 minutes while you can see the tab. Each check sends standard HTTP connection metadata (for example, IP address and browser User-Agent) to the source host. You can set automatic update checks to OFF in <strong>Settings &rarr; Automatic update checks</strong>. You can always do a manual update check.</p>
+      <p>When you open the web version on HTTPS, the hosting service or CDN can temporarily record standard connection data (for example, IP address and browser type) for safety and delivery. In hosted web and installed PWA sessions, automatic update checks are ON by default. The Service Worker precaches the core app shell (<code>index.html</code>, <code>app.js</code>, <code>processor.js</code>, <code>manifest.webmanifest</code>, fonts, icons, and license texts) on first load, and lazily caches optional feature modules and guides (<code>pdf.js</code>, <code>opencv.js</code>, <code>ar_engine.js</code>, <code>vendor/native_cad.js</code>, and <code>./howto/mode-*.webp</code>) in a separate vendor cache on first use of PDF, Live AR, native CAD, or How-to features. Automatic update checks get <code>./version.json</code> and <code>./sw.js</code> on startup, tab focus, network reconnect, and at intervals of 15 minutes while you can see the tab. Each check sends standard HTTP connection metadata (for example, IP address and browser User-Agent) to the source host. Setting automatic update checks to OFF in <strong>Settings &rarr; Automatic update checks</strong> unregisters the Service Worker to stop background <code>./sw.js</code> and <code>./version.json</code> requests, which also pauses PWA offline caching until re-enabled. You can always run a manual update check with <strong>Check now</strong>.</p>
       <h3>3. Cookies</h3>
       <p><strong><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> does not use cookies.</strong> <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> does not keep or read tracking, analytics, advertising, or session cookies.</p>
       <h3>4. Voluntary Support (buycoffee.to)</h3>
@@ -23749,6 +23763,48 @@ GEMINI_SHELL_JS = r"""
   let pendingReloadOnControllerChange = false;
   let lastUpdateCheckAt = 0;
   let checkInFlight = null;
+  let updateSessionEpoch = 0;
+
+  function resetUpdateState() {
+    updateSessionEpoch += 1;
+    swRegistration = null;
+    waitingWorker = null;
+    detectedRemoteVersion = null;
+    dismissedVersionKey = '';
+    isApplyingUpdate = false;
+    pendingReloadOnControllerChange = false;
+    presentUpdateProposition();
+  }
+
+  async function unregisterAppServiceWorkers() {
+    const appScopeHref = new URL('./', location.href).href;
+    const regsToUnregister = new Set();
+    if (swRegistration) regsToUnregister.add(swRegistration);
+    if ('serviceWorker' in navigator) {
+      try {
+        if (typeof navigator.serviceWorker.getRegistration === 'function') {
+          const scoped = await navigator.serviceWorker.getRegistration('./');
+          if (scoped) regsToUnregister.add(scoped);
+        }
+      } catch (_) {}
+      try {
+        if (typeof navigator.serviceWorker.getRegistrations === 'function') {
+          const regs = await navigator.serviceWorker.getRegistrations();
+          for (const reg of regs) {
+            if (!reg) continue;
+            if (!reg.scope || reg.scope === appScopeHref || reg.scope.startsWith(appScopeHref)) {
+              regsToUnregister.add(reg);
+            }
+          }
+        }
+      } catch (_) {}
+    }
+    await Promise.all(
+      Array.from(regsToUnregister).map((reg) =>
+        typeof reg.unregister === 'function' ? reg.unregister().catch(() => false) : Promise.resolve(false)
+      )
+    );
+  }
 
   function compareVersions(a, b) {
     const pa = String(a || '').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
@@ -23844,8 +23900,9 @@ GEMINI_SHELL_JS = r"""
   }
 
   function trackInstallingWorker(worker) {
-    if (!worker) return;
+    if (!worker || !autoUpdateChecksEnabled) return;
     worker.addEventListener('statechange', () => {
+      if (!autoUpdateChecksEnabled) return;
       if (worker.state === 'installed' && navigator.serviceWorker.controller) {
         waitingWorker = worker;
         presentUpdateProposition();
@@ -23854,7 +23911,7 @@ GEMINI_SHELL_JS = r"""
   }
 
   function attachServiceWorkerRegistration(reg) {
-    if (!reg) return;
+    if (!reg || !autoUpdateChecksEnabled) return;
     const isNewReg = swRegistration !== reg;
     swRegistration = reg;
     if (reg.waiting) {
@@ -23866,16 +23923,20 @@ GEMINI_SHELL_JS = r"""
     }
     if (isNewReg && typeof reg.addEventListener === 'function') {
       reg.addEventListener('updatefound', () => {
-        if (reg.installing) trackInstallingWorker(reg.installing);
+        if (autoUpdateChecksEnabled && reg.installing) trackInstallingWorker(reg.installing);
       });
     }
   }
 
   async function ensureServiceWorkerRegistered() {
-    if (!isHostedPwa || !('serviceWorker' in navigator)) return null;
+    if (!isHostedPwa || !autoUpdateChecksEnabled || !('serviceWorker' in navigator)) return null;
     if (swRegistration) return swRegistration;
     try {
       const reg = await navigator.serviceWorker.register('./sw.js', { scope: './', updateViaCache: 'none' });
+      if (!autoUpdateChecksEnabled) {
+        await reg.unregister().catch(() => false);
+        return null;
+      }
       attachServiceWorkerRegistration(reg);
       return reg;
     } catch (_) {
@@ -23891,6 +23952,7 @@ GEMINI_SHELL_JS = r"""
     if (!manual && (now - lastUpdateCheckAt) < 30000) return false;
     if (checkInFlight) return checkInFlight;
 
+    const epoch = updateSessionEpoch;
     lastUpdateCheckAt = now;
     if (manual) {
       dismissedVersionKey = '';
@@ -23902,23 +23964,26 @@ GEMINI_SHELL_JS = r"""
     }
     checkInFlight = (async () => {
       try {
-        if (manual && !swRegistration && 'serviceWorker' in navigator) {
+        if (manual && autoUpdateChecksEnabled && !swRegistration && 'serviceWorker' in navigator) {
           await ensureServiceWorkerRegistered();
         }
         const [remoteInfo] = await Promise.all([
           fetchRemoteVersion(),
-          swRegistration ? swRegistration.update().catch(() => null) : Promise.resolve(null),
+          (autoUpdateChecksEnabled && swRegistration) ? swRegistration.update().catch(() => null) : Promise.resolve(null),
         ]);
-        if (swRegistration?.waiting) {
+        if (epoch !== updateSessionEpoch || (!manual && !autoUpdateChecksEnabled)) {
+          return false;
+        }
+        if (autoUpdateChecksEnabled && swRegistration?.waiting) {
           waitingWorker = swRegistration.waiting;
         }
-        if (swRegistration?.installing) {
+        if (autoUpdateChecksEnabled && swRegistration?.installing) {
           trackInstallingWorker(swRegistration.installing);
         }
         if (remoteInfo && isRemoteNewer(remoteInfo)) {
           detectedRemoteVersion = remoteInfo;
         }
-        const found = !!waitingWorker || isRemoteNewer(detectedRemoteVersion);
+        const found = (autoUpdateChecksEnabled && !!waitingWorker) || isRemoteNewer(detectedRemoteVersion);
         presentUpdateProposition();
         if (manual && updateCheckStatus) {
           if (found) {
@@ -23967,7 +24032,7 @@ GEMINI_SHELL_JS = r"""
     presentUpdateProposition();
 
     try {
-      if (swRegistration) {
+      if (autoUpdateChecksEnabled && swRegistration) {
         await swRegistration.update().catch(() => {});
         if (!waitingWorker && swRegistration.waiting) {
           waitingWorker = swRegistration.waiting;
@@ -23980,7 +24045,7 @@ GEMINI_SHELL_JS = r"""
         }
       }
 
-      if (waitingWorker) {
+      if (autoUpdateChecksEnabled && waitingWorker) {
         pendingReloadOnControllerChange = true;
         waitingWorker.postMessage({ type: 'SKIP_WAITING' });
         setTimeout(() => {
@@ -24002,9 +24067,7 @@ GEMINI_SHELL_JS = r"""
               .map((k) => caches.delete(k).catch(() => false))
           );
         }
-        if (swRegistration) {
-          await swRegistration.unregister().catch(() => {});
-        }
+        await unregisterAppServiceWorkers();
         location.reload();
         return;
       }
@@ -24046,9 +24109,15 @@ GEMINI_SHELL_JS = r"""
       });
     }
     if (autoUpdateOffBtn) {
-      autoUpdateOffBtn.addEventListener('click', () => {
+      autoUpdateOffBtn.addEventListener('click', async () => {
         applyAutoUpdateChecks(false);
         if (updateCheckStatus) updateCheckStatus.textContent = '';
+        const unregisterPromise = unregisterAppServiceWorkers();
+        resetUpdateState();
+        await unregisterPromise;
+        if (!autoUpdateChecksEnabled) {
+          resetUpdateState();
+        }
       });
     }
     initAccessibleSegGroup(autoUpdateSegEl);
@@ -24067,15 +24136,10 @@ GEMINI_SHELL_JS = r"""
       });
       if (autoUpdateChecksEnabled) {
         ensureServiceWorkerRegistered().then(() => {
-          checkForAppUpdate();
+          if (autoUpdateChecksEnabled) checkForAppUpdate();
         });
-      } else if (typeof navigator.serviceWorker.getRegistration === 'function') {
-        navigator.serviceWorker
-          .getRegistration('./')
-          .then((reg) => {
-            if (reg) attachServiceWorkerRegistration(reg);
-          })
-          .catch(() => {});
+      } else {
+        unregisterAppServiceWorkers().catch(() => {});
       }
     } else if (autoUpdateChecksEnabled) {
       checkForAppUpdate();
@@ -26250,15 +26314,17 @@ GEMINI_SHELL_JS = r"""
           await Promise.all(keys.map((k) => window.caches.delete(k).catch(() => false)));
         }
       } catch (_) {}
+      await unregisterAppServiceWorkers();
       try {
         if (navigator.serviceWorker && typeof navigator.serviceWorker.getRegistrations === 'function') {
           const regs = await navigator.serviceWorker.getRegistrations();
           await Promise.all(regs.map((r) => r.unregister().catch(() => false)));
         }
       } catch (_) {}
+      resetUpdateState();
       applyTheme('auto', { skipPersist: true });
       applyShortcutMode('standard', { skipPersist: true });
-      applyAutoUpdateChecks(true, { skipPersist: true });
+      applyAutoUpdateChecks(false, { skipPersist: true });
       if (updateCheckStatus) updateCheckStatus.textContent = '';
       try { window.__CP_API__?.clearArSettingsState?.(); } catch (_) {}
       stagedFiles = { sch: null, odb: null, bom: null, netlist: null, schCcz: null, pcbCcz: null, model3d: null, model3dLib: null };
