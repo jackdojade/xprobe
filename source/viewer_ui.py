@@ -952,7 +952,7 @@ body.cp-fullwidth #panel-cross-probe {
 }
 .cp-kc-layer-row.cp-sb-row {
   padding: 0 8px;
-  gap: 6px;
+  gap: 2px;
   cursor: default;
 }
 .cp-kc-layer-row.cp-sb-row > .cp-sb-row-btn {
@@ -961,11 +961,13 @@ body.cp-fullwidth #panel-cross-probe {
 .cp-sb-row-btn {
   flex: 1;
   min-width: 0;
+  min-height: var(--ui-target-min, 24px);
   display: flex;
   align-items: center;
   gap: 6px;
   margin: 0;
   padding: 3px 8px;
+  box-sizing: border-box;
   background: transparent;
   border: none;
   color: inherit;
@@ -995,36 +997,60 @@ body.cp-fullwidth #panel-cross-probe {
   border: 1px solid rgba(255, 255, 255, 0.25);
   flex-shrink: 0;
 }
+.cp-target-min {
+  min-width: var(--ui-target-min, 24px);
+  min-height: var(--ui-target-min, 24px);
+  box-sizing: border-box;
+}
 .cp-kc-swatch-pick {
   position: relative;
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--ui-target-min, 24px);
+  height: var(--ui-target-min, 24px);
+  min-width: var(--ui-target-min, 24px);
+  min-height: var(--ui-target-min, 24px);
+  border-radius: 4px;
+  flex-shrink: 0;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+.cp-kc-swatch-pick::before {
+  content: "";
   width: 12px;
   height: 12px;
   border-radius: 2px;
   border: 1px solid rgba(255, 255, 255, 0.38);
-  flex-shrink: 0;
-  cursor: pointer;
-  overflow: hidden;
+  background: var(--swatch-color, transparent);
+  box-sizing: border-box;
+  pointer-events: none;
   transition: transform 0.1s ease, box-shadow 0.12s ease;
 }
-.cp-kc-swatch-pick:hover {
+.cp-kc-swatch-pick:hover::before {
   transform: scale(1.18);
   box-shadow: 0 0 0 1.5px rgba(96, 165, 250, 0.9);
 }
 .cp-kc-swatch-pick:has(input:focus-visible) {
   outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
+  outline-offset: 1px;
+}
+.cp-kc-swatch-pick:has(input:focus-visible)::before {
   transform: scale(1.18);
 }
 .cp-kc-swatch-pick input[type="color"] {
   position: absolute;
-  inset: -4px;
-  width: calc(100% + 8px);
-  height: calc(100% + 8px);
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  min-width: var(--ui-target-min, 24px);
+  min-height: var(--ui-target-min, 24px);
+  margin: 0;
   opacity: 0;
   cursor: pointer;
   border: none;
   padding: 0;
+  box-sizing: border-box;
 }
 .cp-3d-layers-head {
   display: flex;
@@ -1070,13 +1096,20 @@ body.cp-fullwidth #panel-cross-probe {
 .cp-kc-eye {
   background: transparent;
   border: none;
-  padding: 0 2px;
+  width: var(--ui-target-min, 24px);
+  height: var(--ui-target-min, 24px);
+  min-width: var(--ui-target-min, 24px);
+  min-height: var(--ui-target-min, 24px);
+  padding: 0;
+  border-radius: 4px;
   color: #D1D5DB;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   opacity: 0.9;
   flex-shrink: 0;
+  box-sizing: border-box;
 }
 .cp-kc-eye.off {
   opacity: 0.32;
@@ -1125,7 +1158,8 @@ body.cp-fullwidth #panel-cross-probe {
 }
 .cp-kc-slider {
   width: 78px;
-  height: 16px;
+  height: var(--ui-target-min, 24px);
+  min-height: var(--ui-target-min, 24px);
   margin: 0;
   accent-color: #2E75D3;
   cursor: pointer;
@@ -1147,7 +1181,9 @@ body.cp-fullwidth #panel-cross-probe {
   display: flex;
   align-items: center;
   gap: 5px;
+  min-height: var(--ui-target-min, 24px);
   padding: 2px 0;
+  box-sizing: border-box;
   user-select: none;
   width: 100%;
   background: transparent;
@@ -1306,6 +1342,8 @@ body.cp-fullwidth #panel-cross-probe {
   align-items: center;
   gap: 5px;
   width: 100%;
+  min-height: var(--ui-target-min, 24px);
+  box-sizing: border-box;
   border: none;
   border-bottom: 1px solid #363636;
   text-align: left;
@@ -1327,7 +1365,9 @@ body.cp-fullwidth #panel-cross-probe {
 .cp-prop-grp summary {
   list-style: none;
   cursor: pointer;
+  min-height: var(--ui-target-min, 24px);
   padding: 4px 8px;
+  box-sizing: border-box;
   font-weight: 600;
   font-size: 11.5px;
   color: #E5E7EB;
@@ -1405,13 +1445,20 @@ body.cp-fullwidth #panel-cross-probe {
   border-left: 1px solid #323232;
 }
 .cp-kc-link-btn {
-  padding: 1px 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--ui-target-min, 24px);
+  min-height: var(--ui-target-min, 24px);
+  padding: 2px 6px;
+  box-sizing: border-box;
   border-radius: 3px;
   border: 1px solid #4B5563;
   background: #374151;
   color: #F3F4F6;
   font-family: var(--font-mono);
   font-size: 10.5px;
+  line-height: 1.2;
   cursor: pointer;
 }
 .cp-kc-link-btn:hover {
@@ -1467,10 +1514,12 @@ body.cp-fullwidth #panel-cross-probe {
 }
 .cp-tree-root {
   width: 100%;
+  min-height: var(--ui-target-min, 24px);
   display: flex;
   align-items: center;
   gap: 5px;
   padding: 4px 8px;
+  box-sizing: border-box;
   border: none;
   background: transparent;
   text-align: left;
@@ -1609,8 +1658,12 @@ body.cp-fullwidth #panel-cross-probe {
 .cp-hint-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
+  min-width: var(--ui-target-min, 24px);
+  min-height: var(--ui-target-min, 24px);
   padding: 2px 7px;
+  box-sizing: border-box;
   border-radius: 4px;
   border: 1px solid rgba(255, 255, 255, 0.25);
   background: rgba(255, 255, 255, 0.12);
@@ -1805,13 +1858,19 @@ body.cp-fullwidth #panel-cross-probe {
 }
 .cp-sch-notice[hidden] { display: none; }
 .cp-sch-notice-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--ui-target-min, 24px);
+  min-height: var(--ui-target-min, 24px);
   border: 0;
   background: transparent;
   color: #cbd5e1;
   font-size: 16px;
   line-height: 1;
   cursor: pointer;
-  padding: 0 2px;
+  padding: 0;
+  box-sizing: border-box;
 }
 .cp-sch-notice-close:hover { color: #ffffff; }
 
@@ -2177,23 +2236,45 @@ body.cp-fullwidth #panel-cross-probe {
   width: 190px;
 }
 .ar-info-tip {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 15px;
-  height: 15px;
+  width: var(--ui-target-min, 24px);
+  height: var(--ui-target-min, 24px);
+  min-width: var(--ui-target-min, 24px);
+  min-height: var(--ui-target-min, 24px);
+  box-sizing: border-box;
   border-radius: 50%;
-  border: 1px solid var(--gem-border);
+  border: none;
   color: var(--gem-muted);
   font-size: 10px;
   font-weight: 700;
+  line-height: 1;
   cursor: help;
   flex-shrink: 0;
 }
+.ar-info-tip::before {
+  content: "";
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1px solid var(--gem-border);
+  box-sizing: border-box;
+  pointer-events: none;
+}
 .ar-info-tip:hover,
 .ar-info-tip:focus-visible {
-  border-color: var(--primary);
   color: var(--primary);
+}
+.ar-info-tip:hover::before,
+.ar-info-tip:focus-visible::before {
+  border-color: var(--primary);
+}
+.ar-info-tip:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
 }
 .ar-floating-tip {
   position: fixed;
@@ -5406,7 +5487,7 @@ window.initAccessibleTablist = initAccessibleTablist;
 
       const swLab = document.createElement('label');
       swLab.className = 'cp-kc-swatch-pick';
-      swLab.style.background = l.color;
+      swLab.style.setProperty('--swatch-color', l.color);
       swLab.title = `Change ${l.name} color`;
 
       const colInp = document.createElement('input');
@@ -5416,7 +5497,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       colInp.addEventListener('input', ev => {
         const nextCol = ev.target.value;
         l.color = nextCol;
-        swLab.style.background = nextCol;
+        swLab.style.setProperty('--swatch-color', nextCol);
         if (l.name === state.activeLayer && layerSwatch) {
           layerSwatch.style.background = nextCol;
         }
@@ -5917,7 +5998,7 @@ window.initAccessibleTablist = initAccessibleTablist;
         if (reportComp && reportComp.pdf && typeof window.openDatasheetLightbox === 'function') {
           rows.push(propRow('Datasheet', `<button type="button" class="cp-kc-link-btn" data-open-ds-btn="1">Open PDF ↗</button>`));
         } else {
-          rows.push(propRow('Datasheet', `<a class="cp-kc-link-btn" style="text-decoration:none;display:inline-block;" href="${escHtml(safeDsPdf)}" target="_blank" rel="noopener noreferrer">Open PDF ↗</a>`));
+          rows.push(propRow('Datasheet', `<a class="cp-kc-link-btn" style="text-decoration:none;" href="${escHtml(safeDsPdf)}" target="_blank" rel="noopener noreferrer">Open PDF ↗</a>`));
         }
       }
 
@@ -12371,7 +12452,7 @@ window.initAccessibleTablist = initAccessibleTablist;
 
       const swLab = document.createElement('label');
       swLab.className = 'cp-kc-swatch-pick';
-      swLab.style.background = col;
+      swLab.style.setProperty('--swatch-color', col);
       swLab.title = `Change ${dispName} color`;
 
       const colInp = document.createElement('input');
@@ -12381,7 +12462,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       colInp.addEventListener('input', (ev) => {
         const nextCol = ev.target.value;
         v3d.pcbLayerColors[e.name] = nextCol;
-        swLab.style.background = nextCol;
+        swLab.style.setProperty('--swatch-color', nextCol);
         v3d.pcbColorsCustomized = true;
         if (view3dResetColorsBtn) view3dResetColorsBtn.hidden = false;
         schedulePcb3dTextureRefresh(false);
@@ -19957,6 +20038,7 @@ __PWA_HEAD_TAGS__
          3. All button groups in GUI MUST repeat the Settings "Appearance Theme" (.gem-seg) style. */
       --ui-btn-height: 36px;
       --ui-toolbar-btn-height: 24px;
+      --ui-target-min: 24px;
       --font-sans: "Roboto", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       --font-label: "Roboto Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       --font-mono: var(--font-label);
@@ -21271,6 +21353,7 @@ __PWA_HEAD_TAGS__
       margin: 0;
       padding: 0;
       overflow: hidden;
+      isolation: isolate;
     }
     main.wrap.gem-main .cp-workspace {
       height: 100%;
@@ -21534,6 +21617,22 @@ __PWA_HEAD_TAGS__
       min-width: 0;
     }
 
+    .gem-topbar-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 34;
+      background: rgba(0, 0, 0, 0.28);
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+      transition: opacity 0.16s cubic-bezier(0.2, 0, 0, 1), visibility 0s linear 0.16s;
+    }
+    .gem-topbar-backdrop.open {
+      opacity: 1;
+      visibility: visible;
+      pointer-events: auto;
+      transition: opacity 0.16s cubic-bezier(0.2, 0, 0, 1), visibility 0s linear 0s;
+    }
     .gem-sidebar-backdrop {
       position: fixed;
       inset: 0;
@@ -22099,8 +22198,10 @@ __PWA_HEAD_TAGS__
     .gem-chk-item.missing .gem-chk-val { color: #F87171; font-weight: 600; }
     .gem-chk-rm {
       flex-shrink: 0;
-      width: 18px;
-      height: 18px;
+      width: var(--ui-target-min, 24px);
+      height: var(--ui-target-min, 24px);
+      min-width: var(--ui-target-min, 24px);
+      min-height: var(--ui-target-min, 24px);
       border: 0;
       border-radius: 4px;
       background: transparent;
@@ -22112,6 +22213,7 @@ __PWA_HEAD_TAGS__
       align-items: center;
       justify-content: center;
       padding: 0;
+      box-sizing: border-box;
     }
     .gem-chk-rm:hover {
       background: rgba(248, 113, 113, 0.18);
@@ -22472,7 +22574,8 @@ __PWA_HEAD_TAGS__
     :root[data-theme="light"] .cp-kc-arrow {
       color: #0B57D0;
     }
-    :root[data-theme="light"] .cp-kc-swatch {
+    :root[data-theme="light"] .cp-kc-swatch,
+    :root[data-theme="light"] .cp-kc-swatch-pick::before {
       border-color: rgba(31, 31, 31, 0.2);
     }
     :root[data-theme="light"] .cp-kc-radios label,
@@ -22671,7 +22774,8 @@ __PWA_HEAD_TAGS__
     :root[data-theme="papal"] .cp-kc-arrow {
       color: #B45309;
     }
-    :root[data-theme="papal"] .cp-kc-swatch {
+    :root[data-theme="papal"] .cp-kc-swatch,
+    :root[data-theme="papal"] .cp-kc-swatch-pick::before {
       border-color: rgba(43, 29, 0, 0.25);
     }
     :root[data-theme="papal"] .cp-kc-radios label,
@@ -22910,6 +23014,7 @@ __PWA_HEAD_TAGS__
     </div>
   </header>
 
+  <div class="gem-topbar-backdrop" id="gem-topbar-backdrop" aria-hidden="true"></div>
   <div class="gem-sidebar-backdrop" id="gem-sidebar-backdrop" aria-hidden="true"></div>
 
   <aside class="gem-sidebar" id="gem-sidebar" aria-label="Viewer Navigation">
@@ -23580,6 +23685,8 @@ __VIEWER_SCRIPTS__
 GEMINI_SHELL_JS = r"""
 (function initGeminiShell() {
   const sidebar = document.getElementById('gem-sidebar');
+  const gemMain = document.querySelector('main.wrap.gem-main');
+  const topbarBackdrop = document.getElementById('gem-topbar-backdrop');
   const sidebarBackdrop = document.getElementById('gem-sidebar-backdrop');
   const topbarMenuBtn = document.getElementById('gem-topbar-menu-btn');
   const topbarModeWrap = document.getElementById('gem-topbar-mode-wrap');
@@ -24244,11 +24351,24 @@ GEMINI_SHELL_JS = r"""
       setExpanded(false);
     }
   }
+  function syncTopbarPopupState() {
+    const hasOpen = !!(
+      (topbarModePopup && topbarModePopup.classList.contains('open')) ||
+      (topbarMorePopup && topbarMorePopup.classList.contains('open'))
+    );
+    if (topbarBackdrop) topbarBackdrop.classList.toggle('open', hasOpen);
+    if (gemMain) {
+      gemMain.inert = hasOpen;
+      if (hasOpen) gemMain.setAttribute('inert', '');
+      else gemMain.removeAttribute('inert');
+    }
+  }
   function closeTopbarPopups() {
     if (topbarModePopup) topbarModePopup.classList.remove('open');
     if (topbarModeBtn) topbarModeBtn.setAttribute('aria-expanded', 'false');
     if (topbarMorePopup) topbarMorePopup.classList.remove('open');
     if (topbarMoreBtn) topbarMoreBtn.setAttribute('aria-expanded', 'false');
+    syncTopbarPopupState();
   }
 
   function setExpanded(expand) {
@@ -24616,6 +24736,9 @@ GEMINI_SHELL_JS = r"""
       setExpanded(true);
     });
   }
+  if (topbarBackdrop) {
+    topbarBackdrop.addEventListener('click', () => closeTopbarPopups());
+  }
   if (sidebarBackdrop) {
     sidebarBackdrop.addEventListener('click', () => setExpanded(false));
   }
@@ -24627,6 +24750,7 @@ GEMINI_SHELL_JS = r"""
       if (willOpen) {
         topbarModePopup.classList.add('open');
         topbarModeBtn.setAttribute('aria-expanded', 'true');
+        syncTopbarPopupState();
       }
     });
     [modeOptSplit, modeOptSch, modeOptPcb, modeOpt3d, modeOptAr].forEach((opt) => {
@@ -24647,6 +24771,7 @@ GEMINI_SHELL_JS = r"""
       if (willOpen) {
         topbarMorePopup.classList.add('open');
         topbarMoreBtn.setAttribute('aria-expanded', 'true');
+        syncTopbarPopupState();
       }
     });
     if (moreHowtoBtn) {
