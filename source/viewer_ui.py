@@ -24263,18 +24263,19 @@ GEMINI_SHELL_JS = r"""
       topbarMenuBtn.setAttribute('aria-expanded', isExp ? 'true' : 'false');
     }
     if (brandLink) {
-      brandLink.setAttribute('aria-expanded', isExp ? 'true' : 'false');
       brandLink.removeAttribute('href');
       brandLink.removeAttribute('target');
       brandLink.removeAttribute('rel');
       if (isExp) {
         brandLink.removeAttribute('role');
         brandLink.removeAttribute('tabindex');
-        brandLink.setAttribute('aria-label', 'xprobe');
+        brandLink.removeAttribute('aria-expanded');
+        brandLink.removeAttribute('aria-label');
       } else {
         brandLink.setAttribute('role', 'button');
         brandLink.setAttribute('tabindex', '0');
         brandLink.setAttribute('aria-label', 'Open sidebar');
+        brandLink.setAttribute('aria-expanded', 'false');
       }
       if (document.activeElement === brandLink) brandLink.blur();
     }

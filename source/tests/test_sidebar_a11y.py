@@ -128,6 +128,44 @@ class SidebarAccessibilityTests(unittest.TestCase):
         self.assertNotIn("cp-app-objects", layer_body)
         self.assertIn("stepSidebarSelection(targetPane, delta)", self.html)
 
+    def test_brand_link_aria_attributes_match_interactive_role_state(self) -> None:
+        # Static collapsed defaults on #gem-brand-link match interactive button semantics without href
+        self.assertIn(
+            '<a class="gem-brand-link" id="gem-brand-link" role="button" tabindex="0" '
+            'aria-label="Open sidebar" aria-expanded="false">',
+            self.html,
+        )
+
+        # Inspect setExpanded to ensure aria-expanded and aria-label are gated by role="button"
+        fn_start = self.html.index("function setExpanded(expand)")
+        fn_end = self.html.index("if (compactMql)", fn_start)
+        fn_body = self.html[fn_start:fn_end]
+
+        self.assertNotIn("brandLink.setAttribute('aria-expanded', isExp", fn_body)
+
+        brand_start = fn_body.index("if (brandLink) {")
+        brand_block = fn_body[brand_start:]
+        exp_start = brand_block.index("if (isExp) {")
+        else_start = brand_block.index("} else {", exp_start)
+        end_if = brand_block.index("}", else_start + len("} else {"))
+
+        expanded_branch = brand_block[exp_start:else_start]
+        collapsed_branch = brand_block[else_start:end_if]
+
+        # Expanded state: non-interactive generic element must not carry aria-expanded or aria-label
+        self.assertIn("brandLink.removeAttribute('role');", expanded_branch)
+        self.assertIn("brandLink.removeAttribute('tabindex');", expanded_branch)
+        self.assertIn("brandLink.removeAttribute('aria-expanded');", expanded_branch)
+        self.assertIn("brandLink.removeAttribute('aria-label');", expanded_branch)
+        self.assertNotIn("brandLink.setAttribute('aria-label'", expanded_branch)
+        self.assertNotIn("brandLink.setAttribute('aria-expanded'", expanded_branch)
+
+        # Collapsed state: interactive button sets role="button", tabindex="0", aria-label, aria-expanded="false"
+        self.assertIn("brandLink.setAttribute('role', 'button');", collapsed_branch)
+        self.assertIn("brandLink.setAttribute('tabindex', '0');", collapsed_branch)
+        self.assertIn("brandLink.setAttribute('aria-label', 'Open sidebar');", collapsed_branch)
+        self.assertIn("brandLink.setAttribute('aria-expanded', 'false');", collapsed_branch)
+
 
 if __name__ == "__main__":
     unittest.main()
