@@ -28,7 +28,7 @@ xprobe/
 
 ## Option 1: Offline Install (Single-File Installers)
 
-For air-gapped environments or file supply without a web server, download the installer for your operating system from **GitHub Releases** (or build locally into `release/1.16.0/` with `python3 source/build_all.py`). Each installer is self-contained. No internet connection, other file, or background server is necessary.
+For air-gapped environments or file supply without a web server, download the installer for your operating system from **GitHub Releases** (or build locally into `release/1.16.0/` with `python3 source/build_all.py`). Each installer is self-contained: **xprobe** itself requires no internet connection, other file, or background server. On internet-connected Windows and Linux machines, the standalone launchers use an installed host Chromium browser (falling back to the OS default browser on Windows or `xdg-open` on Linux if Chromium is absent) with background-networking suppression flags applied on a best-effort basis, though the host browser binary may still initiate limited residual background requests at startup.
 
 | Platform | Release File (`v1.16.0`) | Install Procedure |
 | :--- | :--- | :--- |

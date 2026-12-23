@@ -74,6 +74,17 @@ PUBLIC_SITE_URL = "https://xprobe.jackdojade.top"
 PUBLIC_REPO_URL = "https://github.com/jackdojade/xprobe"
 STANDALONE_PWA_DIRNAME = "viewer"
 DEFAULT_VIEWER_DIR = REPO_ROOT / STANDALONE_PWA_DIRNAME
+CHROMIUM_SUPPRESSION_FLAGS: tuple[str, ...] = (
+    "--disable-background-networking",
+    "--disable-sync",
+    "--disable-component-update",
+    "--disable-domain-reliability",
+    "--disable-client-side-phishing-detection",
+    "--no-pings",
+    "--disable-default-apps",
+    "--metrics-recording-only",
+)
+_CHROMIUM_SUPPRESSION_FLAGS_STR = " ".join(CHROMIUM_SUPPRESSION_FLAGS)
 
 
 def _version_code(version: str) -> int:
@@ -1343,7 +1354,7 @@ indexUrl = "file:///" & Replace(Replace(indexPath, "\\", "/"), " ", "%20") & "?i
 
 browserExe = FindChromiumBrowser()
 If browserExe <> "" Then
-    launchArgs = "--app=" & Chr(34) & indexUrl & Chr(34) & " --user-data-dir=" & Chr(34) & profileDir & Chr(34) & " --no-first-run --no-default-browser-check"
+    launchArgs = "--app=" & Chr(34) & indexUrl & Chr(34) & " --user-data-dir=" & Chr(34) & profileDir & Chr(34) & " --no-first-run --no-default-browser-check {_CHROMIUM_SUPPRESSION_FLAGS_STR}"
 Else
     browserExe = indexPath
     launchArgs = ""
@@ -1444,7 +1455,7 @@ Sub WriteResetProfileHelper(helperPath)
     ts.WriteLine "    End If"
     ts.WriteLine "Next"
     ts.WriteLine "If browserExe <> \"\"\"\" Then"
-    ts.WriteLine "    launchArgs = \"\"--app=\"\" & Chr(34) & indexUrl & Chr(34) & \"\" --user-data-dir=\"\" & Chr(34) & profileDir & Chr(34) & \"\" --no-first-run --no-default-browser-check\"\""
+    ts.WriteLine "    launchArgs = \"\"--app=\"\" & Chr(34) & indexUrl & Chr(34) & \"\" --user-data-dir=\"\" & Chr(34) & profileDir & Chr(34) & \"\" --no-first-run --no-default-browser-check {_CHROMIUM_SUPPRESSION_FLAGS_STR}\"\""
     ts.WriteLine "    shell.Run Chr(34) & browserExe & Chr(34) & \"\" \"\" & launchArgs, 1, False"
     ts.WriteLine "Else"
     ts.WriteLine "    shell.Run Chr(34) & indexPath & Chr(34), 1, False"
@@ -1640,7 +1651,7 @@ fi
 
 for cmd in google-chrome google-chrome-stable microsoft-edge microsoft-edge-stable brave-browser chromium chromium-browser; do
   if command -v "$cmd" >/dev/null 2>&1; then
-    nohup "$cmd" --app="$URL" --user-data-dir="$PROFILE_DIR" --no-first-run --no-default-browser-check >/dev/null 2>&1 &
+    nohup "$cmd" --app="$URL" --user-data-dir="$PROFILE_DIR" --no-first-run --no-default-browser-check __CHROMIUM_SUPPRESSION_FLAGS__ >/dev/null 2>&1 &
     exit 0
   fi
 done
@@ -1690,6 +1701,7 @@ fi
     full_sh = (
         sh_script
         .replace("__APP_VERSION__", version)
+        .replace("__CHROMIUM_SUPPRESSION_FLAGS__", _CHROMIUM_SUPPRESSION_FLAGS_STR)
         .replace("__PAYLOAD_DATA__", "\n".join(payload_lines))
     )
     out_path.write_text(full_sh, encoding="utf-8")
