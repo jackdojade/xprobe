@@ -150,26 +150,37 @@ body.cp-fullwidth #panel-cross-probe {
 }
 .cp-splitter {
   flex: 0 0 5px;
+  position: relative;
+  z-index: 6;
+}
+.cp-splitter-track {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: col-resize;
+  touch-action: none;
+  transition: background 0.15s;
+}
+.cp-splitter > .cp-splitter-track {
   background: var(--surface-variant);
   border-left: 1px solid var(--line);
   border-right: 1px solid var(--line);
-  cursor: col-resize;
-  position: relative;
-  z-index: 6;
-  touch-action: none;
-  transition: background 0.15s;
 }
 .cp-splitter:hover,
 .cp-splitter.dragging,
 .cp-splitter:focus-within {
-  background: var(--primary);
   z-index: 30;
 }
-.cp-splitter:focus-visible {
+.cp-splitter:hover > .cp-splitter-track,
+.cp-splitter.dragging > .cp-splitter-track,
+.cp-splitter:focus-within > .cp-splitter-track {
+  background: var(--primary);
+}
+.cp-splitter-track:focus-visible {
   background: var(--primary);
   outline: 2px solid var(--gem-ring, var(--primary));
   outline-offset: 1px;
-  z-index: 30;
 }
 .cp-splitter-controls {
   position: absolute;
@@ -191,10 +202,8 @@ body.cp-fullwidth #panel-cross-probe {
   transition: opacity 0.14s ease;
 }
 .cp-splitter:hover > .cp-splitter-controls,
-.cp-splitter:focus-visible > .cp-splitter-controls,
 .cp-splitter:focus-within > .cp-splitter-controls,
 .cp-sb-resizer:hover > .cp-splitter-controls,
-.cp-sb-resizer:focus-visible > .cp-splitter-controls,
 .cp-sb-resizer:focus-within > .cp-splitter-controls {
   opacity: 1;
   pointer-events: auto;
@@ -759,24 +768,22 @@ body.cp-fullwidth #panel-cross-probe {
 .cp-sb-resizer {
   flex: 0 0 5px;
   width: 5px;
-  background: transparent;
-  cursor: col-resize;
   position: relative;
   z-index: 5;
-  touch-action: none;
+}
+.cp-sb-resizer > .cp-splitter-track {
+  background: transparent;
   transition: background 0.14s;
 }
 .cp-sb-resizer:hover,
 .cp-sb-resizer.dragging,
 .cp-sb-resizer:focus-within {
-  background: var(--primary);
   z-index: 30;
 }
-.cp-sb-resizer:focus-visible {
+.cp-sb-resizer:hover > .cp-splitter-track,
+.cp-sb-resizer.dragging > .cp-splitter-track,
+.cp-sb-resizer:focus-within > .cp-splitter-track {
   background: var(--primary);
-  outline: 2px solid var(--gem-ring, var(--primary));
-  outline-offset: 1px;
-  z-index: 30;
 }
 .cp-sb-resizer[hidden] {
   display: none !important;
@@ -1642,6 +1649,9 @@ body.cp-fullwidth #panel-cross-probe {
   flex: 0 0 6px;
   width: 100%;
   height: 6px;
+  pointer-events: none;
+}
+.cp-split[data-split-dir="horizontal"] .cp-splitter > .cp-splitter-track {
   border-left: none;
   border-right: none;
   border-top: 1px solid var(--line);
@@ -2361,7 +2371,7 @@ CROSSPROBE_PANEL_HTML = r"""
                   </div>
                 </details>
               </aside>
-              <div class="cp-sb-resizer" id="cp-sch-sb-resizer" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize Schematic Properties panel" aria-controls="cp-sch-sidebar" aria-valuemin="256" aria-valuemax="600" aria-valuenow="256" aria-valuetext="256 pixels" title="Drag, click to cycle, or use Arrow keys to resize the Schematic Properties panel"></div>
+              <div class="cp-sb-resizer" id="cp-sch-sb-resizer"><div class="cp-splitter-track" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize Schematic Properties panel" aria-controls="cp-sch-sidebar" aria-valuemin="256" aria-valuemax="600" aria-valuenow="256" aria-valuetext="256 pixels" title="Drag, click to cycle, or use Arrow keys to resize the Schematic Properties panel"></div></div>
 
               <!-- SCH Render Area -->
               <div class="cp-viewport" id="cp-sch-viewport">
@@ -2381,7 +2391,7 @@ CROSSPROBE_PANEL_HTML = r"""
           </div>
         </div>
 
-        <div class="cp-splitter" id="cp-splitter" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize split workspace panes" aria-controls="cp-pane-left cp-pane-right" aria-valuemin="20" aria-valuemax="80" aria-valuenow="50" aria-valuetext="50 percent" title="Drag, click to cycle, or use Arrow keys to resize workspace panes"></div>
+        <div class="cp-splitter" id="cp-splitter"><div class="cp-splitter-track" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize split workspace panes" aria-controls="cp-pane-left cp-pane-right" aria-valuemin="20" aria-valuemax="80" aria-valuenow="50" aria-valuetext="50 percent" title="Drag, click to cycle, or use Arrow keys to resize workspace panes"></div></div>
 
         <!-- SECONDARY SLOT (RIGHT in vertical split, BOTTOM in horizontal split) -->
         <div class="cp-pane cp-pane-right" id="cp-pane-right">
@@ -2446,7 +2456,7 @@ CROSSPROBE_PANEL_HTML = r"""
                 <div class="cp-tooltip" id="cp-pcb-tooltip"></div>
               </div>
 
-              <div class="cp-sb-resizer" id="cp-pcb-sb-resizer" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize PCB Appearance panel" aria-controls="cp-pcb-sidebar" aria-valuemin="256" aria-valuemax="600" aria-valuenow="256" aria-valuetext="256 pixels" title="Drag, click to cycle, or use Arrow keys to resize the PCB Appearance panel"></div>
+              <div class="cp-sb-resizer" id="cp-pcb-sb-resizer"><div class="cp-splitter-track" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize PCB Appearance panel" aria-controls="cp-pcb-sidebar" aria-valuemin="256" aria-valuemax="600" aria-valuenow="256" aria-valuetext="256 pixels" title="Drag, click to cycle, or use Arrow keys to resize the PCB Appearance panel"></div></div>
               <!-- Right-hand KiCad Pcbnew Appearance Panel -->
               <aside class="cp-kc-sidebar pcb-right" id="cp-pcb-sidebar" aria-label="KiCad PCB Appearance">
                 <div class="cp-kc-head">
@@ -2666,7 +2676,7 @@ CROSSPROBE_PANEL_HTML = r"""
               <div class="cp-tooltip" id="cp-3d-tooltip"></div>
               <div class="cp-pcb-hint" id="cp-3d-empty" hidden></div>
             </div>
-            <div class="cp-sb-resizer" id="cp-3d-sb-resizer" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize 3D Model Appearance panel" aria-controls="cp-3d-sidebar" aria-valuemin="256" aria-valuemax="600" aria-valuenow="256" aria-valuetext="256 pixels" title="Drag, click to cycle, or use Arrow keys to resize the 3D Model Appearance panel"></div>
+            <div class="cp-sb-resizer" id="cp-3d-sb-resizer"><div class="cp-splitter-track" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize 3D Model Appearance panel" aria-controls="cp-3d-sidebar" aria-valuemin="256" aria-valuemax="600" aria-valuenow="256" aria-valuetext="256 pixels" title="Drag, click to cycle, or use Arrow keys to resize the 3D Model Appearance panel"></div></div>
             <aside class="cp-kc-sidebar pcb-right" id="cp-3d-sidebar" aria-label="3D Appearance &amp; Properties">
               <div class="cp-kc-head">
                 <span>Appearance</span>
@@ -2842,7 +2852,7 @@ CROSSPROBE_PANEL_HTML = r"""
                 <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span>
               </div>
             </div>
-            <div class="cp-sb-resizer" id="cp-ar-sb-resizer" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize Live AR Appearance panel" aria-controls="cp-ar-sidebar" aria-valuemin="256" aria-valuemax="600" aria-valuenow="256" aria-valuetext="256 pixels" title="Drag, click to cycle, or use Arrow keys to resize the Live AR Appearance panel"></div>
+            <div class="cp-sb-resizer" id="cp-ar-sb-resizer"><div class="cp-splitter-track" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize Live AR Appearance panel" aria-controls="cp-ar-sidebar" aria-valuemin="256" aria-valuemax="600" aria-valuenow="256" aria-valuetext="256 pixels" title="Drag, click to cycle, or use Arrow keys to resize the Live AR Appearance panel"></div></div>
             <aside class="cp-kc-sidebar" id="cp-ar-sidebar" aria-label="Live AR Appearance">
               <div class="cp-kc-head">
                 <span>Appearance</span>
@@ -11133,18 +11143,33 @@ window.initAccessibleTablist = initAccessibleTablist;
     const largeStep = cfg.largeStep || step * 2;
     const tolerance = cfg.presetTolerance ?? 1;
 
-    handle.setAttribute('role', 'separator');
-    handle.setAttribute('aria-orientation', 'vertical');
-    if (cfg.ariaLabel) handle.setAttribute('aria-label', cfg.ariaLabel);
-    if (cfg.ariaControls) handle.setAttribute('aria-controls', cfg.ariaControls);
+    // Dedicated non-nested separator track inside the plain outer wrapper
+    let trackEl = handle.querySelector('.cp-splitter-track');
+    if (!trackEl) {
+      trackEl = document.createElement('div');
+      trackEl.className = 'cp-splitter-track';
+      handle.insertBefore(trackEl, handle.firstChild);
+    }
+    trackEl.setAttribute('role', 'separator');
+    trackEl.setAttribute('aria-orientation', 'vertical');
+    if (cfg.ariaLabel) trackEl.setAttribute('aria-label', cfg.ariaLabel);
+    if (cfg.ariaControls) trackEl.setAttribute('aria-controls', cfg.ariaControls);
+    if (cfg.title) {
+      trackEl.title = cfg.title;
+    } else if (!trackEl.getAttribute('title') && cfg.ariaLabel) {
+      trackEl.title = cfg.ariaLabel;
+    }
 
-    // Inline single-pointer step controls revealed on focus or hover (WCAG 2.2 SC 2.5.7)
+    // Sibling single-pointer step controls revealed on focus or hover (WCAG 2.2 SC 2.5.7)
+    const controlsLabel = cfg.controlsLabel || (cfg.ariaLabel ? `${cfg.ariaLabel} controls` : 'Resize controls');
     let controlsEl = handle.querySelector('.cp-splitter-controls');
     let decBtn = null;
     let incBtn = null;
     if (!controlsEl) {
       controlsEl = document.createElement('div');
       controlsEl.className = 'cp-splitter-controls';
+      controlsEl.setAttribute('role', 'group');
+      controlsEl.setAttribute('aria-label', controlsLabel);
 
       decBtn = document.createElement('button');
       decBtn.type = 'button';
@@ -11164,6 +11189,8 @@ window.initAccessibleTablist = initAccessibleTablist;
       controlsEl.appendChild(incBtn);
       handle.appendChild(controlsEl);
     } else {
+      controlsEl.setAttribute('role', 'group');
+      controlsEl.setAttribute('aria-label', controlsLabel);
       const btns = controlsEl.querySelectorAll('.cp-splitter-step-btn');
       decBtn = btns[0] || null;
       incBtn = btns[1] || null;
@@ -11174,7 +11201,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       const atMax = handleDisabled || clamped >= bounds.max - 0.05;
       if (decBtn) {
         if (atMin && !handleDisabled && document.activeElement === decBtn) {
-          handle.focus();
+          trackEl.focus();
         }
         decBtn.disabled = atMin;
         if (handleDisabled) decBtn.tabIndex = -1;
@@ -11182,7 +11209,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       }
       if (incBtn) {
         if (atMax && !handleDisabled && document.activeElement === incBtn) {
-          handle.focus();
+          trackEl.focus();
         }
         incBtn.disabled = atMax;
         if (handleDisabled) incBtn.tabIndex = -1;
@@ -11197,13 +11224,13 @@ window.initAccessibleTablist = initAccessibleTablist;
         : cfg.getValue(bounds);
       const clamped = Math.max(bounds.min, Math.min(bounds.max, rawVal));
       const rounded = Math.round(clamped);
-      handle.setAttribute('aria-valuemin', String(Math.round(bounds.min)));
-      handle.setAttribute('aria-valuemax', String(Math.round(bounds.max)));
-      handle.setAttribute('aria-valuenow', String(rounded));
-      handle.setAttribute('aria-valuetext', formatValueText(rounded));
+      trackEl.setAttribute('aria-valuemin', String(Math.round(bounds.min)));
+      trackEl.setAttribute('aria-valuemax', String(Math.round(bounds.max)));
+      trackEl.setAttribute('aria-valuenow', String(rounded));
+      trackEl.setAttribute('aria-valuetext', formatValueText(rounded));
       const handleDisabled = typeof disabledOverride === 'boolean'
         ? disabledOverride
-        : (isDisabled() || handle.getAttribute('aria-disabled') === 'true');
+        : (isDisabled() || trackEl.getAttribute('aria-disabled') === 'true');
       syncStepButtons(clamped, bounds, handleDisabled);
       return clamped;
     }
@@ -11214,13 +11241,13 @@ window.initAccessibleTablist = initAccessibleTablist;
         if (document.activeElement && handle.contains(document.activeElement)) {
           document.activeElement.blur();
         }
-        handle.removeAttribute('tabindex');
-        handle.setAttribute('aria-disabled', 'true');
+        trackEl.removeAttribute('tabindex');
+        trackEl.setAttribute('aria-disabled', 'true');
         if (decBtn) { decBtn.disabled = true; decBtn.tabIndex = -1; }
         if (incBtn) { incBtn.disabled = true; incBtn.tabIndex = -1; }
       } else {
-        handle.setAttribute('tabindex', '0');
-        handle.removeAttribute('aria-disabled');
+        trackEl.setAttribute('tabindex', '0');
+        trackEl.removeAttribute('aria-disabled');
         syncAria(undefined, false);
       }
     }
@@ -11272,21 +11299,20 @@ window.initAccessibleTablist = initAccessibleTablist;
     let startY = 0;
     let handledPointerUp = false;
 
-    handle.addEventListener('pointerdown', e => {
+    trackEl.addEventListener('pointerdown', e => {
       if (isDisabled()) return;
       if (e.button !== 0) return;
-      if (controlsEl && controlsEl.contains(e.target)) return;
       dragging = true;
       moved = false;
       startX = e.clientX;
       startY = e.clientY;
       handle.classList.add('dragging');
       if (cfg.onDragStart) cfg.onDragStart();
-      try { handle.setPointerCapture(e.pointerId); } catch (_) {}
+      try { trackEl.setPointerCapture(e.pointerId); } catch (_) {}
       e.preventDefault();
     });
 
-    handle.addEventListener('pointermove', e => {
+    trackEl.addEventListener('pointermove', e => {
       if (!dragging || isDisabled()) return;
       if (!moved && Math.hypot(e.clientX - startX, e.clientY - startY) > 4) {
         moved = true;
@@ -11304,7 +11330,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       moved = false;
       handle.classList.remove('dragging');
       if (cfg.onDragEnd) cfg.onDragEnd();
-      try { handle.releasePointerCapture(e.pointerId); } catch (_) {}
+      try { trackEl.releasePointerCapture(e.pointerId); } catch (_) {}
       if (allowClickCycle && !wasMoved && !isDisabled()) {
         handledPointerUp = true;
         cyclePresets();
@@ -11312,11 +11338,11 @@ window.initAccessibleTablist = initAccessibleTablist;
       }
     };
 
-    handle.addEventListener('pointerup', e => finishPointer(e, true));
-    handle.addEventListener('pointercancel', e => finishPointer(e, false));
+    trackEl.addEventListener('pointerup', e => finishPointer(e, true));
+    trackEl.addEventListener('pointercancel', e => finishPointer(e, false));
 
-    handle.addEventListener('click', e => {
-      if (e.target !== handle || isDisabled()) return;
+    trackEl.addEventListener('click', e => {
+      if (e.target !== trackEl || isDisabled()) return;
       if (handledPointerUp) {
         handledPointerUp = false;
         return;
@@ -11324,8 +11350,8 @@ window.initAccessibleTablist = initAccessibleTablist;
       cyclePresets();
     });
 
-    handle.addEventListener('keydown', e => {
-      if (e.target !== handle || isDisabled()) return;
+    trackEl.addEventListener('keydown', e => {
+      if (e.target !== trackEl || isDisabled()) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const bounds = cfg.getBounds();
       const cur = cfg.getValue(bounds);
@@ -11367,6 +11393,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       handle,
       ariaLabel: `Resize ${labelName}`,
       ariaControls: sidebarEl.id,
+      controlsLabel: `${labelName} resize controls`,
       decreaseLabel: `Narrow ${labelName}`,
       increaseLabel: `Widen ${labelName}`,
       step: 24,
@@ -19496,6 +19523,7 @@ window.initAccessibleTablist = initAccessibleTablist;
     handle: splitter,
     ariaLabel: 'Resize split workspace panes',
     ariaControls: 'cp-pane-left cp-pane-right',
+    controlsLabel: 'Split workspace pane resize controls',
     decreaseLabel: 'Decrease left pane width',
     increaseLabel: 'Increase left pane width',
     step: 5,
