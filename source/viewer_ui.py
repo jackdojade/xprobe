@@ -278,6 +278,11 @@ body.cp-fullwidth #panel-cross-probe {
   gap: 6px;
   flex-wrap: wrap;
 }
+.cp-pan-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
 .cp-layer-swatch {
   display: inline-block;
   width: 11px;
@@ -533,6 +538,10 @@ body.cp-fullwidth #panel-cross-probe {
   overflow: hidden;
   user-select: none;
   touch-action: none;
+}
+.cp-viewport:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
 }
 .cp-viewport canvas {
   position: absolute;
@@ -1771,8 +1780,10 @@ body.cp-fullwidth #panel-cross-probe {
   transform: translateX(-50%);
   z-index: 8;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  justify-content: center;
+  gap: 8px 10px;
   padding: 8px 12px;
   border-radius: 10px;
   background: rgba(15, 23, 42, 0.92);
@@ -1783,6 +1794,26 @@ body.cp-fullwidth #panel-cross-probe {
   max-width: 92%;
 }
 .ar-align-banner[hidden] { display: none; }
+.ar-align-shape-controls {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+.ar-align-shape-controls[hidden] { display: none; }
+.ar-align-step-btn {
+  height: 28px;
+  min-width: 28px;
+  padding: 0 7px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.ar-align-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
 
 .cp-sch-notice {
   position: absolute;
@@ -2334,6 +2365,24 @@ CROSSPROBE_PANEL_HTML = r"""
                   <!-- Google Material Icons: fit_screen -->
                   <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M17 4h3c1.1 0 2 .9 2 2v2h-2V6h-3V4zM4 8V6h3V4H4c-1.1 0-2 .9-2 2v2h2zm16 8v2h-3v2h3c1.1 0 2-.9 2-2v-2h-2zM7 18H4v-2H2v2c0 1.1.9 2 2 2h3v-2zM18 8H6v8h12V8z" /></svg>
                 </button>
+                <div class="cp-pan-group" role="group" aria-label="Pan Schematic viewport">
+                  <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-sch-pan-left" data-pan-pane="sch" data-pan-dir="left" title="Pan Schematic Left (←)" aria-label="Pan Schematic Left">
+                    <!-- Google Material Icons: chevron_left -->
+                    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z" /></svg>
+                  </button>
+                  <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-sch-pan-right" data-pan-pane="sch" data-pan-dir="right" title="Pan Schematic Right (→)" aria-label="Pan Schematic Right">
+                    <!-- Google Material Icons: chevron_right -->
+                    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M10 6 8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z" /></svg>
+                  </button>
+                  <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-sch-pan-up" data-pan-pane="sch" data-pan-dir="up" title="Pan Schematic Up (↑)" aria-label="Pan Schematic Up">
+                    <!-- Google Material Icons: keyboard_arrow_up -->
+                    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7.41 15.41 12 10.83l4.59 4.58L18 14l-6-6-6 6z" /></svg>
+                  </button>
+                  <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-sch-pan-down" data-pan-pane="sch" data-pan-dir="down" title="Pan Schematic Down (↓)" aria-label="Pan Schematic Down">
+                    <!-- Google Material Icons: keyboard_arrow_down -->
+                    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6z" /></svg>
+                  </button>
+                </div>
                 <button type="button" class="cp-mini-btn cp-icon-btn active" id="cp-sch-panel-toggle" title="Show or hide Properties panel" aria-label="Show or hide Properties panel"></button>
               </div>
             </div>
@@ -2364,7 +2413,7 @@ CROSSPROBE_PANEL_HTML = r"""
               <div class="cp-sb-resizer" id="cp-sch-sb-resizer" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize Schematic Properties panel" aria-controls="cp-sch-sidebar" aria-valuemin="256" aria-valuemax="600" aria-valuenow="256" aria-valuetext="256 pixels" title="Drag, click to cycle, or use Arrow keys to resize the Schematic Properties panel"></div>
 
               <!-- SCH Render Area -->
-              <div class="cp-viewport" id="cp-sch-viewport">
+              <div class="cp-viewport" id="cp-sch-viewport" tabindex="0" aria-label="Schematic canvas — use Arrow keys to pan">
                 <canvas id="cp-sch-canvas"></canvas>
                 <div class="cp-sch-notice" id="cp-sch-notice" role="status" aria-live="polite" hidden>
                   <span id="cp-sch-notice-text"></span>
@@ -2433,13 +2482,31 @@ CROSSPROBE_PANEL_HTML = r"""
                   <!-- Google Material Icons: fit_screen -->
                   <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M17 4h3c1.1 0 2 .9 2 2v2h-2V6h-3V4zM4 8V6h3V4H4c-1.1 0-2 .9-2 2v2h2zm16 8v2h-3v2h3c1.1 0 2-.9 2-2v-2h-2zM7 18H4v-2H2v2c0 1.1.9 2 2 2h3v-2zM18 8H6v8h12V8z" /></svg>
                 </button>
+                <div class="cp-pan-group" role="group" aria-label="Pan PCB viewport">
+                  <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-pcb-pan-left" data-pan-pane="pcb" data-pan-dir="left" title="Pan PCB Left (←)" aria-label="Pan PCB Left">
+                    <!-- Google Material Icons: chevron_left -->
+                    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z" /></svg>
+                  </button>
+                  <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-pcb-pan-right" data-pan-pane="pcb" data-pan-dir="right" title="Pan PCB Right (→)" aria-label="Pan PCB Right">
+                    <!-- Google Material Icons: chevron_right -->
+                    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M10 6 8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z" /></svg>
+                  </button>
+                  <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-pcb-pan-up" data-pan-pane="pcb" data-pan-dir="up" title="Pan PCB Up (↑)" aria-label="Pan PCB Up">
+                    <!-- Google Material Icons: keyboard_arrow_up -->
+                    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7.41 15.41 12 10.83l4.59 4.58L18 14l-6-6-6 6z" /></svg>
+                  </button>
+                  <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-pcb-pan-down" data-pan-pane="pcb" data-pan-dir="down" title="Pan PCB Down (↓)" aria-label="Pan PCB Down">
+                    <!-- Google Material Icons: keyboard_arrow_down -->
+                    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6z" /></svg>
+                  </button>
+                </div>
                 <button type="button" class="cp-mini-btn cp-icon-btn active" id="cp-pcb-panel-toggle" title="Show or hide Appearance panel" aria-label="Show or hide Appearance panel"></button>
               </div>
             </div>
 
             <div class="cp-pane-body">
               <!-- PCB Render Area -->
-              <div class="cp-viewport" id="cp-pcb-viewport">
+              <div class="cp-viewport" id="cp-pcb-viewport" tabindex="0" aria-label="PCB layout canvas — use Arrow keys to pan">
                 <canvas id="cp-pcb-canvas"></canvas>
                 <div class="cp-pcb-hint" id="cp-pcb-hint" hidden></div>
                 <div class="cp-step-loading" id="cp-pcb-step-loading" role="status" aria-live="polite" hidden></div>
@@ -2631,12 +2698,30 @@ CROSSPROBE_PANEL_HTML = r"""
                 <!-- Google Material Icons: fit_screen -->
                 <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M17 4h3c1.1 0 2 .9 2 2v2h-2V6h-3V4zM4 8V6h3V4H4c-1.1 0-2 .9-2 2v2h2zm16 8v2h-3v2h3c1.1 0 2-.9 2-2v-2h-2zM7 18H4v-2H2v2c0 1.1.9 2 2 2h3v-2zM18 8H6v8h12V8z" /></svg>
               </button>
+              <div class="cp-pan-group" role="group" aria-label="Pan 3D viewport">
+                <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-3d-pan-left" data-pan-pane="3d" data-pan-dir="left" title="Pan 3D Left (←)" aria-label="Pan 3D Left">
+                  <!-- Google Material Icons: chevron_left -->
+                  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z" /></svg>
+                </button>
+                <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-3d-pan-right" data-pan-pane="3d" data-pan-dir="right" title="Pan 3D Right (→)" aria-label="Pan 3D Right">
+                  <!-- Google Material Icons: chevron_right -->
+                  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M10 6 8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z" /></svg>
+                </button>
+                <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-3d-pan-up" data-pan-pane="3d" data-pan-dir="up" title="Pan 3D Up (↑)" aria-label="Pan 3D Up">
+                  <!-- Google Material Icons: keyboard_arrow_up -->
+                  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7.41 15.41 12 10.83l4.59 4.58L18 14l-6-6-6 6z" /></svg>
+                </button>
+                <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-3d-pan-down" data-pan-pane="3d" data-pan-dir="down" title="Pan 3D Down (↓)" aria-label="Pan 3D Down">
+                  <!-- Google Material Icons: keyboard_arrow_down -->
+                  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6z" /></svg>
+                </button>
+              </div>
               <button type="button" class="cp-mini-btn cp-icon-btn active" id="cp-3d-panel-toggle" title="Show or hide Appearance panel" aria-label="Show or hide Appearance panel"></button>
             </div>
           </div>
 
           <div class="cp-pane-body">
-            <div class="cp-viewport cp-3d-viewport" id="cp-3d-viewport">
+            <div class="cp-viewport cp-3d-viewport" id="cp-3d-viewport" tabindex="0" aria-label="3D model canvas — use Arrow keys to pan">
               <canvas id="cp-3d-canvas"></canvas>
               <canvas id="cp-3d-ruler-canvas"></canvas>
               <div class="cp-step-loading" id="cp-3d-step-loading" role="status" aria-live="polite" hidden></div>
@@ -2795,12 +2880,30 @@ CROSSPROBE_PANEL_HTML = r"""
                 <!-- Google Material Icons: fit_screen -->
                 <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M17 4h3c1.1 0 2 .9 2 2v2h-2V6h-3V4zM4 8V6h3V4H4c-1.1 0-2 .9-2 2v2h2zm16 8v2h-3v2h3c1.1 0 2-.9 2-2v-2h-2zM7 18H4v-2H2v2c0 1.1.9 2 2 2h3v-2zM18 8H6v8h12V8z" /></svg>
               </button>
+              <div class="cp-pan-group" role="group" aria-label="Pan Live AR viewport">
+                <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-ar-pan-left" data-pan-pane="ar" data-pan-dir="left" title="Pan Live AR Left (←)" aria-label="Pan Live AR Left">
+                  <!-- Google Material Icons: chevron_left -->
+                  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z" /></svg>
+                </button>
+                <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-ar-pan-right" data-pan-pane="ar" data-pan-dir="right" title="Pan Live AR Right (→)" aria-label="Pan Live AR Right">
+                  <!-- Google Material Icons: chevron_right -->
+                  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M10 6 8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z" /></svg>
+                </button>
+                <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-ar-pan-up" data-pan-pane="ar" data-pan-dir="up" title="Pan Live AR Up (↑)" aria-label="Pan Live AR Up">
+                  <!-- Google Material Icons: keyboard_arrow_up -->
+                  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7.41 15.41 12 10.83l4.59 4.58L18 14l-6-6-6 6z" /></svg>
+                </button>
+                <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-ar-pan-down" data-pan-pane="ar" data-pan-dir="down" title="Pan Live AR Down (↓)" aria-label="Pan Live AR Down">
+                  <!-- Google Material Icons: keyboard_arrow_down -->
+                  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6z" /></svg>
+                </button>
+              </div>
               <button type="button" class="cp-mini-btn cp-icon-btn" id="cp-ar-panel-toggle" title="Show or hide Appearance panel" aria-label="Show or hide Appearance panel"></button>
             </div>
           </div>
 
           <div class="cp-pane-body">
-            <div class="cp-viewport" id="cp-ar-viewport">
+            <div class="cp-viewport" id="cp-ar-viewport" tabindex="0" aria-label="Live AR canvas — use Arrow keys to pan">
               <video id="cp-ar-video" playsinline autoplay muted></video>
               <canvas id="cp-ar-canvas"></canvas>
               <div class="cp-step-loading" id="cp-ar-step-loading" role="status" aria-live="polite" hidden></div>
@@ -2812,8 +2915,20 @@ CROSSPROBE_PANEL_HTML = r"""
               </div>
               <div class="ar-align-banner" id="cp-ar-align-banner" hidden>
                 <span id="cp-ar-align-prompt">Click the top-left corner of the physical PCB.</span>
-                <button type="button" class="ar-sb-btn primary" id="cp-ar-align-confirm" hidden>Confirm</button>
-                <button type="button" class="ar-sb-btn" id="cp-ar-align-cancel">Cancel</button>
+                <div class="ar-align-shape-controls" id="cp-ar-align-shape-controls" role="group" aria-label="PCB contour alignment controls" hidden>
+                  <button type="button" class="ar-sb-btn ar-align-step-btn" id="cp-ar-align-nudge-left" data-ar-shape-act="left" title="Nudge contour left 1 mm (←)" aria-label="Nudge contour left">←</button>
+                  <button type="button" class="ar-sb-btn ar-align-step-btn" id="cp-ar-align-nudge-right" data-ar-shape-act="right" title="Nudge contour right 1 mm (→)" aria-label="Nudge contour right">→</button>
+                  <button type="button" class="ar-sb-btn ar-align-step-btn" id="cp-ar-align-nudge-up" data-ar-shape-act="up" title="Nudge contour up 1 mm (↑)" aria-label="Nudge contour up">↑</button>
+                  <button type="button" class="ar-sb-btn ar-align-step-btn" id="cp-ar-align-nudge-down" data-ar-shape-act="down" title="Nudge contour down 1 mm (↓)" aria-label="Nudge contour down">↓</button>
+                  <button type="button" class="ar-sb-btn ar-align-step-btn" id="cp-ar-align-scale-down" data-ar-shape-act="scale-down" title="Scale contour down 0.5% (-)" aria-label="Scale contour down 0.5 percent">−</button>
+                  <button type="button" class="ar-sb-btn ar-align-step-btn" id="cp-ar-align-scale-up" data-ar-shape-act="scale-up" title="Scale contour up 0.5% (+)" aria-label="Scale contour up 0.5 percent">+</button>
+                  <button type="button" class="ar-sb-btn ar-align-step-btn" id="cp-ar-align-rot-left" data-ar-shape-act="rot-left" title="Rotate contour left 0.5° ([)" aria-label="Rotate contour left 0.5 degrees">↺</button>
+                  <button type="button" class="ar-sb-btn ar-align-step-btn" id="cp-ar-align-rot-right" data-ar-shape-act="rot-right" title="Rotate contour right 0.5° (])" aria-label="Rotate contour right 0.5 degrees">↻</button>
+                </div>
+                <div class="ar-align-actions">
+                  <button type="button" class="ar-sb-btn primary" id="cp-ar-align-confirm" hidden>Confirm</button>
+                  <button type="button" class="ar-sb-btn" id="cp-ar-align-cancel">Cancel</button>
+                </div>
               </div>
               <div class="ar-perm-card" id="cp-ar-perm-card" role="alert" hidden>
                 <div class="ar-perm-head">
@@ -2911,7 +3026,7 @@ CROSSPROBE_PANEL_HTML = r"""
                       <div class="ar-sb-btn-grid">
                         <button type="button" class="ar-sb-btn" id="ar-btn-align-2" aria-pressed="false" title="Click the top-left and top-right corners of the physical PCB.">2 corners</button>
                         <button type="button" class="ar-sb-btn" id="ar-btn-align-4" aria-pressed="false" title="Click all four corners of the physical PCB in clockwise sequence.">4 corners</button>
-                        <button type="button" class="ar-sb-btn" id="ar-btn-align-shape" aria-pressed="false" title="Drag the PCB contour onto the board. Scroll or pinch to scale (0.5%). Hold Shift and scroll to turn (0.5°).">PCB shape</button>
+                        <button type="button" class="ar-sb-btn" id="ar-btn-align-shape" aria-pressed="false" title="Drag or use Arrow keys / banner buttons to move the PCB contour. Scroll, pinch, or press +/- to scale (0.5%). Shift+scroll, twist, or press [/] to rotate (0.5°). Enter confirms, Escape cancels.">PCB shape</button>
                         <button type="button" class="ar-sb-btn" id="ar-btn-recheck-side" title="Do visual top/bottom side detection again.">Detect side</button>
                       </div>
                       <button type="button" class="ar-sb-btn ar-sb-btn-full" id="ar-btn-align-reset" data-hk-text="Clear alignment{hk:R}">Clear alignment (R)</button>
@@ -10524,6 +10639,62 @@ window.initAccessibleTablist = initAccessibleTablist;
     }
   );
 
+  // ── SHARED ACCESSIBLE VIEWPORT PAN HELPER (2D / 3D / LIVE AR) ───────
+  const PAN_STEP_PX = 64;
+  function panViewport(pane, dirX, dirY, stepPx = PAN_STEP_PX) {
+    if (!dirX && !dirY) return false;
+    if (pane === 'sch') {
+      state.schCam.x -= dirX * stepPx;
+      state.schCam.y -= dirY * stepPx;
+      updateFooters();
+      scheduleRenderSch();
+      return true;
+    }
+    if (pane === 'pcb') {
+      state.pcbCam.x -= dirX * stepPx;
+      state.pcbCam.y -= dirY * stepPx;
+      markPcbInteracting();
+      updateFooters();
+      scheduleRenderPcb();
+      return true;
+    }
+    if (pane === '3d') {
+      if (typeof v3d === 'undefined' || !v3d || !v3d.tgt || typeof qRotVec !== 'function') return false;
+      const rect = typeof getCached3dRect === 'function' ? getCached3dRect() : null;
+      const vpH = Math.max(rect?.height || 0, 300);
+      const scale = ((v3d.tgt.dist || 120) * 0.72) / vpH;
+      const camRight = qRotVec(v3d.cur.q, [1, 0, 0]);
+      const camUp = qRotVec(v3d.cur.q, [0, 1, 0]);
+      v3d.tgt.tx += (dirX * camRight[0] - dirY * camUp[0]) * stepPx * scale;
+      v3d.tgt.ty += (dirX * camRight[1] - dirY * camUp[1]) * stepPx * scale;
+      v3d.tgt.tz += (dirX * camRight[2] - dirY * camUp[2]) * stepPx * scale;
+      if (typeof request3dRender === 'function') request3dRender();
+      return true;
+    }
+    if (pane === 'ar') {
+      if (typeof arState === 'undefined' || !arState) return false;
+      arState.panX -= dirX * stepPx;
+      arState.panY -= dirY * stepPx;
+      if (typeof arUpdateToolbarVisuals === 'function') arUpdateToolbarVisuals();
+      return true;
+    }
+    return false;
+  }
+
+  const PAN_DIR_VECTORS = {
+    left: [-1, 0],
+    right: [1, 0],
+    up: [0, -1],
+    down: [0, 1],
+  };
+  document.querySelectorAll('[data-pan-pane][data-pan-dir]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const pane = btn.getAttribute('data-pan-pane');
+      const vec = PAN_DIR_VECTORS[btn.getAttribute('data-pan-dir')];
+      if (pane && vec) panViewport(pane, vec[0], vec[1]);
+    });
+  });
+
   // ── UI CONTROLS & EVENTS ────────────────────────────────────────────
   function setDimMode(mode) {
     state.dimMode = mode;
@@ -10567,6 +10738,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       if (navPanel && !navPanel.hidden) return;
       if (gemSettings && gemSettings.classList.contains('open')) return;
       if (gemAddFiles && gemAddFiles.classList.contains('open')) return;
+      if (typeof arState !== 'undefined' && arState.alignWizard) return;
       if (rulerState.pcb.active || rulerState.v3d.active || rulerState.ar.active) {
         if (rulerState.pcb.active) setRulerActive('pcb', false);
         if (rulerState.v3d.active) setRulerActive('3d', false);
@@ -10726,6 +10898,37 @@ window.initAccessibleTablist = initAccessibleTablist;
           return;
         }
       }
+      if (!e.shiftKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+        const dsLb = document.getElementById('ds-lightbox');
+        const navPanel = document.getElementById('nav-menu-panel');
+        if ((!dsLb || !dsLb.classList.contains('open')) && (!navPanel || navPanel.hidden)) {
+          const arShapeAlignActive = typeof arState !== 'undefined' && arState.alignWizard?.mode === 'shape';
+          if (!arShapeAlignActive && ae) {
+            const schEl = document.getElementById('cp-view-sch');
+            const pcbEl = document.getElementById('cp-view-pcb');
+            const v3dEl = document.getElementById('cp-view-3d');
+            const arEl = document.getElementById('cp-view-ar');
+            let panPane = '';
+            if (isSchMounted && (ae === schVp || ae === schEl)) panPane = 'sch';
+            else if (isPcbMounted && (ae === pcbVp || ae === pcbEl)) panPane = 'pcb';
+            else if (is3dMounted && (ae === view3dVp || ae === v3dEl)) panPane = '3d';
+            else if (isArMounted && (ae === arVpEl || ae === arEl)) panPane = 'ar';
+            if (panPane) {
+              const dirMap = {
+                ArrowLeft: [-1, 0],
+                ArrowRight: [1, 0],
+                ArrowUp: [0, -1],
+                ArrowDown: [0, 1],
+              };
+              const vec = dirMap[e.key];
+              if (vec && panViewport(panPane, vec[0], vec[1])) {
+                e.preventDefault();
+                return;
+              }
+            }
+          }
+        }
+      }
       if (!e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && !inSidebarList) {
         const dsLb = document.getElementById('ds-lightbox');
         const navPanel = document.getElementById('nav-menu-panel');
@@ -10758,6 +10961,7 @@ window.initAccessibleTablist = initAccessibleTablist;
 
     // Zoom (+ / = / -)
     if (sk === '+' || sk === '-') {
+      if (typeof arState !== 'undefined' && arState.alignWizard?.mode === 'shape') return;
       const isIn = sk !== '-';
       const zoomMap = {
         sch: isIn ? 'cp-sch-zoom-in' : 'cp-sch-zoom-out',
@@ -16283,6 +16487,7 @@ window.initAccessibleTablist = initAccessibleTablist;
   const arHudAlign = document.getElementById('cp-ar-hud-align');
   const arAlignBanner = document.getElementById('cp-ar-align-banner');
   const arAlignPrompt = document.getElementById('cp-ar-align-prompt');
+  const arAlignShapeControls = document.getElementById('cp-ar-align-shape-controls');
   const arAlignConfirm = document.getElementById('cp-ar-align-confirm');
   const arAlignCancel = document.getElementById('cp-ar-align-cancel');
   const arPermCard = document.getElementById('cp-ar-perm-card');
@@ -17505,6 +17710,7 @@ window.initAccessibleTablist = initAccessibleTablist;
       btn.classList.toggle('active', isAct);
       btn.setAttribute('aria-pressed', isAct ? 'true' : 'false');
     }
+    if (arAlignShapeControls) arAlignShapeControls.hidden = mode !== 'shape';
     if (arAlignConfirm) arAlignConfirm.hidden = mode !== 'shape';
     if (arCanvas) {
       if (mode === 2 || mode === 4) arCanvas.style.cursor = 'crosshair';
@@ -18634,7 +18840,7 @@ window.initAccessibleTablist = initAccessibleTablist;
         dragBaseCenter: null,
         pinchPrev: null,
       };
-      const promptText = 'Drag the contour onto the PCB. Scroll or pinch to scale (0.5%). Hold Shift and scroll, or twist with two fingers, to turn (0.5°).';
+      const promptText = 'Move the contour by dragging, Arrow keys, or banner buttons. Scale (0.5%) with scroll, pinch, or +/-. Rotate (0.5°) with Shift+scroll, twist, or [/]. Press Enter to confirm or Escape to cancel.';
       if (arAlignPrompt) arAlignPrompt.textContent = promptText;
       if (arAlignBanner) arAlignBanner.hidden = false;
       announceStatus(promptText, { politeness: 'polite', dedupeKey: 'ar-align-prompt' });
@@ -18648,6 +18854,61 @@ window.initAccessibleTablist = initAccessibleTablist;
     if (arAlignBanner) arAlignBanner.hidden = false;
     announceStatus(promptText, { politeness: 'polite', dedupeKey: 'ar-align-prompt' });
     arSyncAlignModeButtons();
+  }
+
+  const AR_SHAPE_NUDGE_MM = 1.0;
+  function adjustArShapeAlignment(action) {
+    const wiz = arState.alignWizard;
+    if (!wiz || wiz.mode !== 'shape') return false;
+    if (action === 'left') {
+      wiz.centerMat = [wiz.centerMat[0] - AR_SHAPE_NUDGE_MM, wiz.centerMat[1]];
+      announceStatus(`Contour moved left to ${wiz.centerMat[0].toFixed(1)}, ${wiz.centerMat[1].toFixed(1)} mm`, { politeness: 'polite', dedupeKey: 'ar-align-prompt', minIntervalMs: 250 });
+      return true;
+    }
+    if (action === 'right') {
+      wiz.centerMat = [wiz.centerMat[0] + AR_SHAPE_NUDGE_MM, wiz.centerMat[1]];
+      announceStatus(`Contour moved right to ${wiz.centerMat[0].toFixed(1)}, ${wiz.centerMat[1].toFixed(1)} mm`, { politeness: 'polite', dedupeKey: 'ar-align-prompt', minIntervalMs: 250 });
+      return true;
+    }
+    if (action === 'up') {
+      wiz.centerMat = [wiz.centerMat[0], wiz.centerMat[1] - AR_SHAPE_NUDGE_MM];
+      announceStatus(`Contour moved up to ${wiz.centerMat[0].toFixed(1)}, ${wiz.centerMat[1].toFixed(1)} mm`, { politeness: 'polite', dedupeKey: 'ar-align-prompt', minIntervalMs: 250 });
+      return true;
+    }
+    if (action === 'down') {
+      wiz.centerMat = [wiz.centerMat[0], wiz.centerMat[1] + AR_SHAPE_NUDGE_MM];
+      announceStatus(`Contour moved down to ${wiz.centerMat[0].toFixed(1)}, ${wiz.centerMat[1].toFixed(1)} mm`, { politeness: 'polite', dedupeKey: 'ar-align-prompt', minIntervalMs: 250 });
+      return true;
+    }
+    if (action === 'scale-up') {
+      wiz.scale = Math.max(0.25, Math.min(4.0, Math.round((wiz.scale + 0.005) * 1000) / 1000));
+      announceStatus(`Contour scale ${(wiz.scale * 100).toFixed(1)}%`, { politeness: 'polite', dedupeKey: 'ar-align-prompt', minIntervalMs: 250 });
+      return true;
+    }
+    if (action === 'scale-down') {
+      wiz.scale = Math.max(0.25, Math.min(4.0, Math.round((wiz.scale - 0.005) * 1000) / 1000));
+      announceStatus(`Contour scale ${(wiz.scale * 100).toFixed(1)}%`, { politeness: 'polite', dedupeKey: 'ar-align-prompt', minIntervalMs: 250 });
+      return true;
+    }
+    if (action === 'rot-left') {
+      wiz.angleRad -= (0.5 * Math.PI) / 180;
+      announceStatus(`Contour rotation ${((wiz.angleRad * 180) / Math.PI).toFixed(1)} degrees`, { politeness: 'polite', dedupeKey: 'ar-align-prompt', minIntervalMs: 250 });
+      return true;
+    }
+    if (action === 'rot-right') {
+      wiz.angleRad += (0.5 * Math.PI) / 180;
+      announceStatus(`Contour rotation ${((wiz.angleRad * 180) / Math.PI).toFixed(1)} degrees`, { politeness: 'polite', dedupeKey: 'ar-align-prompt', minIntervalMs: 250 });
+      return true;
+    }
+    return false;
+  }
+
+  if (arAlignShapeControls) {
+    arAlignShapeControls.querySelectorAll('[data-ar-shape-act]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        adjustArShapeAlignment(btn.getAttribute('data-ar-shape-act'));
+      });
+    });
   }
 
   if (arBtnAlign2) arBtnAlign2.addEventListener('click', () => startArAlignWizard(2));
@@ -19387,16 +19648,68 @@ window.initAccessibleTablist = initAccessibleTablist;
     }
   });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && arState.alignWizard) {
+    if (!arState.alignWizard) return;
+    const ae = document.activeElement;
+    if (ae && (['INPUT', 'SELECT', 'TEXTAREA'].includes(ae.tagName || '') || ae.isContentEditable)) return;
+    const modalOpen =
+      document.getElementById('gem-settings-modal')?.classList.contains('open') ||
+      document.getElementById('gem-add-files-modal')?.classList.contains('open') ||
+      document.getElementById('gem-search-modal')?.classList.contains('open') ||
+      document.getElementById('gem-howto-modal')?.classList.contains('open') ||
+      document.getElementById('gem-terms-modal')?.classList.contains('open') ||
+      document.getElementById('gem-ar-setup-modal')?.classList.contains('open');
+    if (modalOpen) return;
+
+    if (e.key === 'Escape') {
       e.preventDefault();
       cancelArAlignWizard();
       return;
     }
-    if (e.key === 'Enter' && arState.alignWizard?.mode === 'shape' && CP_DATA?.pcb?.bbox && window.XprobeAR) {
+    if (arState.alignWizard.mode !== 'shape') return;
+
+    if (e.key === 'Enter' && CP_DATA?.pcb?.bbox && window.XprobeAR) {
+      if (ae && ae.closest && ae.closest('#cp-ar-align-banner button:not(#cp-ar-align-confirm)')) return;
       e.preventDefault();
       const wiz = arState.alignWizard;
       const H = window.XprobeAR.math.computePcbToMatFromPose(wiz.centerMat, wiz.scale, wiz.angleRad, CP_DATA.pcb.bbox, arActiveSide());
       commitArPcbToMat(H, 'Status: Registered PCB via interactive contour');
+      return;
+    }
+
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+    if (!e.shiftKey) {
+      const arrowMap = {
+        ArrowLeft: 'left',
+        ArrowRight: 'right',
+        ArrowUp: 'up',
+        ArrowDown: 'down',
+      };
+      if (arrowMap[e.key]) {
+        e.preventDefault();
+        adjustArShapeAlignment(arrowMap[e.key]);
+        return;
+      }
+    }
+    if (e.key === '+' || e.key === '=') {
+      e.preventDefault();
+      adjustArShapeAlignment('scale-up');
+      return;
+    }
+    if (e.key === '-') {
+      e.preventDefault();
+      adjustArShapeAlignment('scale-down');
+      return;
+    }
+    if (e.key === '[') {
+      e.preventDefault();
+      adjustArShapeAlignment('rot-left');
+      return;
+    }
+    if (e.key === ']') {
+      e.preventDefault();
+      adjustArShapeAlignment('rot-right');
+      return;
     }
   });
 
