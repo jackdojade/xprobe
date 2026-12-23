@@ -144,8 +144,17 @@ NOTE: All file paths in xprobe are relative (`./`). You can host xprobe at a dom
            return 404;
        }
 
-       location ~ ^/(sw\.js|version\.json)$ {
-           add_header Cache-Control "no-cache, no-store, must-revalidate";
+       location ~ /(sw\.js|version\.json)$ {
+           # Nginx drops inherited server-level add_header directives whenever a location defines any add_header.
+           add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+           add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; worker-src 'self' blob:; connect-src 'self' data: blob:; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; upgrade-insecure-requests" always;
+           add_header X-Frame-Options "DENY" always;
+           add_header X-Content-Type-Options "nosniff" always;
+           add_header Referrer-Policy "no-referrer" always;
+           add_header Permissions-Policy "camera=(self), microphone=(), geolocation=(), payment=(), usb=(), bluetooth=()" always;
+           add_header Cross-Origin-Opener-Policy "same-origin" always;
+           add_header Cross-Origin-Resource-Policy "same-origin" always;
+           add_header Cache-Control "no-cache, no-store, must-revalidate" always;
        }
 
        location / {
