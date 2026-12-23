@@ -453,9 +453,25 @@ def _pwa_llms_txt(version: str = APP_VERSION, site_url: str = PUBLIC_SITE_URL) -
 - [Contact](mailto:contact@jackdojade.top): Viktar Hryhoryeu
 """
 
-_PWA_HEADERS_FILE = """/*
+_PWA_META_CSP_POLICY = (
+    "default-src 'self'; "
+    "script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' blob: data:; "
+    "media-src 'self' blob:; "
+    "worker-src 'self' blob:; "
+    "connect-src 'self' data: blob:; "
+    "font-src 'self'; "
+    "object-src 'none'; "
+    "base-uri 'none'; "
+    "form-action 'none'"
+)
+
+_PWA_META_CSP_TAG = f'  <meta http-equiv="Content-Security-Policy" content="{_PWA_META_CSP_POLICY}" />\n'
+
+_PWA_HEADERS_FILE = f"""/*
   Strict-Transport-Security: max-age=31536000; includeSubDomains
-  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; worker-src 'self' blob:; connect-src 'self' data: blob:; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; upgrade-insecure-requests
+  Content-Security-Policy: {_PWA_META_CSP_POLICY}; frame-ancestors 'none'; upgrade-insecure-requests
   X-Frame-Options: DENY
   X-Content-Type-Options: nosniff
   Referrer-Policy: no-referrer
@@ -1107,9 +1123,11 @@ def render_standalone_viewer_html(
         raise FileNotFoundError(f"Missing required third-party license file: {THIRD_PARTY_LICENSES_PATH}")
     apache_license_text = LICENSE_PATH.read_text(encoding="utf-8").rstrip()
     third_party_licenses_text = THIRD_PARTY_LICENSES_PATH.read_text(encoding="utf-8").rstrip()
+    meta_csp_tag = _PWA_META_CSP_TAG if (pwa and dataset is None) else ""
     rendered = (
         STANDALONE_VIEWER_TEMPLATE
         .replace("__HTML_HEADER_COMMENT__", _html_header_comment(version))
+        .replace("__META_CSP_TAG__", meta_csp_tag)
         .replace("__TITLE__", html_escape(doc_title))
         .replace("__PWA_HEAD_TAGS__", _pwa_head_tags(version=version) if pwa else "")
         .replace("__PWA_NOSCRIPT_FALLBACK__", _pwa_noscript_fallback(version=version) if pwa else "")
@@ -1147,6 +1165,58 @@ def _iter_viewer_files(viewer_dir: Path) -> list[tuple[Path, str]]:
     return items
 
 
+def _compile_macos_viewer_binary(
+    src_dir: Path,
+    out_bin: Path,
+    *,
+    deployment_target: str = "11.0",
+) -> Path | None:
+    """Compile source/macos_template/src/*.m into a universal arm64 + x86_64 Mach-O binary on macOS."""
+    if sys.platform != "darwin":
+        return None
+    clang_bin = shutil.which("clang")
+    lipo_bin = shutil.which("lipo")
+    if not clang_bin or not lipo_bin:
+        return None
+    sources = sorted(p for p in src_dir.glob("*.m") if p.is_file())
+    if not sources:
+        raise FileNotFoundError(f"No Objective-C source files found in {src_dir}")
+
+    out_bin.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="xprobe_macos_bin_") as tmp_dir:
+        tmp_path = Path(tmp_dir)
+        slices: list[Path] = []
+        for arch in ("arm64", "x86_64"):
+            slice_bin = tmp_path / f"SCH-PCB Viewer.{arch}"
+            cmd = [
+                clang_bin,
+                "-fobjc-arc",
+                "-fmodules",
+                "-O2",
+                "-Wall",
+                "-Wextra",
+                f"-mmacosx-version-min={deployment_target}",
+                "-arch",
+                arch,
+                "-framework",
+                "Cocoa",
+                "-framework",
+                "WebKit",
+                *[str(src) for src in sources],
+                "-o",
+                str(slice_bin),
+            ]
+            subprocess.run(cmd, check=True)
+            slices.append(slice_bin)
+
+        subprocess.run(
+            [lipo_bin, "-create", *[str(s) for s in slices], "-output", str(out_bin)],
+            check=True,
+        )
+    os.chmod(out_bin, 0o755)
+    return out_bin
+
+
 def _write_macos_all_in_one_installer(
     viewer_dir: Path,
     out_dmg: Path,
@@ -1155,6 +1225,7 @@ def _write_macos_all_in_one_installer(
 ) -> Path | None:
     """Build the self-contained macOS .app installer bundle and pack it as a standard .dmg image."""
     template_contents = MACOS_TEMPLATE_DIR / "Contents"
+    template_src = MACOS_TEMPLATE_DIR / "src"
     if not template_contents.is_dir():
         return out_dmg if out_dmg.is_file() else None
 
@@ -1164,8 +1235,13 @@ def _write_macos_all_in_one_installer(
     if legacy_app.exists():
         shutil.rmtree(legacy_app)
 
-    hdiutil_bin = shutil.which("hdiutil") if sys.platform == "darwin" else None
-    if not hdiutil_bin:
+    if sys.platform != "darwin":
+        return out_dmg if out_dmg.is_file() else None
+
+    hdiutil_bin = shutil.which("hdiutil")
+    clang_bin = shutil.which("clang")
+    lipo_bin = shutil.which("lipo")
+    if not hdiutil_bin or not clang_bin or not lipo_bin or not template_src.is_dir():
         return out_dmg if out_dmg.is_file() else None
 
     with tempfile.TemporaryDirectory(prefix="xprobe_macos_dmg_") as tmp_dir:
@@ -1174,6 +1250,14 @@ def _write_macos_all_in_one_installer(
         out_app = staging_dir / "Install xprobe.app"
         dst_contents = out_app / "Contents"
         shutil.copytree(template_contents, dst_contents)
+
+        # Compile universal arm64 + x86_64 SCH-PCB Viewer binary from checked-in Objective-C source
+        compiled_bin = _compile_macos_viewer_binary(
+            template_src,
+            dst_contents / "Resources" / "SCH-PCB Viewer",
+        )
+        if compiled_bin is None:
+            return out_dmg if out_dmg.is_file() else None
 
         # Stamp version into Info.plist and run.sh
         plist_path = dst_contents / "Info.plist"
@@ -1711,9 +1795,15 @@ def _write_ios_all_in_one_mobileconfig(
     icon_bytes = (viewer_dir / "icons" / "apple-touch-icon.png").read_bytes()
 
     inlined_html = re.sub(
-        r'<link[^>]+rel="(?:manifest|icon|apple-touch-icon)"[^>]*>\s*',
+        r'<meta[^>]+http-equiv=["\']Content-Security-Policy["\'][^>]*>\s*',
         "",
         index_html,
+        flags=re.IGNORECASE,
+    )
+    inlined_html = re.sub(
+        r'<link[^>]+rel="(?:manifest|icon|apple-touch-icon)"[^>]*>\s*',
+        "",
+        inlined_html,
     )
     inlined_html = re.sub(
         r'<script[^>]+src=["\']\.\/app\.js["\'][^>]*></script>\s*',

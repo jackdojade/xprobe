@@ -19868,7 +19868,7 @@ __HTML_HEADER_COMMENT__<html lang="en" data-theme="dark">
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="referrer" content="no-referrer" />
-  <title>__TITLE__</title>
+__META_CSP_TAG__  <title>__TITLE__</title>
 __PWA_HEAD_TAGS__
   <style>
     @font-face {
