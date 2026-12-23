@@ -50,8 +50,12 @@ if str(SOURCE_DIR) not in sys.path:
 from seo_pages import (  # noqa: E402
     SEO_PAGES,
     SEO_PAGE_SLUGS,
+    render_404_page_html,
+    render_howto_faq_panel_html,
+    render_howto_faq_tab_html,
+    render_howto_panels_after_hotkeys_html,
+    render_howto_tabs_after_hotkeys_html,
     render_llms_full_txt,
-    render_pwa_docs_nav_html,
     render_root_markdown,
     render_seo_page_html,
     render_seo_page_markdown,
@@ -271,12 +275,12 @@ def _pwa_noscript_fallback(version: str = APP_VERSION, site_url: str = PUBLIC_SI
     </ul>
     <h3>Resources</h3>
     <ul>
+      <li><a href="{base}/faq/" style="color:#A8C7FA;">FAQ, App Modes, Privacy &amp; Offline Installers</a></li>
       <li><a href="{base}/formats/" style="color:#A8C7FA;">Supported PCB &amp; Schematic Formats</a></li>
+      <li><a href="{base}/3d-live-ar/" style="color:#A8C7FA;">WebGL2 3D PCB Viewer &amp; Offline Live AR</a></li>
       <li><a href="{base}/kicad-viewer/" style="color:#A8C7FA;">Offline KiCad 4–10 Viewer</a></li>
       <li><a href="{base}/odb-ipc2581-viewer/" style="color:#A8C7FA;">Free Offline ODB++ &amp; IPC-2581 Viewer</a></li>
       <li><a href="{base}/gerber-viewer/" style="color:#A8C7FA;">Private Offline Gerber &amp; Excellon Viewer</a></li>
-      <li><a href="{base}/3d-live-ar/" style="color:#A8C7FA;">WebGL2 3D PCB Viewer &amp; Offline Live AR</a></li>
-      <li><a href="{base}/faq/" style="color:#A8C7FA;">FAQ, Privacy &amp; Offline Installers</a></li>
       <li><a href="{PUBLIC_REPO_URL}" style="color:#A8C7FA;">GitHub Repository</a></li>
       <li><a href="{PUBLIC_REPO_URL}/releases" style="color:#A8C7FA;">Offline Installers (GitHub Releases)</a></li>
       <li><a href="{base}/llms.txt" style="color:#A8C7FA;">LLM Summary (llms.txt)</a></li>
@@ -464,6 +468,9 @@ _PWA_HEADERS_FILE = """/*
 
 /version.json
   Cache-Control: no-cache, no-store, must-revalidate
+
+/404.html
+  X-Robots-Tag: noindex
 """
 
 _PWA_MANIFEST_JSON = """{
@@ -603,19 +610,22 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname.endsWith('/robots.txt') || url.pathname.endsWith('/sitemap.xml') || url.pathname.endsWith('/llms.txt') || url.pathname.endsWith('/llms-full.txt') || url.pathname.endsWith('.md')) return;
   if (/\\/(?:formats|kicad-viewer|odb-ipc2581-viewer|gerber-viewer|3d-live-ar|faq)(?:\\/(?:index\\.(?:html|md))?)?$/i.test(url.pathname)) return;
 
+  const scopePath = new URL('./', self.location.href).pathname;
+  const isAppRoot =
+    url.pathname === scopePath ||
+    url.pathname === `${scopePath}index.html`;
+  const isShellAsset =
+    url.pathname === `${scopePath}app.js` ||
+    url.pathname === `${scopePath}processor.js`;
+  const isNavigate = req.mode === 'navigate';
+
   // Atomic cache-first for precached app shell: consistent offline version until user installs update
-  const isShellDoc =
-    req.mode === 'navigate' ||
-    url.pathname.endsWith('/') ||
-    url.pathname.endsWith('.html') ||
-    url.pathname.endsWith('/app.js') ||
-    url.pathname.endsWith('/processor.js');
-  if (isShellDoc) {
+  if (isAppRoot || isShellAsset) {
     event.respondWith(
       caches.open(SHELL_CACHE_NAME).then(async (cache) => {
         const cached =
           (await cache.match(req, { ignoreSearch: true })) ||
-          (req.mode === 'navigate'
+          (isAppRoot
             ? (await cache.match('./')) || (await cache.match('./index.html'))
             : null);
         if (cached) {
@@ -628,9 +638,21 @@ self.addEventListener('fetch', (event) => {
           }
           return resp;
         } catch (_) {
-          const fallback = (await cache.match('./')) || (await cache.match('./index.html'));
+          const fallback = isAppRoot ? (await cache.match('./')) || (await cache.match('./index.html')) : null;
           return fallback ? toNonRedirectedResponse(fallback) : Response.error();
         }
+      })
+    );
+    return;
+  }
+
+  // Non-root navigations (including unknown paths): network-first so server 404.html is preserved
+  if (isNavigate) {
+    event.respondWith(
+      fetch(req).catch(async () => {
+        const cache = await caches.open(SHELL_CACHE_NAME);
+        const fallback = (await cache.match('./')) || (await cache.match('./index.html'));
+        return fallback ? toNonRedirectedResponse(fallback) : Response.error();
       })
     );
     return;
@@ -639,7 +661,6 @@ self.addEventListener('fetch', (event) => {
   // Cache-first for allowlisted static vendor assets, how-to guides, icons, self-hosted fonts, and license texts
   const isStaticAsset = /\\.(?:js|mjs|css|svg|png|jpe?g|webp|ico|webmanifest|woff2|txt)$/i.test(url.pathname) || /(?:^|\\/)LICENSE$/i.test(url.pathname);
   if (!isStaticAsset) return;
-  const scopePath = new URL('./', self.location.href).pathname;
   const relPath = url.pathname.startsWith(scopePath) ? url.pathname.slice(scopePath.length) : url.pathname.replace(/^\\/+/, '');
   const isVendorAsset = relPath.startsWith('vendor/') || relPath.startsWith('howto/');
   const targetCacheName = isVendorAsset ? VENDOR_CACHE_NAME : SHELL_CACHE_NAME;
@@ -1091,7 +1112,10 @@ def render_standalone_viewer_html(
         .replace("__TITLE__", html_escape(doc_title))
         .replace("__PWA_HEAD_TAGS__", _pwa_head_tags(version=version) if pwa else "")
         .replace("__PWA_NOSCRIPT_FALLBACK__", _pwa_noscript_fallback(version=version) if pwa else "")
-        .replace("__PWA_DOCS_NAV__", render_pwa_docs_nav_html() if pwa else "")
+        .replace("__HOWTO_TAB_FAQ__", render_howto_faq_tab_html())
+        .replace("__HOWTO_TABS_AFTER_HOTKEYS__", render_howto_tabs_after_hotkeys_html())
+        .replace("__HOWTO_PANEL_FAQ__", render_howto_faq_panel_html())
+        .replace("__HOWTO_PANELS_AFTER_HOTKEYS__", render_howto_panels_after_hotkeys_html())
         .replace("__APP_VERSION__", html_escape(version))
         .replace("__CROSSPROBE_CSS__", CROSSPROBE_CSS.strip())
         .replace("__CROSSPROBE_PANEL_HTML__", active_panel.strip())
@@ -2412,6 +2436,13 @@ def write_standalone_pwa(
     (pwa_dir / "index.html").write_text(index_html, encoding="utf-8")
     app_js_template = render_standalone_pwa_js(version=version, build="__APP_BUILD__")
     (pwa_dir / "_headers").write_text(_PWA_HEADERS_FILE, encoding="utf-8")
+    (pwa_dir / "404.html").write_text(
+        render_404_page_html(
+            version=version,
+            header_comment=_html_header_comment(version),
+        ),
+        encoding="utf-8",
+    )
     (pwa_dir / "robots.txt").write_text(_pwa_robots_txt(), encoding="utf-8")
     (pwa_dir / "sitemap.xml").write_text(_pwa_sitemap_xml(), encoding="utf-8")
     (pwa_dir / "llms.txt").write_text(_pwa_llms_txt(version=version), encoding="utf-8")
@@ -2467,6 +2498,8 @@ def write_standalone_pwa(
         (VENDOR_DIR / "icons" / "icon-192.png", icons_out / "icon-192.png"),
         (VENDOR_DIR / "icons" / "icon-512.png", icons_out / "icon-512.png"),
         (VENDOR_DIR / "icons" / "og-preview.png", icons_out / "og-preview.png"),
+        (VENDOR_DIR / "icons" / "404-bg-landscape.webp", icons_out / "404-bg-landscape.webp"),
+        (VENDOR_DIR / "icons" / "404-bg-portrait.webp", icons_out / "404-bg-portrait.webp"),
         (VENDOR_DIR / "icons" / "buycoffee-primary--en.png", icons_out / "buycoffee-primary--en.png"),
         (VENDOR_DIR / "icons" / "buycoffee-white--en.png", icons_out / "buycoffee-white--en.png"),
         (VENDOR_DIR / "fonts" / "roboto-400.woff2", fonts_out / "roboto-400.woff2"),

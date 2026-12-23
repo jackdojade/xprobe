@@ -20492,38 +20492,6 @@ __PWA_HEAD_TAGS__
       color: var(--gem-ink);
       border-bottom-color: var(--gem-ink);
     }
-    .gem-docs-nav {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 4px 7px;
-      margin-top: 8px;
-      padding-top: 8px;
-      border-top: 1px solid var(--gem-border);
-      font-family: var(--font-sans);
-      font-size: 11px;
-      line-height: 1.4;
-      color: var(--gem-muted);
-    }
-    .gem-docs-nav-lbl {
-      font-weight: 600;
-      color: var(--gem-ink);
-      opacity: 0.85;
-      margin-right: 2px;
-    }
-    .gem-docs-nav a {
-      color: var(--gem-muted);
-      text-decoration: none;
-      border-bottom: 1px dotted transparent;
-      transition: color 0.14s, border-color 0.14s;
-    }
-    .gem-docs-nav a:hover {
-      color: var(--gem-ring);
-      border-bottom-color: var(--gem-ring);
-    }
-    .gem-docs-nav-sep {
-      opacity: 0.45;
-    }
     .gem-ver-badge {
       display: inline-flex;
       align-items: center;
@@ -20682,14 +20650,119 @@ __PWA_HEAD_TAGS__
     }
     .howto-tabs.gem-seg {
       width: 100%;
+      max-width: 100%;
       flex-shrink: 0;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      overflow-y: hidden;
+      scrollbar-width: none;
+    }
+    .howto-tabs.gem-seg::-webkit-scrollbar {
+      display: none;
     }
     .howto-tabs.gem-seg .gem-seg-btn {
-      flex: 1 1 0;
-      min-width: 0;
+      flex: 0 0 auto;
       white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
+    }
+    .howto-guide-heading {
+      padding: 4px 2px 2px;
+    }
+    .howto-guide-heading h3 {
+      margin: 0 0 4px;
+      font: 600 16px/1.25 'Space Grotesk', var(--font-sans);
+      color: var(--gem-ink);
+    }
+    .howto-guide-heading p {
+      margin: 0;
+      font-size: 12.5px;
+      line-height: 1.5;
+      color: var(--gem-muted);
+    }
+    .howto-guide-hero {
+      display: grid;
+      grid-template-columns: minmax(0, 1.3fr) minmax(0, 0.9fr);
+      gap: 14px;
+      align-items: center;
+      background: var(--gem-surface);
+      border: 1px solid var(--gem-border);
+      border-radius: 12px;
+      padding: 14px;
+    }
+    @media (max-width: 640px) {
+      .howto-guide-hero {
+        grid-template-columns: 1fr;
+      }
+    }
+    .howto-guide-hero-copy h3 {
+      margin: 0 0 6px;
+      font: 600 16px/1.25 'Space Grotesk', var(--font-sans);
+      color: var(--gem-ink);
+    }
+    .howto-guide-hero-copy p {
+      margin: 0;
+      font-size: 12.5px;
+      line-height: 1.5;
+      color: var(--gem-muted);
+    }
+    .howto-guide-shot {
+      width: 100%;
+      height: auto;
+      border-radius: 8px;
+      border: 1px solid var(--gem-border);
+      background: var(--gem-bg);
+      display: block;
+    }
+    .howto-guide-card {
+      background: var(--gem-surface);
+      border: 1px solid var(--gem-border);
+      border-radius: 12px;
+      padding: 12px 14px;
+    }
+    .howto-guide-card h4 {
+      margin: 0 0 6px;
+      font: 600 13.5px/1.3 'Space Grotesk', var(--font-sans);
+      color: var(--gem-ink);
+    }
+    .howto-guide-card p {
+      margin: 0 0 8px;
+      font-size: 12.5px;
+      line-height: 1.5;
+      color: var(--gem-muted);
+    }
+    .howto-guide-card p:last-child {
+      margin-bottom: 0;
+    }
+    .howto-guide-card ul {
+      margin: 0;
+      padding-left: 18px;
+      font-size: 12.5px;
+      line-height: 1.5;
+      color: var(--gem-muted);
+    }
+    .howto-guide-card li {
+      margin-bottom: 5px;
+    }
+    .howto-guide-card li:last-child {
+      margin-bottom: 0;
+    }
+    .howto-guide-card li strong {
+      color: var(--gem-ink);
+    }
+    .howto-guide-faq {
+      padding-top: 8px;
+      margin-top: 8px;
+      border-top: 1px solid var(--gem-border);
+    }
+    .howto-guide-faq:first-of-type {
+      padding-top: 0;
+      margin-top: 0;
+      border-top: 0;
+    }
+    .howto-guide-faq h5 {
+      margin: 0 0 4px;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--gem-ink);
     }
     .howto-panels {
       display: flex;
@@ -20720,8 +20793,9 @@ __PWA_HEAD_TAGS__
       min-width: 0;
       overflow-x: auto;
       overflow-y: hidden;
-      scroll-snap-type: x mandatory;
-      scroll-behavior: smooth;
+      scroll-snap-type: x proximity;
+      scroll-behavior: auto;
+      touch-action: pan-x pan-y;
       -webkit-overflow-scrolling: touch;
       overscroll-behavior-x: contain;
       padding: 2px 2px 8px;
@@ -23032,7 +23106,6 @@ __CROSSPROBE_PANEL_HTML__
         </div>
       </div>
 
-      __PWA_DOCS_NAV__
       <div class="gem-credits">
         <span class="gem-credits-block">
           <span class="gem-ver-badge">v__APP_VERSION__</span>
@@ -23335,182 +23408,16 @@ __CROSSPROBE_PANEL_HTML__
     </div>
     <div class="howto-body">
       <div class="gem-seg howto-tabs" role="tablist" aria-label="How to use sections">
-        <button type="button" class="gem-seg-btn active" id="howto-tab-0" role="tab" aria-selected="true" aria-controls="howto-panel-0" tabindex="0" data-howto-tab="0">Modes</button>
-        <button type="button" class="gem-seg-btn" id="howto-tab-1" role="tab" aria-selected="false" aria-controls="howto-panel-1" tabindex="-1" data-howto-tab="1">File combinations</button>
-        <button type="button" class="gem-seg-btn" id="howto-tab-2" role="tab" aria-selected="false" aria-controls="howto-panel-2" tabindex="-1" data-howto-tab="2">Hotkeys</button>
+__HOWTO_TAB_FAQ__
+        <button type="button" class="gem-seg-btn" id="howto-tab-1" role="tab" aria-selected="false" aria-controls="howto-panel-1" tabindex="-1" data-howto-tab="1" data-howto-slug="hotkeys">Hotkeys</button>
+__HOWTO_TABS_AFTER_HOTKEYS__
       </div>
 
       <div class="howto-panels">
-        <!-- Tab 0: Modes -->
-        <div class="howto-panel active" id="howto-panel-0" data-howto-panel="0" role="tabpanel" aria-labelledby="howto-tab-0">
-          <p class="howto-intro"><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> operates fully offline in local device memory. Select a mode from the sidebar or top bar to inspect your design.</p>
-          <div class="howto-mode-list" id="howto-mode-track" role="region" aria-label="Modes gallery" tabindex="0">
-            <div class="howto-mode-card">
-              <div class="howto-mode-media" data-howto-demo="cross-probe">
-                <img src="./howto/mode-cross-probe.webp" alt="Cross-probe" loading="lazy" decoding="async" />
-              </div>
-              <div class="howto-mode-copy">
-                <div class="howto-mode-head">
-                  <span class="howto-mode-title">Cross-probe</span>
-                  <span class="howto-mode-tag">Dual pane</span>
-                </div>
-                <p>Shows two synchronized panes side by side (default: Schematic and PCB). You can set each pane to Schematic, PCB, 3D, or Live AR. Click an item in one pane to highlight it in the other pane. Drag the center divider to change pane width.</p>
-              </div>
-            </div>
-            <div class="howto-mode-card">
-              <div class="howto-mode-media" data-howto-demo="schematic">
-                <img src="./howto/mode-schematic.webp" alt="Schematic" loading="lazy" decoding="async" />
-              </div>
-              <div class="howto-mode-copy">
-                <div class="howto-mode-head">
-                  <span class="howto-mode-title">Schematic</span>
-                  <span class="howto-mode-tag">SCH</span>
-                </div>
-                <p>Shows schematic sheets from native CAD files (KiCad <code>.kicad_sch</code>, legacy KiCad <code>.sch</code> with optional <code>.lib</code> or <code>-cache.lib</code>, EAGLE/Fusion XML <code>.sch</code>, EasyEDA <code>.esch</code>, OrCAD OLE2 <code>.DSN</code>), VisECAD (<code>*_SCH.ccz</code>), or PDF files. Includes the Properties panel, hierarchical sheet tree, and Selection filter (Symbols and Wires). Press <code>⇧&larr;</code>/<code>&rarr;</code> or <code>PgUp</code>/<code>PgDn</code> to change sheets.</p>
-              </div>
-            </div>
-            <div class="howto-mode-card">
-              <div class="howto-mode-media" data-howto-demo="pcb">
-                <img src="./howto/mode-pcb.webp" alt="PCB layout" loading="lazy" decoding="async" />
-              </div>
-              <div class="howto-mode-copy">
-                <div class="howto-mode-head">
-                  <span class="howto-mode-title">PCB layout</span>
-                  <span class="howto-mode-tag">PCB</span>
-                </div>
-                <p>Shows 2D copper, silkscreen, soldermask, and drill layers from native CAD boards (KiCad <code>.kicad_pcb</code>, EAGLE/Fusion XML <code>.brd</code>, EasyEDA <code>.epcb</code>, Allegro v16 <code>.brd</code>/<code>.mcm</code>/<code>.dra</code>, Specctra <code>.dsn</code>), VisECAD (<code>*_PCB.ccz</code>), ODB++, IPC-2581, GenCAD, or Gerber/Excellon files. It includes the Appearance panel (Layers, Objects, Nets, Props), layer presets, board flip (<code class="howto-single-key" data-single-key="V">V</code>), saved viewports, and Selection filter. Press <code>⇧&uarr;</code>/<code>&darr;</code> or <code>PgUp</code>/<code>PgDn</code> to step through layers. Press <code class="howto-single-key" data-single-key="H">H</code> to change not-active layer visibility (Normal, Dim, Hide). <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> reads text strings from native CAD files and makes vector lines locally with the CC0-1.0 Newstroke font.</p>
-              </div>
-            </div>
-            <div class="howto-mode-card">
-              <div class="howto-mode-media" data-howto-demo="3d">
-                <img src="./howto/mode-3d.webp" alt="3D model" loading="lazy" decoding="async" />
-              </div>
-              <div class="howto-mode-copy">
-                <div class="howto-mode-head">
-                  <span class="howto-mode-title">3D model</span>
-                  <span class="howto-mode-tag">3D</span>
-                </div>
-                <p>Shows an interactive WebGL2 3D board and optional 3D model (<code>.glb</code>, <code>.gltf</code>, <code>.step</code>, <code>.stpz</code>, <code>.u3d</code>, <code>3D .pdf</code>, <code>.wrl</code>, <code>.ply</code>, <code>.stl</code>, <code>.brep</code>, <code>.xao</code>, <code>.emn/.emp</code>). Includes the ViewCube, Isometric/Perspective switch, Orbit and Pan tools, X-Ray mode, and layer, part, and net inspection.</p>
-              </div>
-            </div>
-            <div class="howto-mode-card">
-              <div class="howto-mode-media" data-howto-demo="ar">
-                <img src="./howto/mode-ar.webp" alt="Live AR view" loading="lazy" decoding="async" />
-              </div>
-              <div class="howto-mode-copy">
-                <div class="howto-mode-head">
-                  <span class="howto-mode-title">Live AR view</span>
-                  <span class="howto-mode-tag">AR</span>
-                </div>
-                <p>This mode uses your device camera and offline OpenCV.js. It projects PCB footprints, pads, tracks, and nets onto a physical PCB on a printed ArUco grid. It includes ArUco and ChArUco Target Generators, camera lens calibration, and 2-corner, 4-corner, or PCB-contour alignment. It also cross-probes with Schematic, PCB, or 3D panes.</p>
-              </div>
-            </div>
-          </div>
-        </div>
+__HOWTO_PANEL_FAQ__
 
-        <!-- Tab 1: File combinations -->
-        <div class="howto-panel" id="howto-panel-1" data-howto-panel="1" role="tabpanel" aria-labelledby="howto-tab-1">
-          <p class="howto-intro">Open <strong>Add files</strong> (<code>A</code>) and add files together or one after the other. <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> automatically detects the file set.</p>
-          <table class="howto-table">
-            <colgroup>
-              <col class="howto-col-comb" />
-              <col class="howto-col-modes" />
-              <col class="howto-col-pros" />
-              <col class="howto-col-cons" />
-            </colgroup>
-            <thead>
-              <tr>
-                <th>File combination</th>
-                <th>Available modes</th>
-                <th>Pros of adding</th>
-                <th>Cons of omitting</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><strong>Native CAD pair</strong><br />KiCad 6&ndash;10 (<code>.kicad_sch</code> + <code>.kicad_pcb</code>), legacy KiCad 4/5 (<code>.sch</code> + <code>.kicad_pcb</code>), EAGLE XML (<code>.sch</code> + <code>.brd</code>), EasyEDA (<code>.esch</code> + <code>.epcb</code>), or OrCAD <code>.DSN</code> + Allegro v16 <code>.brd</code></td>
-                <td>Cross-probe, SCH, PCB, 3D, AR</td>
-                <td>Opens native CAD files directly with no export. Shows clickable symbols, pins, nets, and 2D/3D/AR cross-probe links.</td>
-                <td><span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> cannot cross-probe SCH and PCB if one file is missing. An export to ODB++, IPC-2581, or EDIF is necessary for encrypted or unsupported binary revisions (for example, Allegro v17 and newer, legacy binary EAGLE, or Altium).</td>
-              </tr>
-              <tr>
-                <td><strong>Optional: Legacy KiCad symbol library</strong><br /><code>.lib</code> or <code>-cache.lib</code> with legacy KiCad <code>.sch</code></td>
-                <td>Enriches legacy SCH</td>
-                <td>Shows full symbol outlines and pin links for legacy KiCad 4/5 schematics.</td>
-                <td>Without a symbol library, <span class="xprobe-wordmark"><span class="xprobe-x">x</span><span class="xprobe-probe">probe</span></span> shows placeholder symbols and an information notice.</td>
-              </tr>
-              <tr>
-                <td><strong>Native PCB / Specctra</strong><br /><code>.kicad_pcb</code>, EAGLE/Allegro v16 <code>.brd</code> (<code>.mcm</code>/<code>.dra</code>), EasyEDA <code>.epcb</code>, or Specctra <code>.dsn</code></td>
-                <td>PCB, 3D, AR</td>
-                <td>Shows board outline, copper layers, pads, tracks, components, and nets with no Gerber or ODB++ export.</td>
-                <td>No schematic view until paired with a schematic file.</td>
-              </tr>
-              <tr>
-                <td><strong>VisECAD pair</strong><br /><code>*_SCH.ccz</code> + <code>*_PCB.ccz</code></td>
-                <td>Cross-probe, SCH, PCB, 3D, AR</td>
-                <td>Full native cross-probe, pin and net links, and sheet hierarchy with two files.</td>
-                <td>Cannot cross-probe SCH and PCB if one file is missing.</td>
-              </tr>
-              <tr>
-                <td><strong>VisECAD single</strong><br /><code>*_SCH.ccz</code> or <code>*_PCB.ccz</code></td>
-                <td>SCH only, or PCB + 3D + AR</td>
-                <td>Fast inspection of one view when the other file is not available.</td>
-                <td>No cross-probe between schematic and PCB.</td>
-              </tr>
-              <tr>
-                <td><strong>Generic full set</strong><br />SCH <code>.pdf</code> + PCB + BOM <code>.xlsx</code> + Netlist</td>
-                <td>Cross-probe, SCH, PCB, 3D, AR</td>
-                <td>Full cross-probe across standard CAD exports, BOM data, and accurate pin links.</td>
-                <td>Four exported files from your CAD tool are necessary.</td>
-              </tr>
-              <tr>
-                <td><strong>Generic SCH + PCB</strong><br />SCH <code>.pdf</code> + ODB++ / IPC-2581 / GenCAD / Gerber</td>
-                <td>Cross-probe, SCH, PCB, 3D, AR</td>
-                <td>Cross-probes RefDes and nets from PCB data with two files.</td>
-                <td>No BOM MPN/value fields. Less accurate pin links on PDF schematics.</td>
-              </tr>
-              <tr>
-                <td><strong>Generic SCH + Netlist</strong><br />SCH <code>.pdf</code> + <code>.edn</code>/<code>.net</code>/<code>.ipc</code></td>
-                <td>SCH only</td>
-                <td>Clickable components, pins, and net highlight on schematic PDFs without PCB data.</td>
-                <td>No PCB, 3D, or Live AR views.</td>
-              </tr>
-              <tr>
-                <td><strong>Generic SCH only</strong><br />SCH <code>.pdf</code></td>
-                <td>SCH only (visual)</td>
-                <td>Quick offline schematic PDF viewer with sheet navigation and zoom.</td>
-                <td>No clickable components, nets, or cross-probing.</td>
-              </tr>
-              <tr>
-                <td><strong>Generic PCB only</strong><br />ODB++, IPC-2581, GenCAD, or Gerber/Excellon</td>
-                <td>PCB, 3D, AR</td>
-                <td>Full 2D stackup, 3D board extrusion, and Live AR projection.</td>
-                <td>No schematic view. Raw Gerber without X2 or IPC-D-356 has no nets or RefDes.</td>
-              </tr>
-              <tr>
-                <td><strong>Optional: BOM</strong><br /><code>.xlsx</code> (added to any set)</td>
-                <td>Enriches all modes</td>
-                <td>Adds MPN, manufacturer, value, description, and DNP status to Properties and Search.</td>
-                <td>Properties and Search show only CAD-embedded fields.</td>
-              </tr>
-              <tr>
-                <td><strong>Optional: Netlist</strong><br />EDIF, KiCad, IPC-D-356, and other netlist formats</td>
-                <td>Enriches SCH, PCB, Gerber, 3D</td>
-                <td>Adds net names and pad links to Gerber and PDF schematics. Lets 3D XY mapping work without PCB (IPC-D-356).</td>
-                <td>Raw Gerber has no net data. PDF schematics do not have pin-level links.</td>
-              </tr>
-              <tr>
-                <td><strong>Optional: 3D model</strong><br /><code>.glb</code>, <code>.step</code>, <code>.stl</code>, <code>.wrl</code>, <code>.emn</code>, and other 3D formats</td>
-                <td>3D (alone or cross-probed)</td>
-                <td>Shows mechanical 3D parts. Formats like <code>.glb</code>, <code>.step</code>, and <code>.emn</code> keep RefDes names.</td>
-                <td>3D mode shows only the extruded PCB substrate and copper layers.</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-
-        <!-- Tab 2: Hotkeys -->
-        <div class="howto-panel" id="howto-panel-2" data-howto-panel="2" role="tabpanel" aria-labelledby="howto-tab-2">
+        <!-- Tab 1: Hotkeys -->
+        <div class="howto-panel" id="howto-panel-1" data-howto-panel="1" data-howto-slug="hotkeys" role="tabpanel" aria-labelledby="howto-tab-1">
           <p class="howto-intro" id="howto-hotkeys-intro">Pane-local single-key shortcuts operate on the focused pane. Change shortcut mode in Settings.</p>
           <table class="howto-table">
             <colgroup>
@@ -23644,6 +23551,7 @@ __CROSSPROBE_PANEL_HTML__
             </tbody>
           </table>
         </div>
+__HOWTO_PANELS_AFTER_HOTKEYS__
       </div>
     </div>
   </div>
@@ -25161,6 +25069,18 @@ GEMINI_SHELL_JS = r"""
   let howtoStep = 0;
 
   if (howtoModeTrack) {
+    howtoModeTrack.addEventListener('wheel', (e) => {
+      const maxScroll = howtoModeTrack.scrollWidth - howtoModeTrack.clientWidth;
+      if (maxScroll <= 0) return;
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        const atStart = howtoModeTrack.scrollLeft <= 0 && e.deltaY < 0;
+        const atEnd = howtoModeTrack.scrollLeft >= maxScroll - 1 && e.deltaY > 0;
+        if (!atStart && !atEnd) {
+          howtoModeTrack.scrollLeft += e.deltaY;
+          e.preventDefault();
+        }
+      }
+    }, { passive: false });
     howtoModeCards.forEach((card) => {
       card.addEventListener('click', () => {
         const sel = window.getSelection?.();
@@ -25179,11 +25099,23 @@ GEMINI_SHELL_JS = r"""
   }
 
   const howtoTablistEl = howtoModal ? howtoModal.querySelector('.howto-tabs') : null;
+  if (howtoTablistEl) {
+    howtoTablistEl.addEventListener('wheel', (e) => {
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && howtoTablistEl.scrollWidth > howtoTablistEl.clientWidth) {
+        howtoTablistEl.scrollLeft += e.deltaY;
+        e.preventDefault();
+      }
+    }, { passive: false });
+  }
   const howtoTablist = typeof window.initAccessibleTablist === 'function'
     ? window.initAccessibleTablist(howtoTablistEl, {
         getKey: (tab) => tab.dataset.howtoTab,
         onActivate: (_key, normIdx) => {
           howtoStep = normIdx;
+          const activeTab = howtoTabs[howtoStep];
+          if (activeTab && typeof activeTab.scrollIntoView === 'function') {
+            activeTab.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
+          }
           const body = howtoModal?.querySelector('.howto-body');
           if (body) body.scrollTop = 0;
           if (howtoStep === 0 && howtoModeTrack) {
@@ -25214,9 +25146,21 @@ GEMINI_SHELL_JS = r"""
     }
   }
 
+  function resolveHowtoTabIndex(tabRef) {
+    if (typeof tabRef === 'number' && Number.isFinite(tabRef)) return tabRef;
+    if (typeof tabRef === 'string' && tabRef) {
+      const idx = howtoTabs.findIndex(
+        (t) => t.dataset.howtoSlug === tabRef || t.dataset.howtoTab === tabRef
+      );
+      if (idx >= 0) return idx;
+    }
+    return 0;
+  }
+
   function openHowto(opts = {}) {
     if (!howtoModal) return;
-    goToHowtoStep(0);
+    const targetIdx = resolveHowtoTabIndex(opts.tab);
+    goToHowtoStep(targetIdx);
     if (modalManager) {
       const openOpts = {
         fallbackTrigger: opts.fallbackTrigger || [howtoBtn, topbarMoreBtn, topbarMenuBtn],
@@ -25228,6 +25172,12 @@ GEMINI_SHELL_JS = r"""
       modalManager.open(howtoModal, openOpts);
     } else {
       howtoModal.classList.add('open');
+    }
+    const activeTab = howtoTabs[targetIdx];
+    if (activeTab && typeof activeTab.scrollIntoView === 'function') {
+      requestAnimationFrame(() => {
+        activeTab.scrollIntoView({ behavior: 'auto', inline: 'nearest', block: 'nearest' });
+      });
     }
   }
   function closeHowto(opts = {}) {

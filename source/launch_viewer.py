@@ -71,6 +71,20 @@ class PWARequestHandler(SimpleHTTPRequestHandler):
             self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
         super().end_headers()
 
+    def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
+        if code == 404:
+            not_found_path = Path(self.directory) / "404.html"
+            if not_found_path.is_file():
+                body = not_found_path.read_bytes()
+                self.send_response(404, "Not Found")
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(body)
+                return
+        super().send_error(code, message, explain)
+
     def do_POST(self) -> None:  # noqa: N802
         self.send_error(405, "Method Not Allowed")
 

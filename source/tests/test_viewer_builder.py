@@ -724,9 +724,36 @@ class PwaSeoAndAeoTests(unittest.TestCase):
         self.assertIn("<h2>xprobe (v1.16.0)", html)
         self.assertIn("https://xprobe.jackdojade.top/llms.txt", html)
         self.assertIn('<link rel="alternate" type="text/markdown" href="./index.md" title="Markdown version" />', html)
-        self.assertIn('<nav class="gem-docs-nav" aria-label="Documentation guides">', html)
-        for slug in ("formats", "kicad-viewer", "odb-ipc2581-viewer", "gerber-viewer", "3d-live-ar", "faq"):
-            self.assertIn(f'href="./{slug}/"', html)
+        # No Guides block in Add files modal
+        self.assertNotIn('class="gem-docs-nav"', html)
+        # Verify exact 7-tab order in How to use modal (no standalone Modes or File combinations tabs)
+        expected_tabs = [
+            (0, "faq", "FAQ &amp; privacy"),
+            (1, "hotkeys", "Hotkeys"),
+            (2, "formats", "Supported formats"),
+            (3, "3d-live-ar", "3D &amp; Live AR"),
+            (4, "kicad-viewer", "KiCad viewer"),
+            (5, "odb-ipc2581-viewer", "ODB++ &amp; IPC-2581 viewer"),
+            (6, "gerber-viewer", "Gerber viewer"),
+        ]
+        prev_pos = -1
+        for idx, slug, label in expected_tabs:
+            needle = f'data-howto-tab="{idx}" data-howto-slug="{slug}">{label}</button>'
+            pos = html.find(needle)
+            self.assertGreater(pos, prev_pos, f"Missing or out-of-order tab {idx}: {label}")
+            prev_pos = pos
+            self.assertIn(f'id="howto-panel-{idx}"', html)
+        self.assertNotIn('>Modes</button>', html)
+        self.assertNotIn('>File combinations</button>', html)
+        # FAQ & privacy starts with the 5 app modes (no slop tags, unboxed heading); Supported formats includes File Combinations
+        self.assertIn('id="howto-mode-track"', html)
+        self.assertNotIn('class="howto-mode-tag"', html)
+        self.assertIn('class="howto-guide-heading"', html)
+        self.assertIn("<h4>File Combinations</h4>", html)
+        # Guide tabs format hotkeys with .howto-kbd + live single-key/mod-key hooks
+        self.assertIn('data-single-key="4">4</span>', html)
+        self.assertIn('data-single-key="5">5</span>', html)
+        self.assertIn('data-mod-key="⇧M">Ctrl+⇧+M</span>', html)
 
     def test_non_pwa_html_omits_pwa_seo_head_tags(self) -> None:
         html = viewer_builder.render_standalone_viewer_html({"project": "test"}, pwa=False)
@@ -777,19 +804,26 @@ class PwaSeoAndAeoTests(unittest.TestCase):
 
             # Static subpages, Markdown mirrors, and llms-full.txt (Phase 3 & 4)
             expected_slugs = (
+                "faq",
                 "formats",
+                "3d-live-ar",
                 "kicad-viewer",
                 "odb-ipc2581-viewer",
                 "gerber-viewer",
-                "3d-live-ar",
-                "faq",
             )
             root_md = (out_dir / "index.md").read_text(encoding="utf-8")
             self.assertIn("# xprobe (v1.16.0)", root_md)
             llms_full = (out_dir / "llms-full.txt").read_text(encoding="utf-8")
             self.assertIn("# xprobe v1.16.0 — Full Reference", llms_full)
+            self.assertIn("## App Modes", llms_full)
+            self.assertIn("## File Combinations", llms_full)
             self.assertIn("## Keyboard Shortcuts", llms_full)
             self.assertIn("https://xprobe.jackdojade.top/llms-full.txt", llms)
+
+            faq_html = (out_dir / "faq" / "index.html").read_text(encoding="utf-8")
+            self.assertIn("<h2>App Modes</h2>", faq_html)
+            formats_html = (out_dir / "formats" / "index.html").read_text(encoding="utf-8")
+            self.assertIn("<h2>File Combinations</h2>", formats_html)
 
             for slug in expected_slugs:
                 self.assertIn(f"https://xprobe.jackdojade.top/{slug}/", locs)
@@ -828,11 +862,46 @@ class PwaSeoAndAeoTests(unittest.TestCase):
                 self.assertTrue(page_md.startswith("# "))
                 self.assertIn(f"https://xprobe.jackdojade.top/{slug}/", page_md)
 
-            # Web deployment package must include all SEO/AEO files, static guides, and Markdown mirrors
+            # Web deployment package must include all SEO/AEO files, static guides, Markdown mirrors, and 404 page
             self.assertTrue((out_dir / "icons" / "og-preview.png").is_file())
+            self.assertTrue((out_dir / "404.html").is_file())
+            not_found_html = (out_dir / "404.html").read_text(encoding="utf-8")
+            self.assertIn('<meta name="robots" content="noindex" />', not_found_html)
+            self.assertIn("404 - not found", not_found_html)
+            self.assertIn("Electronic circuits are powered by a magic smoke", not_found_html)
+            self.assertIn("If it came out, it is not working anymore", not_found_html)
+            self.assertIn('href="/" aria-label="Back to xprobe"', not_found_html)
+            self.assertIn('class="xprobe-wordmark"', not_found_html)
+            self.assertIn('src="/icons/404-bg-landscape.webp"', not_found_html)
+            self.assertIn('srcset="/icons/404-bg-portrait.webp"', not_found_html)
+            self.assertIn("url('/fonts/", not_found_html)
+            self.assertNotIn("<script", not_found_html)
+            headers_text = (out_dir / "_headers").read_text(encoding="utf-8")
+            self.assertIn("/404.html\n  X-Robots-Tag: noindex", headers_text)
+            self.assertNotIn("404.html", sitemap_text)
+            self.assertNotIn("/404", llms)
+            self.assertNotIn("/404", llms_full)
+            self.assertIn("isAppRoot", sw_js)
+            for bg_name in ("404-bg-landscape.webp", "404-bg-portrait.webp"):
+                bg_bytes = (out_dir / "icons" / bg_name).read_bytes()
+                self.assertEqual(bg_bytes[:4], b"RIFF")
+                self.assertEqual(bg_bytes[8:12], b"WEBP")
+                self.assertNotIn(b"EXIF", bg_bytes)
+                self.assertNotIn(b"XMP ", bg_bytes)
+                self.assertNotIn(b"ICCP", bg_bytes)
+
+            workflow_src = (REPO_ROOT / ".github" / "workflows" / "deploy-cloudflare.yml").read_text(encoding="utf-8")
+            self.assertIn('"not_found_handling": "404-page"', workflow_src)
+            self.assertIn("404.html", workflow_src)
+            self.assertIn("icons/404-bg-landscape.webp", workflow_src)
+            self.assertIn("icons/404-bg-portrait.webp", workflow_src)
+
             zip_path = viewer_builder._write_web_deployment_package(out_dir, base / "web.zip", version="1.16.0")
             with zipfile.ZipFile(zip_path, "r") as zf:
                 names = set(zf.namelist())
+                self.assertIn("404.html", names)
+                self.assertIn("icons/404-bg-landscape.webp", names)
+                self.assertIn("icons/404-bg-portrait.webp", names)
                 self.assertIn("robots.txt", names)
                 self.assertIn("sitemap.xml", names)
                 self.assertIn("llms.txt", names)

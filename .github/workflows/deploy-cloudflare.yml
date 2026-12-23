@@ -113,7 +113,7 @@ jobs:
                   "$OUT_DIR/README.md"
           fi
 
-          for req in index.html index.md app.js processor.js sw.js version.json manifest.webmanifest _headers robots.txt sitemap.xml llms.txt llms-full.txt; do
+          for req in index.html index.md 404.html app.js processor.js sw.js version.json manifest.webmanifest _headers robots.txt sitemap.xml llms.txt llms-full.txt icons/404-bg-landscape.webp icons/404-bg-portrait.webp; do
             if [ ! -f "$OUT_DIR/$req" ]; then
               echo "::error::Missing required PWA file in bundle: $req"
               exit 1
@@ -151,6 +151,7 @@ jobs:
               "assets": {
                   "directory": str(pathlib.Path(os.environ["RUNNER_TEMP"]) / "xprobe-web"),
                   "binding": "ASSETS",
+                  "not_found_handling": "404-page",
                   "run_worker_first": [
                       "/",
                       "/index.html",

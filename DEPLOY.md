@@ -134,6 +134,12 @@ NOTE: All file paths in xprobe are relative (`./`). You can host xprobe at a dom
            image/webp                            webp;
        }
 
+       error_page 404 /404.html;
+
+       location = /404.html {
+           internal;
+       }
+
        location = /_headers {
            return 404;
        }
