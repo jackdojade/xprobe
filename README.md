@@ -59,7 +59,7 @@ The Service Worker caches all runtime files (`pdf.js`, `opencv.js`, `ar_engine.j
 ## Security and Privacy Architecture
 
 - **Local memory processing:** xprobe parses all selected design files (schematics, PCB outputs, BOM spreadsheets, netlists, and 3D models) in local device memory (RAM). xprobe does not upload files to a remote server. Live AR camera frames stay in local memory. xprobe does not record or transmit camera frames. Use **Settings → Clear Local Data** to erase session data and browser cache.
-- **Strict CSP and HTTP headers:** The `viewer/_headers` file sets these security headers:
+- **Strict CSP and HTTP headers:** The `viewer/_headers` (Netlify and Cloudflare Pages) and `viewer/vercel.json` (Vercel) files set these security headers:
   - `script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval'`
   - `connect-src 'self' data: blob:`
   - `frame-ancestors 'none'` and `form-action 'none'`

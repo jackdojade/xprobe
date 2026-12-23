@@ -26,6 +26,7 @@ xprobe_Web_v1.16.0.zip
 ├── robots.txt                      # Search and AI crawler rules
 ├── sitemap.xml                     # XML sitemap for search engines
 ├── sw.js                           # Service Worker for offline cache and updates
+├── vercel.json                     # Vercel security and Service Worker cache headers
 ├── version.json                    # Uncached version metadata for update checks
 ├── vendor/
 │   ├── ar_engine.js                # Offline Live AR tracking and target PDF generator
@@ -88,6 +89,7 @@ NOTE: All file paths in xprobe are relative (`./`). You can host xprobe at a dom
    - **Netlify Drop:** Drag the unpacked folder onto [app.netlify.com/drop](https://app.netlify.com/drop).
    - **Cloudflare Pages:** Make a project, select **Upload assets**, and upload the unpacked folder (or connect the Git repository with publish directory `viewer`).
    - **Vercel:** Run `npx vercel --prod` in the unpacked folder.
+3. **Security and Cache Headers:** `_headers` supplies the security, Service Worker cache, and `/404.html` headers on Netlify and Cloudflare Pages; `vercel.json` supplies the same headers on Vercel.
 
 ### Method B: Self-Hosted Nginx (Internal HTTPS Server)
 
@@ -141,6 +143,10 @@ NOTE: All file paths in xprobe are relative (`./`). You can host xprobe at a dom
        }
 
        location = /_headers {
+           return 404;
+       }
+
+       location = /vercel.json {
            return 404;
        }
 

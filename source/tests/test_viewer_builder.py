@@ -991,5 +991,104 @@ console.log('WORKER_OK');
         self.assertIn("WORKER_OK", proc.stdout)
 
 
+class PwaSecurityHeadersAndVercelConfigTests(unittest.TestCase):
+    @staticmethod
+    def _parse_headers_file(text: str) -> dict[str, list[tuple[str, str]]]:
+        rules: dict[str, list[tuple[str, str]]] = {}
+        current_path: str | None = None
+        for raw_line in text.splitlines():
+            if not raw_line.strip():
+                continue
+            if not raw_line.startswith((" ", "\t")):
+                current_path = raw_line.strip()
+                rules[current_path] = []
+            else:
+                assert current_path is not None
+                key, value = raw_line.strip().split(":", 1)
+                rules[current_path].append((key.strip(), value.strip()))
+        return rules
+
+    def test_write_standalone_pwa_emits_matching_headers_and_vercel_json(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            out_dir = base / "viewer"
+            rel_dir = base / "release"
+            viewer_builder.write_standalone_pwa(
+                out_dir=out_dir,
+                release_dir=rel_dir,
+                build_installers=False,
+            )
+
+            headers_path = out_dir / "_headers"
+            vercel_path = out_dir / "vercel.json"
+            self.assertTrue(headers_path.is_file())
+            self.assertTrue(vercel_path.is_file())
+
+            headers_rules = self._parse_headers_file(headers_path.read_text(encoding="utf-8"))
+            vercel_data = json.loads(vercel_path.read_text(encoding="utf-8"))
+            self.assertIsInstance(vercel_data, dict)
+            self.assertIn("headers", vercel_data)
+
+            vercel_rules = {
+                entry["source"]: [(h["key"], h["value"]) for h in entry["headers"]]
+                for entry in vercel_data["headers"]
+            }
+
+            # All 8 global security headers must match verbatim between _headers and vercel.json
+            self.assertEqual(len(headers_rules["/*"]), 8)
+            self.assertEqual(vercel_rules["/(.*)"], headers_rules["/*"])
+            self.assertEqual(
+                [k for k, _ in vercel_rules["/(.*)"]],
+                [
+                    "Strict-Transport-Security",
+                    "Content-Security-Policy",
+                    "X-Frame-Options",
+                    "X-Content-Type-Options",
+                    "Referrer-Policy",
+                    "Permissions-Policy",
+                    "Cross-Origin-Opener-Policy",
+                    "Cross-Origin-Resource-Policy",
+                ],
+            )
+
+            # Root and subpath Cache-Control rules for sw.js and version.json must match verbatim
+            expected_no_cache = [("Cache-Control", "no-cache, no-store, must-revalidate")]
+            for headers_pat, vercel_pat in (
+                ("/sw.js", "/sw.js"),
+                ("/version.json", "/version.json"),
+                ("/*/sw.js", "/(.*)/sw.js"),
+                ("/*/version.json", "/(.*)/version.json"),
+            ):
+                self.assertIn(headers_pat, headers_rules)
+                self.assertIn(vercel_pat, vercel_rules)
+                self.assertEqual(headers_rules[headers_pat], expected_no_cache)
+                self.assertEqual(vercel_rules[vercel_pat], headers_rules[headers_pat])
+
+            # /404.html X-Robots-Tag: noindex must match verbatim
+            self.assertEqual(headers_rules["/404.html"], [("X-Robots-Tag", "noindex")])
+            self.assertEqual(vercel_rules["/404.html"], headers_rules["/404.html"])
+
+            # Web deployment ZIP must include both _headers and vercel.json verbatim
+            zip_path = viewer_builder._write_web_deployment_package(out_dir, base / "web.zip", version="1.16.0")
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                names = set(zf.namelist())
+                self.assertIn("_headers", names)
+                self.assertIn("vercel.json", names)
+                self.assertEqual(zf.read("_headers"), headers_path.read_bytes())
+                self.assertEqual(zf.read("vercel.json"), vercel_path.read_bytes())
+
+            # Built viewer README must mention vercel.json alongside _headers
+            pwa_readme = (out_dir / "README.md").read_text(encoding="utf-8")
+            self.assertIn("vercel.json", pwa_readme)
+            self.assertIn("_headers", pwa_readme)
+
+    def test_android_apk_skips_vercel_json_like_headers(self) -> None:
+        src = (SOURCE_DIR / "viewer_builder.py").read_text(encoding="utf-8")
+        match = re.search(r"def _write_android_all_in_one_apk[\s\S]*?skip_rels\s*=\s*(\{[^\n]+\})", src)
+        self.assertIsNotNone(match, "skip_rels not found in _write_android_all_in_one_apk")
+        self.assertIn('"_headers"', match.group(1))
+        self.assertIn('"vercel.json"', match.group(1))
+
+
 if __name__ == "__main__":
     unittest.main()
