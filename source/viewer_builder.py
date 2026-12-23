@@ -1858,93 +1858,9 @@ def _find_android_sdk() -> tuple[Path, Path, Path] | None:
     return None
 
 
-def _write_android_all_in_one_apk(
-    viewer_dir: Path,
-    out_path: Path,
-    version: str = APP_VERSION,
-) -> Path | None:
-    """Build a signed, self-contained native Android APK wrapping the offline viewer in WebView.
-
-    Signing keystore credentials are read from environment variables or an untracked
-    local `.env` file. `ANDROID_KEYSTORE_PASS` is required; `ANDROID_KEYSTORE_PATH`
-    and `ANDROID_KEYSTORE_ALIAS` are optional overrides. Keystore files (`*.jks`)
-    and `.env` are gitignored.
-    """
-    sdk_info = _find_android_sdk()
-    if sdk_info is None:
-        return out_path if out_path.is_file() else None
-    build_tools, android_jar, javac_bin = sdk_info
-    keytool_bin = shutil.which("keytool") or "keytool"
-
-    local_env = _load_local_env()
-    ks_path_raw = os.environ.get("ANDROID_KEYSTORE_PATH") or local_env.get("ANDROID_KEYSTORE_PATH")
-    keystore_path = Path(ks_path_raw).expanduser() if ks_path_raw else (VENDOR_DIR / "android-release.jks")
-    ks_pass = os.environ.get("ANDROID_KEYSTORE_PASS") or local_env.get("ANDROID_KEYSTORE_PASS")
-    if not ks_pass:
-        raise RuntimeError(
-            "ANDROID_KEYSTORE_PASS is required to sign the Android APK. "
-            "Set it in the environment or an untracked .env file, or pass --skip-apk."
-        )
-    ks_alias = os.environ.get("ANDROID_KEYSTORE_ALIAS") or local_env.get("ANDROID_KEYSTORE_ALIAS") or "schpcbviewer"
-
-    if not keystore_path.is_file():
-        keystore_path.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(
-            [
-                keytool_bin,
-                "-genkeypair",
-                "-v",
-                "-keystore", str(keystore_path),
-                "-storepass", ks_pass,
-                "-keypass", ks_pass,
-                "-alias", ks_alias,
-                "-keyalg", "RSA",
-                "-keysize", "2048",
-                "-validity", "10000",
-                "-dname", "CN=xprobe, OU=Hardware Engineering, O=Viktar Hryhoryeu, C=US",
-            ],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-
-    pkg = "top.jackdojade.schpcbviewer"
-    ver_code = _version_code(version)
-    manifest_xml = f"""<?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="{pkg}"
-    android:versionCode="{ver_code}"
-    android:versionName="{version}">
-
-    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
-
-    <uses-permission android:name="android.permission.CAMERA" />
-    <uses-feature android:name="android.hardware.camera" android:required="false" />
-    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
-    <uses-feature android:name="android.hardware.camera.flash" android:required="false" />
-
-    <application
-        android:allowBackup="false"
-        android:hardwareAccelerated="true"
-        android:icon="@mipmap/ic_launcher"
-        android:label="xprobe"
-        android:theme="@android:style/Theme.NoTitleBar">
-
-        <activity
-            android:name=".MainActivity"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|uiMode"
-            android:exported="true"
-            android:launchMode="singleTask">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
-    </application>
-</manifest>
-"""
-
-    main_activity_java = f"""package {pkg};
+def _render_android_main_activity_java(pkg: str = "top.jackdojade.schpcbviewer") -> str:
+    """Render MainActivity.java for the standalone Android WebView APK."""
+    return f"""package {pkg};
 
 import android.Manifest;
 import android.app.Activity;
@@ -1956,6 +1872,8 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.webkit.CookieManager;
@@ -2140,6 +2058,68 @@ public class MainActivity extends Activity {{
         }}
     }}
 
+    @Override
+    protected void onPause() {{
+        if (webView != null) {{
+            try {{
+                webView.evaluateJavascript("try{{window.__CP_API__?.stopLiveAr?.();}}catch(e){{}}", null);
+            }} catch (Exception ignored) {{
+            }}
+            webView.onPause();
+        }}
+        super.onPause();
+    }}
+
+    @Override
+    protected void onResume() {{
+        super.onResume();
+        if (webView != null) {{
+            webView.onResume();
+        }}
+    }}
+
+    @Override
+    protected void onStop() {{
+        if (webView != null) {{
+            try {{
+                webView.evaluateJavascript("try{{window.__CP_API__?.stopLiveAr?.();}}catch(e){{}}", null);
+            }} catch (Exception ignored) {{
+            }}
+        }}
+        super.onStop();
+    }}
+
+    @Override
+    protected void onDestroy() {{
+        if (pendingWebPermissionRequest != null) {{
+            try {{
+                pendingWebPermissionRequest.deny();
+            }} catch (Exception ignored) {{
+            }}
+            pendingWebPermissionRequest = null;
+        }}
+        if (pendingFileCallback != null) {{
+            try {{
+                pendingFileCallback.onReceiveValue(null);
+            }} catch (Exception ignored) {{
+            }}
+            pendingFileCallback = null;
+        }}
+        if (webView != null) {{
+            try {{
+                webView.stopLoading();
+            }} catch (Exception ignored) {{
+            }}
+            ViewParent parent = webView.getParent();
+            if (parent instanceof ViewGroup) {{
+                ((ViewGroup) parent).removeView(webView);
+            }}
+            webView.destroy();
+            webView = null;
+        }}
+        super.onDestroy();
+    }}
+
     private static boolean isTrustedAppOrigin(Uri origin) {{
         if (origin == null) {{
             return false;
@@ -2264,6 +2244,95 @@ public class MainActivity extends Activity {{
     }}
 }}
 """
+
+
+def _write_android_all_in_one_apk(
+    viewer_dir: Path,
+    out_path: Path,
+    version: str = APP_VERSION,
+) -> Path | None:
+    """Build a signed, self-contained native Android APK wrapping the offline viewer in WebView.
+
+    Signing keystore credentials are read from environment variables or an untracked
+    local `.env` file. `ANDROID_KEYSTORE_PASS` is required; `ANDROID_KEYSTORE_PATH`
+    and `ANDROID_KEYSTORE_ALIAS` are optional overrides. Keystore files (`*.jks`)
+    and `.env` are gitignored.
+    """
+    sdk_info = _find_android_sdk()
+    if sdk_info is None:
+        return out_path if out_path.is_file() else None
+    build_tools, android_jar, javac_bin = sdk_info
+    keytool_bin = shutil.which("keytool") or "keytool"
+
+    local_env = _load_local_env()
+    ks_path_raw = os.environ.get("ANDROID_KEYSTORE_PATH") or local_env.get("ANDROID_KEYSTORE_PATH")
+    keystore_path = Path(ks_path_raw).expanduser() if ks_path_raw else (VENDOR_DIR / "android-release.jks")
+    ks_pass = os.environ.get("ANDROID_KEYSTORE_PASS") or local_env.get("ANDROID_KEYSTORE_PASS")
+    if not ks_pass:
+        raise RuntimeError(
+            "ANDROID_KEYSTORE_PASS is required to sign the Android APK. "
+            "Set it in the environment or an untracked .env file, or pass --skip-apk."
+        )
+    ks_alias = os.environ.get("ANDROID_KEYSTORE_ALIAS") or local_env.get("ANDROID_KEYSTORE_ALIAS") or "schpcbviewer"
+
+    if not keystore_path.is_file():
+        keystore_path.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            [
+                keytool_bin,
+                "-genkeypair",
+                "-v",
+                "-keystore", str(keystore_path),
+                "-storepass", ks_pass,
+                "-keypass", ks_pass,
+                "-alias", ks_alias,
+                "-keyalg", "RSA",
+                "-keysize", "2048",
+                "-validity", "10000",
+                "-dname", "CN=xprobe, OU=Hardware Engineering, O=Viktar Hryhoryeu, C=US",
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+    pkg = "top.jackdojade.schpcbviewer"
+    ver_code = _version_code(version)
+    manifest_xml = f"""<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="{pkg}"
+    android:versionCode="{ver_code}"
+    android:versionName="{version}">
+
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
+
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.flash" android:required="false" />
+
+    <application
+        android:allowBackup="false"
+        android:hardwareAccelerated="true"
+        android:icon="@mipmap/ic_launcher"
+        android:label="xprobe"
+        android:theme="@android:style/Theme.NoTitleBar">
+
+        <activity
+            android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|uiMode"
+            android:exported="true"
+            android:launchMode="singleTask">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
+"""
+
+    main_activity_java = _render_android_main_activity_java(pkg)
 
     with tempfile.TemporaryDirectory(prefix="sch_pcb_apk_") as tmp_str:
         tmp = Path(tmp_str)

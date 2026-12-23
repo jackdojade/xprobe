@@ -117,6 +117,11 @@ class ErasureAndDesktopProfileResetTests(unittest.TestCase):
             "~/Library/HTTPStorages/top.jackdojade.xprobe",
             "~/Applications/xprobe.app/Contents/Resources/reset-profile.sh",
         )
+        mobile_disclosures = (
+            "Settings &rarr; Apps &rarr; xprobe &rarr; Storage &rarr; Clear storage",
+            "Settings &rarr; General &rarr; VPN &amp; Device Management",
+            "Home Screen WebClip",
+        )
         for html in (html_inline, html_pwa):
             self.assertIn("%LOCALAPPDATA%\\xprobe\\profile", html)
             self.assertIn("~/.local/share/xprobe/profile", html)
@@ -132,17 +137,102 @@ class ErasureAndDesktopProfileResetTests(unittest.TestCase):
             terms_end = html.index("<h3>3. Cookies</h3>", terms_start)
             terms_block = html[terms_start:terms_end]
 
-            for expected in macos_paths:
+            for expected in macos_paths + mobile_disclosures:
                 self.assertIn(expected, status_block, f"Missing {expected} in Settings Clear Local Data note")
                 self.assertIn(expected, terms_block, f"Missing {expected} in Terms of Use Section 2")
             self.assertIn("run.sh", terms_block)
             self.assertIn("--reset-profile", terms_block)
 
-        # Post-clear status message in inline JS must also include macOS paths and reset script
+        # Post-clear status message in inline JS and built PWA app.js must include macOS and mobile disclosures
         cleared_idx = html_inline.index("const clearedSummaryHtml =")
-        cleared_block = html_inline[cleared_idx : cleared_idx + 900]
-        for expected in macos_paths:
-            self.assertIn(expected, cleared_block, f"Missing {expected} in post-clear status summary")
+        cleared_end = html_inline.index("if (folderStatus) folderStatus.innerHTML = clearedSummaryHtml;", cleared_idx)
+        cleared_block = html_inline[cleared_idx:cleared_end]
+        for expected in macos_paths + mobile_disclosures:
+            self.assertIn(expected, cleared_block, f"Missing {expected} in inline post-clear status summary")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            pwa_dir = tmp_path / "viewer"
+            viewer_builder.write_standalone_pwa(
+                out_dir=pwa_dir,
+                release_dir=tmp_path / "release",
+                build_installers=False,
+            )
+            pwa_app_js = (pwa_dir / "app.js").read_text(encoding="utf-8")
+            pwa_cleared_idx = pwa_app_js.index("const clearedSummaryHtml=")
+            pwa_cleared_block = pwa_app_js[pwa_cleared_idx : pwa_cleared_idx + 1400]
+            for expected in macos_paths + mobile_disclosures:
+                self.assertIn(expected, pwa_cleared_block, f"Missing {expected} in PWA app.js post-clear status summary")
+
+    def test_android_main_activity_lifecycle_hooks_and_permission_preservation(self) -> None:
+        java_src = viewer_builder._render_android_main_activity_java()
+        stop_js = 'webView.evaluateJavascript("try{window.__CP_API__?.stopLiveAr?.();}catch(e){}", null);'
+
+        # All four lifecycle hooks must be overridden
+        for sig in (
+            "protected void onPause()",
+            "protected void onResume()",
+            "protected void onStop()",
+            "protected void onDestroy()",
+        ):
+            self.assertIn(f"@Override\n    {sig}", java_src)
+
+        def _method_body(signature: str) -> str:
+            start = java_src.index(signature)
+            brace_open = java_src.index("{", start)
+            depth = 0
+            for idx in range(brace_open, len(java_src)):
+                ch = java_src[idx]
+                if ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        return java_src[brace_open : idx + 1]
+            raise AssertionError(f"Unclosed method body for {signature}")
+
+        on_pause_body = _method_body("protected void onPause()")
+        self.assertIn(stop_js, on_pause_body)
+        self.assertIn("webView.onPause();", on_pause_body)
+        self.assertLess(
+            on_pause_body.index(stop_js),
+            on_pause_body.index("webView.onPause();"),
+            "stopLiveAr JS call must execute before webView.onPause()",
+        )
+        self.assertIn("super.onPause();", on_pause_body)
+        # Preserve pending camera permission and file chooser callbacks across onPause()
+        self.assertNotIn("pendingWebPermissionRequest", on_pause_body)
+        self.assertNotIn("pendingFileCallback", on_pause_body)
+
+        on_resume_body = _method_body("protected void onResume()")
+        self.assertIn("super.onResume();", on_resume_body)
+        self.assertIn("webView.onResume();", on_resume_body)
+
+        on_stop_body = _method_body("protected void onStop()")
+        self.assertIn(stop_js, on_stop_body)
+        self.assertIn("super.onStop();", on_stop_body)
+        self.assertNotIn("pendingWebPermissionRequest", on_stop_body)
+
+        on_destroy_body = _method_body("protected void onDestroy()")
+        for expected in (
+            "pendingWebPermissionRequest.deny();",
+            "pendingWebPermissionRequest = null;",
+            "pendingFileCallback.onReceiveValue(null);",
+            "pendingFileCallback = null;",
+            "webView.stopLoading();",
+            "webView.getParent()",
+            "removeView(webView);",
+            "webView.destroy();",
+            "webView = null;",
+            "super.onDestroy();",
+        ):
+            self.assertIn(expected, on_destroy_body, f"Missing {expected} in MainActivity.onDestroy()")
+
+        # Existing manifest and runtime camera permission flow remain intact
+        builder_src = (SOURCE_DIR / "viewer_builder.py").read_text(encoding="utf-8")
+        self.assertIn('android:allowBackup="false"', builder_src)
+        self.assertIn("public void onPermissionRequest(final PermissionRequest request)", java_src)
+        self.assertIn("public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults)", java_src)
 
     def test_linux_installer_and_launch_sh_reset_profile_safely(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
