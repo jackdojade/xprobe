@@ -608,6 +608,7 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname.endsWith('/version.json')) return;
   if (url.pathname.endsWith('/sw.js')) return;
   if (url.pathname.endsWith('/robots.txt') || url.pathname.endsWith('/sitemap.xml') || url.pathname.endsWith('/llms.txt') || url.pathname.endsWith('/llms-full.txt') || url.pathname.endsWith('.md')) return;
+  if (/\\/(?:[0-9a-f]{32}\\.txt|google[0-9a-f]+\\.html|BingSiteAuth\\.xml)$/i.test(url.pathname)) return;
   if (/\\/(?:formats|kicad-viewer|odb-ipc2581-viewer|gerber-viewer|3d-live-ar|faq)(?:\\/(?:index\\.(?:html|md))?)?$/i.test(url.pathname)) return;
 
   const scopePath = new URL('./', self.location.href).pathname;
@@ -1126,6 +1127,17 @@ def render_standalone_viewer_html(
     return _minify_html(rendered) if (pwa and dataset is None) else rendered
 
 
+_SITE_VERIFICATION_FILE_RE = re.compile(
+    r"^(?:[0-9a-f]{32}\.txt|google[0-9a-f]+\.html|BingSiteAuth\.xml)$",
+    re.IGNORECASE,
+)
+
+
+def _is_site_verification_file(rel: str) -> bool:
+    """Return True for domain-specific search-engine verification files excluded from public releases."""
+    return bool(_SITE_VERIFICATION_FILE_RE.fullmatch(rel))
+
+
 def _iter_viewer_files(viewer_dir: Path) -> list[tuple[Path, str]]:
     """Return deterministically sorted (absolute_path, posix_rel_path) pairs under viewer_dir."""
     items: list[tuple[Path, str]] = []
@@ -1195,7 +1207,12 @@ def _write_macos_all_in_one_installer(
         embedded_viewer = dst_contents / "Resources" / "viewer"
         if embedded_viewer.exists():
             shutil.rmtree(embedded_viewer)
-        shutil.copytree(viewer_dir, embedded_viewer)
+        def _ignore_macos_extras(src: str, names: list[str]) -> set[str]:
+            if Path(src).resolve() != viewer_dir.resolve():
+                return set()
+            return {name for name in names if _is_site_verification_file(name)}
+
+        shutil.copytree(viewer_dir, embedded_viewer, ignore=_ignore_macos_extras)
         fm_bytes = pdf_filemode_bytes if pdf_filemode_bytes is not None else _build_pdf_filemode_bytes(version)
         fm_dst = embedded_viewer / "vendor" / "pdf.filemode.js"
         fm_dst.parent.mkdir(parents=True, exist_ok=True)
@@ -1247,7 +1264,7 @@ def _write_windows_all_in_one_installer(
     zip_buf = io.BytesIO()
     with zipfile.ZipFile(zip_buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         for fp, rel in _iter_viewer_files(viewer_dir):
-            if rel != "vendor/pdf.filemode.js":
+            if rel != "vendor/pdf.filemode.js" and not _is_site_verification_file(rel):
                 zf.write(fp, arcname=rel)
         zf.writestr("vendor/pdf.filemode.js", fm_bytes)
     b64 = base64.b64encode(zip_buf.getvalue()).decode("ascii")
@@ -1550,7 +1567,7 @@ def _write_linux_all_in_one_installer(
     tar_buf = io.BytesIO()
     with tarfile.open(fileobj=tar_buf, mode="w:gz", compresslevel=9) as tf:
         for fp, rel in _iter_viewer_files(viewer_dir):
-            if rel != "vendor/pdf.filemode.js":
+            if rel != "vendor/pdf.filemode.js" and not _is_site_verification_file(rel):
                 tf.add(fp, arcname=rel)
         ti = tarfile.TarInfo("vendor/pdf.filemode.js")
         ti.size = len(fm_bytes)
@@ -2262,7 +2279,7 @@ public class MainActivity extends Activity {{
         assets_viewer.mkdir(parents=True)
         skip_rels = {"_headers", "version.json", "vendor/pdf.filemode.js", "icons/app.icns", "icons/app.ico", "README.md"}
         for fp, rel in _iter_viewer_files(viewer_dir):
-            if rel in skip_rels:
+            if rel in skip_rels or _is_site_verification_file(rel):
                 continue
             dst = assets_viewer / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
@@ -2395,7 +2412,7 @@ def _write_web_deployment_package(
     skip_rels = {"vendor/pdf.filemode.js", "icons/app.icns", "icons/app.ico", "README.md"}
     with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         for fp, rel in _iter_viewer_files(viewer_dir):
-            if rel in skip_rels:
+            if rel in skip_rels or _is_site_verification_file(rel):
                 continue
             zf.write(fp, arcname=rel)
     return out_path

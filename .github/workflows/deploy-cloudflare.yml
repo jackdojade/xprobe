@@ -136,6 +136,20 @@ jobs:
           echo "Prepared PWA version metadata:"
           cat "$OUT_DIR/version.json"
 
+      - name: Inject optional IndexNow verification key
+        env:
+          INDEXNOW_KEY: ${{ secrets.INDEXNOW_KEY }}
+        run: |
+          if [ -n "$INDEXNOW_KEY" ]; then
+            if ! [[ "$INDEXNOW_KEY" =~ ^[0-9a-fA-F]{32}$ ]]; then
+              echo "::error::INDEXNOW_KEY must be a 32-character hexadecimal string."
+              exit 1
+            fi
+            OUT_DIR="${RUNNER_TEMP}/xprobe-web"
+            printf '%s' "$INDEXNOW_KEY" > "$OUT_DIR/${INDEXNOW_KEY}.txt"
+            echo "Injected IndexNow verification key file."
+          fi
+
       - name: Generate temporary Wrangler config
         env:
           CLOUDFLARE_PROJECT_NAME: ${{ secrets.CLOUDFLARE_PROJECT_NAME }}

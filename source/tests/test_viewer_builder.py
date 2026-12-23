@@ -895,6 +895,18 @@ class PwaSeoAndAeoTests(unittest.TestCase):
             self.assertIn("404.html", workflow_src)
             self.assertIn("icons/404-bg-landscape.webp", workflow_src)
             self.assertIn("icons/404-bg-portrait.webp", workflow_src)
+            self.assertIn("secrets.INDEXNOW_KEY", workflow_src)
+
+            # Site-verification files (e.g., IndexNow key) must be bypassed by sw.js and excluded from public releases
+            self.assertIn("[0-9a-f]{32}", sw_js)
+            fake_indexnow = "0123456789abcdef0123456789abcdef.txt"
+            fake_google = "google0123456789abcdef.html"
+            fake_bing = "BingSiteAuth.xml"
+            for name in (fake_indexnow, fake_google, fake_bing):
+                self.assertTrue(viewer_builder._is_site_verification_file(name))
+                (out_dir / name).write_text("verification-token", encoding="utf-8")
+            for keep_name in ("robots.txt", "sitemap.xml", "llms.txt", "llms-full.txt", "LICENSE", "THIRD_PARTY_LICENSES.txt"):
+                self.assertFalse(viewer_builder._is_site_verification_file(keep_name))
 
             zip_path = viewer_builder._write_web_deployment_package(out_dir, base / "web.zip", version="1.16.0")
             with zipfile.ZipFile(zip_path, "r") as zf:
@@ -907,6 +919,8 @@ class PwaSeoAndAeoTests(unittest.TestCase):
                 self.assertIn("llms.txt", names)
                 self.assertIn("llms-full.txt", names)
                 self.assertIn("index.md", names)
+                for excluded in (fake_indexnow, fake_google, fake_bing):
+                    self.assertNotIn(excluded, names)
                 for slug in expected_slugs:
                     self.assertIn(f"{slug}/index.html", names)
                     self.assertIn(f"{slug}/index.md", names)
