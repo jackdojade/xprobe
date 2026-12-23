@@ -183,7 +183,7 @@ body.cp-fullwidth #panel-cross-probe {
   padding: 2px;
   border-radius: 6px;
   background: var(--surface-elevated, #282A2C);
-  border: 1px solid var(--line-strong, #5F6368);
+  border: 1px solid var(--control-border, #7E838A);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
   opacity: 0;
   pointer-events: none;
@@ -300,7 +300,7 @@ body.cp-fullwidth #panel-cross-probe {
 .cp-mini-btn {
   padding: 3px 8px;
   border-radius: var(--radius-button);
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--control-border);
   background: var(--surface);
   color: var(--ink);
   font-family: var(--font-mono);
@@ -336,7 +336,7 @@ body.cp-fullwidth #panel-cross-probe {
 .cp-view-ar .cp-mini-btn {
   background: #35383D;
   color: #ECEFF4;
-  border-color: #4B4F56;
+  border-color: var(--control-border);
 }
 .cp-view-pcb .cp-mini-btn:hover,
 .cp-view-3d .cp-mini-btn:hover,
@@ -367,22 +367,22 @@ body.cp-fullwidth #panel-cross-probe {
   align-items: center;
   border-radius: var(--radius-button);
   overflow: hidden;
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--control-border);
 }
 .cp-seg-group .cp-mini-btn {
   border: none;
   border-radius: 0;
-  border-right: 1px solid var(--line-strong);
+  border-right: 1px solid var(--control-border);
   padding: 3px 7px;
 }
 .cp-seg-group .cp-mini-btn:last-child {
   border-right: none;
 }
 .cp-view-3d .cp-seg-group {
-  border-color: #4B4F56;
+  border-color: var(--control-border);
 }
 .cp-view-3d .cp-seg-group .cp-mini-btn {
-  border-right-color: #4B4F56;
+  border-right-color: var(--control-border);
 }
 /* ── PANE MODE DROPDOWN ──────────────────────────────────────────────── */
 .cp-pane-mode-wrap {
@@ -862,7 +862,7 @@ body.cp-fullwidth #panel-cross-probe {
   margin: 6px 8px;
   padding: 3px;
   background: var(--gem-surface);
-  border: 1px solid var(--gem-border);
+  border: 1px solid var(--control-border);
   border-radius: 10px;
   flex-shrink: 0;
   min-width: 0;
@@ -1044,7 +1044,7 @@ body.cp-fullwidth #panel-cross-probe {
   align-items: center;
   justify-content: center;
   background: var(--gem-surface);
-  border: 1px solid var(--gem-border);
+  border: 1px solid var(--control-border);
   color: var(--gem-ink);
   font-family: var(--font-sans);
   font-size: 12px;
@@ -1079,7 +1079,7 @@ body.cp-fullwidth #panel-cross-probe {
   flex-shrink: 0;
 }
 .cp-kc-eye.off {
-  opacity: 0.32;
+  opacity: 0.55;
 }
 .cp-kc-eye:focus-visible {
   outline: 2px solid var(--focus-ring);
@@ -1220,7 +1220,7 @@ body.cp-fullwidth #panel-cross-probe {
   width: 100%;
   padding: 4px 6px;
   border-radius: 4px;
-  border: 1px solid #4A4D52;
+  border: 1px solid var(--control-border);
   background: #1E1F22;
   color: #E5E7EB;
   font-size: 11.5px;
@@ -1956,7 +1956,7 @@ body.cp-fullwidth #panel-cross-probe {
   box-sizing: border-box;
   padding: 0 10px;
   border-radius: 8px;
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--control-border);
   background: var(--surface-variant);
   color: var(--ink);
   font-size: 12px;
@@ -2162,7 +2162,7 @@ body.cp-fullwidth #panel-cross-probe {
   width: 78px;
   padding: 3px 6px;
   border-radius: 6px;
-  border: 1px solid var(--gem-border);
+  border: 1px solid var(--control-border);
   background: var(--gem-bg);
   color: var(--gem-ink);
   font-size: 11.5px;
@@ -2257,7 +2257,7 @@ body.cp-fullwidth #panel-cross-probe {
   flex-direction: column;
   gap: 2px;
 }
-.ar-gen-warn { color: #f87171; font-weight: 600; }
+.ar-gen-warn { color: var(--status-warn-ink); font-weight: 600; }
 
 /* Mobile / narrow mode: preview cleanly below settings */
 @media (max-width: 820px) {
@@ -2918,7 +2918,7 @@ CROSSPROBE_PANEL_HTML = r"""
                       <label class="cp-kc-chk" style="margin-top:8px;"><input type="checkbox" id="ar-opt-follow" checked /> Follow PCB movement on the mat</label>
                       <div class="ar-sb-row" style="margin-top:6px;">
                         <label for="ar-bot-start-id" title="Optional Start ID for a dedicated bottom-side mat. Set to -1 for visual detection only.">Bottom Mat Start ID</label>
-                        <input type="number" id="ar-bot-start-id" value="-1" min="-1" max="999" style="width:62px;padding:2px 5px;border-radius:4px;border:1px solid var(--line-strong);background:var(--ground);color:var(--ink);font-family:var(--font-mono);font-size:11px;" />
+                        <input type="number" id="ar-bot-start-id" value="-1" min="-1" max="999" style="width:62px;padding:2px 5px;border-radius:4px;border:1px solid var(--control-border);background:var(--ground);color:var(--ink);font-family:var(--font-mono);font-size:11px;" />
                       </div>
                     </div>
                   </details>
@@ -19933,6 +19933,9 @@ __PWA_HEAD_TAGS__
       --gem-surface: #282A2C;
       --gem-hover: #333537;
       --gem-border: #444746;
+      --control-border: #7E838A;
+      --status-ok-ink: #34D399;
+      --status-warn-ink: #F87171;
       --gem-ink: #E3E3E3;
       --gem-muted: #C4C7C5;
       --gem-ring: #A8C7FA;
@@ -19973,6 +19976,9 @@ __PWA_HEAD_TAGS__
       --gem-surface: #FFFFFF;
       --gem-hover: #E1E7F0;
       --gem-border: #DADCE0;
+      --control-border: #747775;
+      --status-ok-ink: #065F46;
+      --status-warn-ink: #B91C1C;
       --gem-ink: #1F1F1F;
       --gem-muted: #444746;
       --gem-ring: #0B57D0;
@@ -20002,6 +20008,9 @@ __PWA_HEAD_TAGS__
       --gem-surface: #FFFDF5;
       --gem-hover: #FCD34D;
       --gem-border: #EAB308;
+      --control-border: #A16207;
+      --status-ok-ink: #065F46;
+      --status-warn-ink: #B91C1C;
       --gem-ink: #2B1D00;
       --gem-muted: #714E00;
       --gem-ring: #B45309;
@@ -21780,7 +21789,7 @@ __PWA_HEAD_TAGS__
       padding: 3px;
       border-radius: 10px;
       background: var(--gem-surface);
-      border: 1px solid var(--gem-border);
+      border: 1px solid var(--control-border);
       gap: 4px;
     }
     .gem-seg-btn {
@@ -21871,7 +21880,7 @@ __PWA_HEAD_TAGS__
       gap: 10px;
       padding: 10px 12px;
       border-radius: 10px;
-      border: 1.5px dashed var(--gem-border);
+      border: 1.5px dashed var(--control-border);
       background: var(--gem-surface);
       color: var(--gem-ink);
       text-align: left;
@@ -21917,12 +21926,11 @@ __PWA_HEAD_TAGS__
     }
     .gem-dropzone.is-ready .gem-dropzone-badge {
       background: rgba(34, 197, 94, 0.22);
-      color: #BBF7D0;
+      color: var(--status-ok-ink);
     }
     :root[data-theme="light"] .gem-dropzone.is-ready .gem-dropzone-badge,
     :root[data-theme="papal"] .gem-dropzone.is-ready .gem-dropzone-badge {
       background: rgba(5, 150, 105, 0.14);
-      color: #059669;
     }
     .gem-dropzone-badge svg {
       width: 18px;
@@ -21955,7 +21963,7 @@ __PWA_HEAD_TAGS__
       justify-content: center;
       padding: 0 14px;
       border-radius: 8px;
-      border: 1px solid var(--gem-border);
+      border: 1px solid var(--control-border);
       background: var(--gem-surface);
       color: var(--gem-ink);
       font-family: var(--font-sans);
@@ -22095,7 +22103,7 @@ __PWA_HEAD_TAGS__
       font-size: 11px;
       color: var(--gem-muted);
     }
-    .gem-chk-item.ok .gem-chk-val { color: #34D399; }
+    .gem-chk-item.ok .gem-chk-val { color: var(--status-ok-ink); }
     .gem-chk-item.missing .gem-chk-val { color: #F87171; font-weight: 600; }
     .gem-chk-rm {
       flex-shrink: 0;
@@ -22164,8 +22172,6 @@ __PWA_HEAD_TAGS__
       font-size: 12px;
       line-height: 1.45;
     }
-    :root[data-theme="light"] .gem-chk-item.ok .gem-chk-val,
-    :root[data-theme="papal"] .gem-chk-item.ok .gem-chk-val { color: #059669; }
     :root[data-theme="light"] .gem-chk-item.missing .gem-chk-val,
     :root[data-theme="papal"] .gem-chk-item.missing .gem-chk-val { color: #DC2626; }
     :root[data-theme="light"] .gem-alert-err,
@@ -22353,7 +22359,7 @@ __PWA_HEAD_TAGS__
     :root[data-theme="dark"] .cp-view .cp-mini-btn {
       background: #282A2C;
       color: #E3E3E3;
-      border-color: #444746;
+      border-color: var(--control-border);
     }
     :root[data-theme="dark"] .cp-view .cp-mini-btn:hover {
       background: #333537;
@@ -22365,7 +22371,7 @@ __PWA_HEAD_TAGS__
     }
     :root[data-theme="dark"] .cp-seg-group,
     :root[data-theme="dark"] .cp-seg-group .cp-mini-btn {
-      border-color: #444746;
+      border-color: var(--control-border);
     }
     :root[data-theme="dark"] .cp-kc-sidebar {
       background: #1E1F20;
@@ -22380,7 +22386,9 @@ __PWA_HEAD_TAGS__
       border-color: #3C4043;
       color: #E3E3E3;
     }
-    :root[data-theme="dark"] .cp-kc-sel-dark,
+    :root[data-theme="dark"] .cp-kc-sel-dark {
+      background: #131314;
+    }
     :root[data-theme="dark"] .cp-prop-tbl {
       background: #131314;
       border-color: #3C4043;
@@ -22418,7 +22426,7 @@ __PWA_HEAD_TAGS__
     :root[data-theme="light"] .cp-view .cp-mini-btn {
       background: #FFFFFF;
       color: #1F1F1F;
-      border-color: #C4C7C5;
+      border-color: var(--control-border);
     }
     :root[data-theme="light"] .cp-view .cp-mini-btn:hover {
       background: #E9EEF6;
@@ -22430,7 +22438,7 @@ __PWA_HEAD_TAGS__
     }
     :root[data-theme="light"] .cp-seg-group,
     :root[data-theme="light"] .cp-seg-group .cp-mini-btn {
-      border-color: #C4C7C5;
+      border-color: var(--control-border);
     }
     :root[data-theme="light"] .cp-kc-sidebar {
       background: #F0F4F9;
@@ -22526,7 +22534,6 @@ __PWA_HEAD_TAGS__
     :root[data-theme="light"] .cp-kc-sel-dark {
       background: #FFFFFF;
       color: #1F1F1F;
-      border-color: #C4C7C5;
     }
     :root[data-theme="light"] .cp-prop-grp {
       border-bottom-color: #DADCE0;
@@ -22616,7 +22623,7 @@ __PWA_HEAD_TAGS__
     :root[data-theme="papal"] .cp-view .cp-mini-btn {
       background: #FFFDF5;
       color: #2B1D00;
-      border-color: #CA8A04;
+      border-color: var(--control-border);
     }
     :root[data-theme="papal"] .cp-view .cp-mini-btn:hover {
       background: #FCD34D;
@@ -22628,7 +22635,7 @@ __PWA_HEAD_TAGS__
     }
     :root[data-theme="papal"] .cp-seg-group,
     :root[data-theme="papal"] .cp-seg-group .cp-mini-btn {
-      border-color: #CA8A04;
+      border-color: var(--control-border);
     }
     :root[data-theme="papal"] .cp-kc-sidebar {
       background: #FDE68A;
@@ -22725,7 +22732,6 @@ __PWA_HEAD_TAGS__
     :root[data-theme="papal"] .cp-kc-sel-dark {
       background: #FFFDF5;
       color: #2B1D00;
-      border-color: #CA8A04;
     }
     :root[data-theme="papal"] .cp-prop-grp {
       border-bottom-color: #EAB308;
